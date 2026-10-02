@@ -1,0 +1,220 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repository = fileURLToPath(new URL('../', import.meta.url));
+const release = join(repository, 'release', 'gameplay-relay');
+const archive = join(repository, 'release', 'GameplayRelay-0.1.0-win-x64.zip');
+const skipReason = process.platform !== 'win32'
+  ? 'Windows x64 portable launcher integration requires Windows.'
+  : !existsSync(release) && !existsSync(archive)
+    ? 'Portable release is absent; create GameplayRelay-0.1.0-win-x64.zip before running test:portable.'
+    : false;
+
+type Child = { status: number | null; stdout: string; stderr: string };
+type Launcher = { name: string; invoke: (args: string[], cwd?: string) => Child };
+
+/** Quote cmd.exe arguments as data. All integration paths are created by this test. */
+function cmdQuote(value: string): string {
+  assert.ok(!/["\r\n%]/u.test(value), 'This harness does not admit shell expansion or embedded quotes.');
+  return `"${value}"`;
+}
+
+function snapshotFiles(directory: string): string {
+  const walk = (current: string): unknown[] => readdirSync(current, { withFileTypes: true })
+    .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+    .map(entry => {
+      const target = join(current, entry.name);
+      if (entry.isDirectory()) return [entry.name, walk(target)];
+      const stat = statSync(target, { bigint: true });
+      return [entry.name, stat.size.toString(), stat.mtimeNs.toString(), createHash('sha256').update(readFileSync(target)).digest('hex')];
+    });
+  return JSON.stringify(walk(directory));
+}
+
+function successJSON(child: Child): any {
+  assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`);
+  return JSON.parse(child.stdout.replace(/^\uFEFF/u, ''));
+}
+
+test('Windows portable product survives relocation without installed Node, npm or Python', { skip: skipReason }, async t => {
+  // Extract the actual deliverable only once; no mutation or cleanup of release artifacts.
+  const temporary = mkdtempSync(join(tmpdir(), 'gameplay-relay-portable-'));
+  t.after(() => {
+    const absolute = resolve(temporary);
+    const expectedParent = resolve(tmpdir());
+    const rel = relative(expectedParent, absolute);
+    assert.ok(!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
+    assert.ok(basename(absolute).startsWith('gameplay-relay-portable-'));
+    rmSync(absolute, { recursive: true, force: true });
+  });
+  const product = join(temporary, '搬迁后 产品目录 空格');
+  const runtime = join(product, 'runtime', 'node.exe');
+  const cli = join(product, 'dist', 'cli.js');
+  const commandLauncher = join(product, 'relay.cmd');
+  const powerShellLauncher = join(product, 'relay.ps1');
+  const verifier = join(product, 'scripts', 'verify-package.mjs');
+  const systemRoot = process.env.SystemRoot ?? process.env.WINDIR ?? 'C:\\Windows';
+  const system32 = join(systemRoot, 'System32');
+  const cmd = join(system32, 'cmd.exe');
+  const windowsPowerShell = join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const environment: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    !['PATH', 'NODE_PATH', 'NODE_OPTIONS', 'GAMEPLAY_RELAY_HOME', 'GAMEPLAY_RELAY_NODE'].includes(key.toUpperCase())));
+  environment.PATH = [system32, systemRoot, dirname(windowsPowerShell)].join(';');
+  environment.GAMEPLAY_RELAY_NODE = join(temporary, '故意不存在的 外部 Node', 'node.exe');
+  environment.npm_config_offline = 'true';
+  const neutralDirectory = join(temporary, '中立 调用目录');
+  mkdirSync(neutralDirectory);
+  const execute = (program: string, args: string[], cwd = neutralDirectory, windowsVerbatimArguments = false): Child => {
+    const result = spawnSync(program, args, { cwd, env: environment, encoding: 'utf8', windowsHide: true, windowsVerbatimArguments, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
+    assert.equal(result.error, undefined, `${program}: ${result.error?.message}`);
+    assert.equal(result.signal, null, `${program} was interrupted`);
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+  };
+  assert.ok(existsSync(archive), 'The final portable ZIP is missing even though the release directory exists.');
+  const tar = join(system32, 'tar.exe');
+  assert.ok(existsSync(tar), 'Native Windows tar.exe is required to validate the delivered ZIP.');
+  const listing = execute(tar, ['-t', '-f', archive]);
+  assert.equal(listing.status, 0, `${listing.stdout}\n${listing.stderr}`);
+  const entries = listing.stdout.trim().split(/\r?\n/u).map(entry => entry.replace(/\\/gu, '/'));
+  assert.ok(entries.length > 0);
+  for (const entry of entries) {
+    assert.ok(entry === 'gameplay-relay' || entry.startsWith('gameplay-relay/'), `Unexpected ZIP root layout: ${entry}`);
+    assert.ok(!entry.split('/').includes('..') && !entry.includes(':'), `Unsafe ZIP member: ${entry}`);
+  }
+  const extracted = execute(tar, ['-x', '-f', archive, '-C', temporary]);
+  assert.equal(extracted.status, 0, `${extracted.stdout}\n${extracted.stderr}`);
+  const extractedRoot = join(temporary, 'gameplay-relay');
+  assert.ok(existsSync(extractedRoot), 'ZIP does not contain the expected gameplay-relay root.');
+  renameSync(extractedRoot, product);
+  for (const target of [runtime, cli, commandLauncher, powerShellLauncher, verifier]) assert.ok(existsSync(target), `Missing portable component: ${target}`);
+  const launchers: Launcher[] = [
+    { name: 'bundled-node', invoke: (args, cwd) => execute(runtime, [cli, ...args], cwd) },
+    {
+      name: 'cmd',
+      invoke: (args, cwd) => {
+        // /s strips one enclosing pair, leaving the quoted script path and each argument intact.
+        const command = `"${[commandLauncher, ...args].map(cmdQuote).join(' ')}"`;
+        return execute(cmd, ['/d', '/s', '/c', command], cwd, true);
+      },
+    },
+    { name: 'powershell-5.1', invoke: (args, cwd) => execute(windowsPowerShell, ['-NoProfile', '-NonInteractive', '-File', powerShellLauncher, ...args], cwd) },
+  ];
+
+  await t.test('isolated PATH cannot discover globally installed developer runtimes', () => {
+    for (const command of ['node', 'npm', 'python', 'python3']) {
+      const result = execute(join(system32, 'where.exe'), [command]);
+      assert.equal(result.status, 1, `${command} unexpectedly visible on stripped PATH: ${result.stdout}`);
+    }
+    assert.equal(existsSync(environment.GAMEPLAY_RELAY_NODE!), false);
+    const host = execute(windowsPowerShell, ['-NoProfile', '-NonInteractive', '-Command', '$PSVersionTable.PSVersion.ToString()']);
+    assert.equal(host.status, 0, host.stderr);
+    assert.match(host.stdout, /^5\.1\./u, 'Exercise native Windows PowerShell 5.1, not pwsh.');
+  });
+
+  for (const launcher of launchers) {
+    const powerShellProbe = launcher.name === 'powershell-5.1' ? launcher.invoke(['--version']) : undefined;
+    const powerShellOutput = powerShellProbe ? `${powerShellProbe.stdout}\n${powerShellProbe.stderr}` : '';
+    const policyBlocked = powerShellProbe?.status !== 0 &&
+      /PSSecurityException|UnauthorizedAccess/iu.test(powerShellOutput) &&
+      /running scripts is disabled|about_Execution_Policies|执行策略|禁止运行脚本/iu.test(powerShellOutput);
+    const launcherSkip = policyBlocked
+      ? 'Windows PowerShell 5.1 blocked relay.ps1 under the existing execution policy; script behavior is unverified, and no policy change or bypass was attempted.'
+      : false;
+    await t.test(`${launcher.name}: help/version and errors preserve stdout and exit status`, { skip: launcherSkip }, () => {
+      const version = successJSON(powerShellProbe ?? launcher.invoke(['--version']));
+      assert.equal(version.version, '0.1.0');
+      assert.ok(Number(String(version.node).replace(/^v/u, '').split('.')[0]) >= 24);
+      const help = launcher.invoke(['--help']);
+      assert.equal(help.status, 0, help.stderr);
+      assert.match(help.stdout, /GameplayRelay/u);
+      assert.match(help.stdout, /build/u);
+      const error = launcher.invoke(['unknown-portable-command']);
+      assert.equal(error.status, 1, `${launcher.name} must propagate CLI exit code 1`);
+      assert.equal(JSON.parse(error.stdout.replace(/^\uFEFF/u, '')).error.code, 'invalid_command');
+    });
+
+    await t.test(`${launcher.name}: Chinese/space paths, Unicode JSON and readonly round trip`, { skip: launcherSkip }, () => {
+      const base = join(temporary, `${launcher.name} 独立场景`);
+      const workspace = join(base, '开发 项目');
+      const nested = join(workspace, 'Source 中文 子目录');
+      const memory = join(base, 'Memory 记忆');
+      const inputs = join(base, '输入 文件');
+      mkdirSync(nested, { recursive: true });
+      mkdirSync(inputs);
+      const writeInput = join(inputs, '合成 写入请求.json');
+      const queryInput = join(inputs, '棋盘 查询.json');
+      const historyInput = join(inputs, '历史 请求.json');
+      for (const [from, to] of [
+        ['synthetic-write.json', writeInput], ['query-layout.json', queryInput], ['synthetic-history.json', historyInput],
+      ]) cpSync(join(product, 'examples', from), to);
+      const rawQuery = JSON.parse(readFileSync(queryInput, 'utf8'));
+      const writeRequest = JSON.parse(readFileSync(writeInput, 'utf8'));
+      const projectId = writeRequest.stream.project_id;
+      const registered = successJSON(launcher.invoke(['--store', memory, 'register', '--project', projectId, '--workspace', workspace]));
+      assert.equal(registered.id, projectId);
+      assert.equal(resolve(registered.workspace), resolve(workspace), 'Paths containing spaces must stay a single argument.');
+      const written = successJSON(launcher.invoke(['write', '--store', memory, '--project', projectId, '--input', writeInput]));
+      assert.equal(written.changed, true);
+      assert.match(written.revision, /^[a-f0-9]{64}$/u);
+      const before = snapshotFiles(memory);
+
+      // No --project: the launcher must preserve caller cwd for automatic project binding.
+      const result = successJSON(launcher.invoke(['build', '--store', memory, '--query', relative(nested, queryInput)], nested));
+      assert.equal(result.context.scope.project_id, projectId);
+      assert.equal(result.context.status, 'ready');
+      assert.equal(result.context.task_constraints, rawQuery.raw_task, 'Native launchers must preserve Unicode JSON output.');
+      assert.equal(result.context.current_requirements.length, 1);
+      assert.equal(result.trace.budget.used_bytes, Buffer.byteLength(JSON.stringify(result.context), 'utf8'));
+      assert.ok(result.trace.reads.filter((target: string) => target.includes(`${sep}modules${sep}`)).length <= 1);
+      assert.ok(result.trace.reads.every((target: string) => !target.includes(`${sep}history${sep}`) && !target.endsWith('events.json')));
+      assert.equal(snapshotFiles(memory), before, 'build must not create caches or change Memory files.');
+      const onlyContext = successJSON(launcher.invoke(['build', '--store', memory, '--project', projectId, '--query', queryInput, '--context-only']));
+      assert.equal(onlyContext.task_constraints, rawQuery.raw_task);
+      assert.equal(Object.hasOwn(onlyContext, 'trace'), false);
+
+      const history = successJSON(launcher.invoke(['get-history', '--store', memory, '--project', projectId, '--input', historyInput]));
+      const requested = JSON.parse(readFileSync(historyInput, 'utf8')).ids;
+      assert.deepEqual(history.records.map((record: any) => record.id), requested);
+      assert.ok(history.records.every((record: any) => record.versions.length > 0));
+      assert.equal(snapshotFiles(memory), before, 'history retrieval must remain readonly.');
+      const listed = successJSON(launcher.invoke(['list', '--store', memory]));
+      assert.equal(listed.projects.length, 1);
+      assert.equal(resolve(listed.projects[0].workspace), resolve(workspace));
+    });
+  }
+
+  await t.test('relocated Skill resolves reference documents and the program from its own package root', () => {
+    const skill = join(product, 'SKILL.md');
+    assert.ok(existsSync(skill), 'Portable Skill must be directly discoverable at package root.');
+    const contents = readFileSync(skill, 'utf8');
+    const links = [...contents.matchAll(/\[[^\]]+\]\(([^)]+)\)/gu)].map(match => match[1]).filter(target => !/^[a-z]+:/iu.test(target) && !target.startsWith('#'));
+    assert.ok(links.length > 0, 'Skill must link to its local CLI reference.');
+    for (const link of links) {
+      const target = resolve(dirname(skill), link.split('#')[0]);
+      const local = relative(product, target);
+      assert.ok(!isAbsolute(local) && local !== '..' && !local.startsWith(`..${sep}`), `Skill reference escapes portable package: ${link}`);
+      assert.ok(existsSync(target), `Broken relocated Skill reference: ${link}`);
+    }
+    for (const entry of ['runtime/node.exe', 'dist/cli.js', 'relay.cmd', 'relay.ps1']) assert.ok(existsSync(resolve(dirname(skill), entry)), `Skill-local program component is absent: ${entry}`);
+    assert.equal(successJSON(execute(resolve(dirname(skill), 'runtime', 'node.exe'), [resolve(dirname(skill), 'dist', 'cli.js'), '--version'])).version, '0.1.0');
+  });
+
+  await t.test('bundled integrity verification succeeds after relocation and detects local tampering', () => {
+    const valid = execute(runtime, [verifier]);
+    assert.equal(valid.status, 0, `${valid.stdout}\n${valid.stderr}`);
+    const original = readFileSync(cli);
+    try {
+      writeFileSync(cli, Buffer.concat([original, Buffer.from('\n// isolated portable integrity test\n', 'utf8')]));
+      const tampered = execute(runtime, [verifier]);
+      assert.notEqual(tampered.status, 0, 'Integrity verifier accepted modified packaged CLI.');
+    } finally { writeFileSync(cli, original); }
+    const restored = execute(runtime, [verifier]);
+    assert.equal(restored.status, 0, `${restored.stdout}\n${restored.stderr}`);
+  });
+});

@@ -1,0 +1,98 @@
+#!/usr/bin/env node
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { RelayError } from './model.ts';
+import { Store } from './store.ts';
+import { build } from './builder.ts';
+import { candidateDigest, prepareWrite, reviewMarkdown, validateCandidates } from './importer.ts';
+
+const HELP = `GameplayRelay 0.1 — CLI + Skill (Node.js 24+)
+Usage: node dist/cli.js <command> [options]
+  register      --store DIR --project ID --workspace DIR
+  list          --store DIR
+  build         --store DIR [--project ID | --workspace DIR] --query FILE [--budget-bytes N] [--context-only]
+  write         --store DIR --project ID --input FILE
+  get-history   --store DIR --project ID --input FILE
+  review-import --input FILE --out DIR
+  promote       --store DIR --project ID --input FILE --review FILE --out FILE [--base-revision HASH]
+Store may also be set by GAMEPLAY_RELAY_HOME. Paths are resolved from current directory.
+build is read-only; stdout includes {context,trace}. Save diagnostics with caller redirection.
+write requires an explicit authorization record and expected base_revision in its input.
+promote only prepares a request file; it does not write Memory.
+Semantic context statuses use exit 0; command errors use exit 1 with JSON error.
+`;
+
+function readJSON(path: string): unknown {
+  const st = lstatSync(path);
+  if (!st.isFile() || st.isSymbolicLink() || st.size > 8 * 1024 * 1024) throw new RelayError('invalid_input', 'Input must be a regular JSON file at most 8 MiB.');
+  try { return JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')); }
+  catch (e) { throw new RelayError('invalid_json', `Cannot parse ${path}: ${(e as Error).message}`); }
+}
+
+export function run(argv: string[]): unknown {
+  if (!argv.length || argv.includes('--help') || argv[0] === 'help') return HELP;
+  if (argv[0] === '--version') return { version: '0.1.0', node: process.version };
+  const commands: Record<string, string[]> = {
+    register: ['store','project','workspace'], list: ['store'],
+    build: ['store','project','workspace','query','budget-bytes','context-only'],
+    write: ['store','project','input'], 'get-history': ['store','project','input'],
+    'review-import': ['input','out'], promote: ['store','project','input','review','out','base-revision']
+  };
+  // Allow global flags before the command, as well as flags after it.
+  let commandIndex = -1;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i].startsWith('--')) { if (argv[i] !== '--context-only') i++; }
+    else { commandIndex = i; break; }
+  }
+  if (commandIndex < 0 || !Object.hasOwn(commands, argv[commandIndex])) throw new RelayError('invalid_command', 'Unknown command. Use --help.');
+  const command = argv[commandIndex]; const args = argv.filter((_,i) => i !== commandIndex);
+  const flags: Record<string, string> = {};
+  for (let i = 0; i < args.length; i++) {
+    const key = args[i].replace(/^--/, '');
+    if (!args[i].startsWith('--') || !commands[command].includes(key) || Object.hasOwn(flags,key)) throw new RelayError('invalid_arguments', `Unknown or duplicate option: ${args[i]}`);
+    if (key === 'context-only') flags[key] = 'true';
+    else { const value = args[++i]; if (value === undefined || value.startsWith('--')) throw new RelayError('invalid_arguments', `Missing value for --${key}`); flags[key] = value; }
+  }
+  const required = (key: string): string => { if (!flags[key]) throw new RelayError('invalid_arguments', `--${key} is required.`); return flags[key]; };
+  if (command === 'review-import') {
+    const doc = validateCandidates(readJSON(required('input'))); const out = resolve(required('out'));
+    const md = join(out,'requirements-review.md'); const json = join(out,'cr-candidates.json');
+    if (existsSync(md) || existsSync(json)) throw new RelayError('output_exists','Review output already exists; select a new directory.');
+    mkdirSync(out, { recursive: true });
+    writeFileSync(md, reviewMarkdown(doc), { flag:'wx' }); writeFileSync(json, JSON.stringify(doc,null,2)+'\n', { flag:'wx' });
+    return { status:'pending_review', files:[md,json], candidates:doc.candidates.length, candidate_digest:candidateDigest(doc), memory_written:false };
+  }
+  const root = flags.store || process.env.GAMEPLAY_RELAY_HOME;
+  if (!root) throw new RelayError('store_required','Specify --store or GAMEPLAY_RELAY_HOME; Memory location is never guessed.');
+  const store = new Store(resolve(root));
+  if (command === 'register') return store.register(required('project'), resolve(required('workspace')));
+  if (command === 'list') return { projects:store.list() };
+  if (command === 'build') {
+    const project = store.resolveProject(flags.project, flags.workspace ? resolve(flags.workspace) : flags.project ? undefined : process.cwd());
+    let budgetBytes: number | undefined;
+    if (flags['budget-bytes'] !== undefined) { budgetBytes = Number(flags['budget-bytes']); if (!Number.isSafeInteger(budgetBytes) || budgetBytes < 1) throw new RelayError('invalid_arguments','budget-bytes must be a positive integer.'); }
+    const snapshot = store.snapshot(project.id);
+    const result = build({ ...snapshot, query:readJSON(required('query')), budgetBytes });
+    return flags['context-only'] ? result.context : result;
+  }
+  const projectId = required('project');
+  if (command === 'write') return store.write(projectId, readJSON(required('input')));
+  if (command === 'get-history') return store.history(projectId, readJSON(required('input')) as Parameters<Store['history']>[1]);
+  if (command === 'promote') {
+    const doc = validateCandidates(readJSON(required('input')));
+    if (doc.project_id !== projectId) throw new RelayError('project_mismatch','Candidate project does not match --project.');
+    const previous = store.exportStream(projectId);
+    if (flags['base-revision'] !== undefined && flags['base-revision'] !== (previous.revision ?? 'null')) throw new RelayError('revision_conflict','Expected revision differs from current Memory.');
+    const request = prepareWrite(doc, readJSON(required('review')), previous);
+    const out = resolve(required('out'));
+    writeFileSync(out, JSON.stringify(request,null,2)+'\n', { flag:'wx' });
+    return { status:'prepared', file:out, base_revision:request.base_revision, memory_written:false };
+  }
+  throw new RelayError('invalid_command','Unknown command.');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try { const result = run(process.argv.slice(2)); process.stdout.write(typeof result === 'string' ? result : JSON.stringify(result)+'\n'); }
+  catch (error) { const e = error as Error & { code?:string }; process.stdout.write(JSON.stringify({ error:{ code:e.code ?? 'internal_error', message:e.message } })+'\n'); process.exitCode = 1; }
+}

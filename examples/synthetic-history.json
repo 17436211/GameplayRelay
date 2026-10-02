@@ -1,0 +1,6 @@
+{
+  "raw_task": "仅测试：请查询 layout-v1 与 layout-current-decision 的历史原文。",
+  "quote": "请查询 layout-v1 与 layout-current-decision 的历史原文",
+  "ids": ["layout-v1", "layout-current-decision"],
+  "max_bytes": 16000
+}

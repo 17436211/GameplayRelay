@@ -1,0 +1,27 @@
+{
+  "name": "gameplay-relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Bounded, traceable current gameplay context for coding agents",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "gameplay-relay": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "demo": "node scripts/demo.mjs",
+    "check:skill": "node scripts/validate-skill.mjs",
+    "package:portable": "node scripts/package-portable.mjs",
+    "test:portable": "node --test tests/portable.test.ts",
+    "check": "npm run typecheck && npm run build && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -1,0 +1,127 @@
+{
+  "schema_version": "0.1",
+  "project_id": "synthetic-news",
+  "features": [
+    {
+      "id": "newspaper",
+      "name": "新闻社",
+      "terms": [
+        "新闻社",
+        "报纸"
+      ],
+      "modules": [
+        {
+          "id": "layout",
+          "name": "排版",
+          "terms": [
+            "排版",
+            "棋盘",
+            "版面",
+            "拖放"
+          ],
+          "entities": [
+            "Board",
+            "Material"
+          ],
+          "source_ref": {
+            "uri": "fixture:synthetic-news",
+            "anchor": "TEST-ONLY"
+          }
+        },
+        {
+          "id": "scoring",
+          "name": "计分",
+          "terms": [
+            "计分",
+            "积分",
+            "结算"
+          ],
+          "entities": [
+            "Score",
+            "Material"
+          ],
+          "source_ref": {
+            "uri": "fixture:synthetic-news",
+            "anchor": "TEST-ONLY"
+          }
+        }
+      ],
+      "source_ref": {
+        "uri": "fixture:synthetic-news",
+        "anchor": "TEST-ONLY"
+      }
+    },
+    {
+      "id": "ui",
+      "name": "主菜单",
+      "terms": [
+        "主菜单",
+        "设置页"
+      ],
+      "modules": [
+        {
+          "id": "settings",
+          "name": "设置",
+          "terms": [
+            "设置",
+            "音量"
+          ],
+          "entities": [
+            "Settings"
+          ],
+          "source_ref": {
+            "uri": "fixture:synthetic-news",
+            "anchor": "TEST-ONLY"
+          }
+        }
+      ],
+      "source_ref": {
+        "uri": "fixture:synthetic-news",
+        "anchor": "TEST-ONLY"
+      }
+    }
+  ],
+  "candidates": [
+    {
+      "temp_id": "synthetic-pending-requirement",
+      "classification": "requirement",
+      "feature_id": "newspaper",
+      "module_id": "layout",
+      "statement": "[仅测试] 所有天数的棋盘使用 5×6。",
+      "acceptance": [
+        {
+          "id": "size",
+          "precondition": "进入任意天",
+          "action": "读取棋盘尺寸",
+          "expected": "5×6",
+          "method": "automated",
+          "source_ref": {
+            "uri": "fixture:synthetic-news",
+            "anchor": "TEST-ONLY"
+          }
+        }
+      ],
+      "source_ref": {
+        "uri": "fixture:synthetic-news",
+        "anchor": "TEST-ONLY"
+      },
+      "concept_groups": [
+        [
+          "棋盘",
+          "版面"
+        ],
+        [
+          "天数",
+          "第5天"
+        ]
+      ],
+      "min_groups": 2,
+      "boundaries": [
+        "TEST ONLY: this isolated synthetic project."
+      ],
+      "uncertainties": [
+        "TEST ONLY: confirm scope before promotion."
+      ]
+    }
+  ]
+}

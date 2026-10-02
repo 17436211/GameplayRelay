@@ -1,0 +1,426 @@
+{
+  "base_revision": null,
+  "authorization": {
+    "action": "write_memory",
+    "project_id": "synthetic-news",
+    "user_text": "TEST ONLY：这是合成测试授权，只能用于隔离的 synthetic-news 示例存储，不代表用户授权写入真实项目 Memory。",
+    "source_ref": {
+      "uri": "fixture:synthetic-news",
+      "anchor": "TEST-ONLY",
+      "quote": "TEST ONLY：这是合成测试授权，只能用于隔离的 synthetic-news 示例存储，不代表用户授权写入真实项目 Memory。"
+    }
+  },
+  "stream": {
+    "schema_version": "0.1",
+    "project_id": "synthetic-news",
+    "events": [
+      {
+        "id": "fixture-event-1",
+        "at": "2026-09-01T00:00:00Z",
+        "source_ref": {
+          "uri": "fixture:synthetic-news",
+          "anchor": "TEST-ONLY"
+        },
+        "type": "define_catalog",
+        "features": [
+          {
+            "id": "newspaper",
+            "name": "新闻社",
+            "terms": [
+              "新闻社",
+              "报纸"
+            ],
+            "modules": [
+              {
+                "id": "layout",
+                "name": "排版",
+                "terms": [
+                  "排版",
+                  "棋盘",
+                  "版面",
+                  "拖放"
+                ],
+                "entities": [
+                  "Board",
+                  "Material"
+                ],
+                "source_ref": {
+                  "uri": "fixture:synthetic-news",
+                  "anchor": "TEST-ONLY"
+                }
+              },
+              {
+                "id": "scoring",
+                "name": "计分",
+                "terms": [
+                  "计分",
+                  "积分",
+                  "结算"
+                ],
+                "entities": [
+                  "Score",
+                  "Material"
+                ],
+                "source_ref": {
+                  "uri": "fixture:synthetic-news",
+                  "anchor": "TEST-ONLY"
+                }
+              }
+            ],
+            "source_ref": {
+              "uri": "fixture:synthetic-news",
+              "anchor": "TEST-ONLY"
+            }
+          },
+          {
+            "id": "ui",
+            "name": "主菜单",
+            "terms": [
+              "主菜单",
+              "设置页"
+            ],
+            "modules": [
+              {
+                "id": "settings",
+                "name": "设置",
+                "terms": [
+                  "设置",
+                  "音量"
+                ],
+                "entities": [
+                  "Settings"
+                ],
+                "source_ref": {
+                  "uri": "fixture:synthetic-news",
+                  "anchor": "TEST-ONLY"
+                }
+              }
+            ],
+            "source_ref": {
+              "uri": "fixture:synthetic-news",
+              "anchor": "TEST-ONLY"
+            }
+          }
+        ]
+      },
+      {
+        "id": "fixture-event-2",
+        "at": "2026-09-01T00:00:00Z",
+        "source_ref": {
+          "uri": "fixture:synthetic-news",
+          "anchor": "TEST-ONLY"
+        },
+        "type": "record_requirement",
+        "requirement": {
+          "id": "layout-v1",
+          "feature_id": "newspaper",
+          "module_id": "layout",
+          "statement": "[仅测试] 所有天数的棋盘使用 5×6。",
+          "acceptance": [
+            {
+              "id": "size",
+              "precondition": "进入任意天",
+              "action": "读取棋盘尺寸",
+              "expected": "5×6",
+              "method": "automated",
+              "source_ref": {
+                "uri": "fixture:synthetic-news",
+                "anchor": "TEST-ONLY"
+              }
+            }
+          ],
+          "authority": {
+            "kind": "user_confirmed",
+            "source_ref": {
+              "uri": "fixture:synthetic-news",
+              "anchor": "TEST-ONLY"
+            }
+          },
+          "source_ref": {
+            "uri": "fixture:synthetic-news",
+            "anchor": "TEST-ONLY"
+          },
+          "concept_groups": [
+            [
+              "棋盘",
+              "版面"
+            ],
+            [
+              "天数",
+              "第5天"
+            ]
+          ],
+          "min_groups": 2
+        }
+      },
+      {
+        "id": "fixture-event-6",
+        "at": "2026-09-01T00:00:00Z",
+        "source_ref": {
+          "uri": "fixture:synthetic-news",
+          "anchor": "TEST-ONLY"
+        },
+        "type": "record_state",
+        "state": {
+          "id": "layout-state-v1",
+          "feature_id": "newspaper",
+          "module_id": "layout",
+          "requirement_id": "layout-v1",
+          "fact": "[仅测试] 旧版尺寸检查曾通过，不能作为 layout-v2 的通过证据。",
+          "source_ref": {
+            "uri": "fixture:synthetic-news",
+            "anchor": "TEST-ONLY"
+          },
+          "observed_at": "2026-09-01T00:00:00Z",
+          "verification_status": "code_verified",
+          "verification": [
+            {
+              "criterion_id": "size",
+              "outcome": "passed",
+              "source_ref": {
+                "uri": "fixture:synthetic-news",
+                "anchor": "TEST-ONLY"
+              },
+              "observed_at": "2026-09-01T00:00:00Z"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fixture-event-3",
+        "at": "2026-10-02T00:00:00Z",
+        "source_ref": {
+          "uri": "fixture:synthetic-news",
+          "anchor": "TEST-ONLY"
+        },
+        "type": "replace_requirement",
+        "replaces": "layout-v1",
+        "requirement": {
+          "id": "layout-v2",
+          "feature_id": "newspaper",
+          "module_id": "layout",
+          "statement": "[仅测试] 第 1～4 天棋盘为 5×6，第 5 天切换为 5×7。",
+          "acceptance": [
+            {
+              "id": "size",
+              "precondition": "进入第 5 天",
+              "action": "读取棋盘尺寸",
+              "expected": "5×7",
+              "method": "automated",
+              "source_ref": {
+                "uri": "fixture:synthetic-news",
+                "anchor": "TEST-ONLY"
+              }
+            }
+          ],
+          "authority": {
+            "kind": "user_confirmed",
+            "source_ref": {
+              "uri": "fixture:synthetic-news",
+              "anchor": "TEST-ONLY"
+            }
+          },
+          "source_ref": {
+            "uri": "fixture:synthetic-news",
+            "anchor": "TEST-ONLY"
+          },
+          "concept_groups": [
+            [
+              "棋盘",
+              "版面"
+            ],
+            [
+              "天数",
+              "第5天",
+              "第 5 天"
+            ]
+          ],
+          "min_groups": 2
+        }
+      },
+      {
+        "id": "fixture-event-4",
+        "at": "2026-10-02T00:00:00Z",
+        "source_ref": {
+          "uri": "fixture:synthetic-news",
+          "anchor": "TEST-ONLY"
+        },
+        "type": "record_requirement",
+        "requirement": {
+          "id": "layout-drag",
+          "feature_id": "newspaper",
+          "module_id": "layout",
+          "statement": "[仅测试] 拖放到非法落点失败后，保留素材原位置。",
+          "acceptance": [
+            {
+              "id": "rollback",
+              "precondition": "已有素材放在棋盘上",
+              "action": "移动到已占用格",
+              "expected": "拒绝移动且原位置不变",
+              "method": "automated",
+              "source_ref": {
+                "uri": "fixture:synthetic-news",
+                "anchor": "TEST-ONLY"
+              }
+            }
+          ],
+          "authority": {
+            "kind": "user_confirmed",
+            "source_ref": {
+              "uri": "fixture:synthetic-news",
+              "anchor": "TEST-ONLY"
+            }
+          },
+          "source_ref": {
+            "uri": "fixture:synthetic-news",
+            "anchor": "TEST-ONLY"
+          },
+          "concept_groups": [
+            [
+              "拖放",
+              "移动",
+              "落点"
+            ],
+            [
+              "非法",
+              "失败",
+              "冲突"
+            ]
+          ],
+          "min_groups": 2
+        }
+      },
+      {
+        "id": "fixture-event-5",
+        "at": "2026-10-02T00:00:00Z",
+        "source_ref": {
+          "uri": "fixture:synthetic-news",
+          "anchor": "TEST-ONLY"
+        },
+        "type": "record_requirement",
+        "requirement": {
+          "id": "score-v1",
+          "feature_id": "newspaper",
+          "module_id": "scoring",
+          "statement": "[仅测试] 同一版面的预览积分与结算积分相同。",
+          "acceptance": [
+            {
+              "id": "same-score",
+              "precondition": "同一版面无状态变更",
+              "action": "分别计算预览和结算",
+              "expected": "结果相同",
+              "method": "automated",
+              "source_ref": {
+                "uri": "fixture:synthetic-news",
+                "anchor": "TEST-ONLY"
+              }
+            }
+          ],
+          "authority": {
+            "kind": "user_confirmed",
+            "source_ref": {
+              "uri": "fixture:synthetic-news",
+              "anchor": "TEST-ONLY"
+            }
+          },
+          "source_ref": {
+            "uri": "fixture:synthetic-news",
+            "anchor": "TEST-ONLY"
+          },
+          "concept_groups": [
+            [
+              "预览",
+              "结算"
+            ],
+            [
+              "积分",
+              "计分"
+            ]
+          ],
+          "min_groups": 2
+        }
+      },
+      {
+        "id": "fixture-event-7",
+        "at": "2026-10-02T00:00:00Z",
+        "source_ref": {
+          "uri": "fixture:synthetic-news",
+          "anchor": "TEST-ONLY"
+        },
+        "type": "record_state",
+        "state": {
+          "id": "layout-state-v2",
+          "feature_id": "newspaper",
+          "module_id": "layout",
+          "requirement_id": "layout-v2",
+          "fact": "[仅测试] 尺寸切换已实现，尚未执行当前验收。",
+          "source_ref": {
+            "uri": "fixture:synthetic-news",
+            "anchor": "TEST-ONLY"
+          },
+          "observed_at": "2026-10-02T00:00:00Z",
+          "verification_status": "implemented_unverified",
+          "verification": [
+            {
+              "criterion_id": "size",
+              "outcome": "not_run",
+              "source_ref": {
+                "uri": "fixture:synthetic-news",
+                "anchor": "TEST-ONLY"
+              },
+              "observed_at": "2026-10-02T00:00:00Z"
+            }
+          ]
+        }
+      },
+      {
+        "id": "fixture-event-8",
+        "at": "2026-10-02T00:00:00Z",
+        "source_ref": {
+          "uri": "fixture:synthetic-news",
+          "anchor": "TEST-ONLY"
+        },
+        "type": "record_decision",
+        "decision": {
+          "id": "layout-current-decision",
+          "feature_id": "newspaper",
+          "module_id": "layout",
+          "requirement_ids": [
+            "layout-v2"
+          ],
+          "lifecycle": "active",
+          "recorded_status": "accepted",
+          "summary": "[仅测试] 从每日配置读取棋盘尺寸。",
+          "body": "TEST ONLY HISTORY BODY：尺寸解析集中在 DailyBoardConfig，完整讨论仅在定点历史查询时读取。",
+          "source_ref": {
+            "uri": "fixture:synthetic-news",
+            "anchor": "TEST-ONLY"
+          }
+        }
+      },
+      {
+        "id": "fixture-event-9",
+        "at": "2026-10-02T00:00:00Z",
+        "source_ref": {
+          "uri": "fixture:synthetic-news",
+          "anchor": "TEST-ONLY"
+        },
+        "type": "record_code_pointer",
+        "pointer": {
+          "id": "layout-pointer",
+          "feature_id": "newspaper",
+          "module_id": "layout",
+          "requirement_ids": [
+            "layout-v2"
+          ],
+          "path": "Content/Script/Example/Board.lua",
+          "symbol": "ResolveSize",
+          "source_ref": {
+            "uri": "fixture:synthetic-news",
+            "anchor": "TEST-ONLY"
+          }
+        }
+      }
+    ]
+  }
+}

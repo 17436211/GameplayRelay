@@ -1,0 +1,12 @@
+{
+  "schema_version": "0.2",
+  "raw_task": "继续改",
+  "conversation_scope": [],
+  "task_type": "bug",
+  "requested_action": "analyze",
+  "project_hint": "synthetic-news",
+  "feature_hints": [],
+  "module_hints": [],
+  "anchors": [],
+  "explicit_history_request": null
+}

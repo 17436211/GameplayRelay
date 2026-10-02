@@ -1,0 +1,81 @@
+export type SourceRef = { uri: string; anchor: string; quote?: string };
+export type ModuleDefinition = { id: string; name: string; terms: string[]; entities: string[]; source_ref: SourceRef };
+export type FeatureDefinition = { id: string; name: string; terms: string[]; modules: ModuleDefinition[]; source_ref: SourceRef };
+export type Criterion = { id: string; precondition: string; action: string; expected: string; method: 'automated' | 'manual' | 'inspection'; source_ref: SourceRef };
+export type Requirement = {
+  id: string; feature_id: string; module_id: string; statement: string; acceptance: Criterion[];
+  authority: { kind: 'user_confirmed' | 'approved_document'; source_ref: SourceRef };
+  source_ref: SourceRef; concept_groups: string[][]; min_groups: number;
+};
+export type Verification = { criterion_id: string; outcome: 'passed' | 'failed' | 'not_run' | 'blocked'; source_ref: SourceRef; observed_at: string };
+export type StateRecord = {
+  id: string; feature_id: string; module_id: string; requirement_id: string | null;
+  fact: string; source_ref: SourceRef; observed_at: string; valid_until?: string;
+  verification_status: 'user_tested' | 'code_verified' | 'implemented_unverified' | 'needs_recheck' | 'unknown';
+  verification: Verification[]; conflicts_with?: string[];
+};
+export type Decision = {
+  id: string; feature_id: string; module_id: string; requirement_ids: string[];
+  lifecycle: 'active' | 'superseded' | 'rejected'; recorded_status: string; summary: string;
+  body: string; source_ref: SourceRef;
+};
+export type CodePointer = { id: string; feature_id: string; module_id: string; requirement_ids: string[]; path: string; symbol: string; source_ref: SourceRef };
+export type Event = { id: string; at: string; source_ref: SourceRef } & (
+  { type: 'define_catalog'; features: FeatureDefinition[] } |
+  { type: 'record_requirement'; requirement: Requirement } |
+  { type: 'replace_requirement'; replaces: string; requirement: Requirement } |
+  { type: 'record_state'; state: StateRecord; replaces?: string } |
+  { type: 'record_decision'; decision: Decision } |
+  { type: 'record_code_pointer'; pointer: CodePointer }
+);
+export type Stream = { schema_version: '0.1'; project_id: string; events: Event[] };
+export type Authorization = { action: 'write_memory'; project_id: string; user_text: string; source_ref: SourceRef };
+export type WriteRequest = { base_revision: string | null; authorization: Authorization; stream: Stream };
+export type Project = { id: string; workspace: string };
+export type HistoryReference = { id: string; type: string; lifecycle: string; source_ref: SourceRef; replaced_by?: string };
+export type ModuleMemory = {
+  feature_id: string; module_id: string; requirements: Requirement[]; states: StateRecord[];
+  decision_refs: Omit<Decision, 'body'>[]; code_pointers: CodePointer[]; history_refs: HistoryReference[];
+};
+export type Manifest = {
+  schema_version: '0.1'; project_id: string; features: FeatureDefinition[];
+  active_requirements: { id: string; feature_id: string; module_id: string }[];
+};
+export type Compiled = { manifest: Manifest; modules: Record<string, ModuleMemory> };
+export type QueryHint = { value: string; origin: 'inferred' | 'raw_task'; quote?: string };
+export type Query = {
+  schema_version: '0.2'; raw_task: string;
+  conversation_scope: { text: string; source_ref: SourceRef }[];
+  task_type: 'bug' | 'continue_development' | 'new_requirement' | 'requirement_change' | 'design_adjustment' | 'unknown';
+  requested_action: 'analyze' | 'propose' | 'edit' | 'verify' | 'unknown';
+  project_hint: string | null; feature_hints: QueryHint[]; module_hints: QueryHint[]; anchors: QueryHint[];
+  explicit_history_request: { quote: string; ids: string[] } | null;
+  active_requirement_ref?: { id: string; source_ref: SourceRef };
+};
+export type Gap = { code: string; message: string; blocking: boolean; source_ref?: SourceRef };
+export type Candidate = { type: 'feature' | 'module' | 'requirement'; id: string; name: string; reason: string };
+export type Context = {
+  schema_version: '0.1'; status: 'ready' | 'ambiguous' | 'incomplete' | 'conflict';
+  scope: { project_id: string; feature_id: string | null; module_id: string | null };
+  candidates: Candidate[]; task_constraints: string;
+  current_requirements: Requirement[]; current_state: StateRecord[];
+  decision_refs: Omit<Decision, 'body'>[]; code_pointers: CodePointer[]; gaps: Gap[];
+};
+export type TraceEntry = { stage: string; id: string; decision: 'included' | 'excluded' | 'candidate'; reason: string; matches?: string[]; score?: number };
+export type Trace = {
+  schema_version: '0.1'; rules_version: string; revision: string | null; query_hash: string;
+  entries: TraceEntry[]; reads: string[];
+  budget: { limit_bytes: number; used_bytes: number; token_count: null };
+};
+export type BuildResult = { context: Context; trace: Trace };
+export type BuildInput = {
+  project: Project; revision: string | null; manifest: Manifest | null;
+  readModule: (featureId: string, moduleId: string) => ModuleMemory;
+  query: unknown; budgetBytes?: number; now?: string; reads?: string[];
+};
+export class RelayError extends Error {
+  code: string;
+  constructor(code: string, message: string) { super(message); this.name = 'RelayError'; this.code = code; }
+}
+export const moduleKey = (feature: string, module: string) => `${feature}/${module}`;
+export const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8');
