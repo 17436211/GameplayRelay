@@ -40,9 +40,11 @@ const choice = (value, choices, label) => {
 /** Query hints describe provenance; they never manufacture visible task evidence. */
 export function validateQuery(value) {
     const object = record(value, 'query');
-    shape(object, ['schema_version', 'raw_task', 'conversation_scope', 'task_type', 'requested_action', 'project_hint', 'feature_hints', 'module_hints', 'anchors', 'explicit_history_request'], ['active_requirement_ref'], 'query');
-    if (object.schema_version !== '0.2')
-        fail('query.schema_version must be 0.2');
+    shape(object, ['schema_version', 'raw_task', 'conversation_scope', 'task_type', 'requested_action', 'project_hint', 'feature_hints', 'module_hints', 'anchors', 'explicit_history_request'], ['active_requirement_ref', 'selection', 'candidate_cursor'], 'query');
+    if (!['0.2', '0.3'].includes(object.schema_version))
+        fail('query.schema_version must be 0.2 or 0.3');
+    if (object.schema_version === '0.2' && ('selection' in object || 'candidate_cursor' in object))
+        fail('selection and candidate_cursor require Query 0.3');
     const rawTask = string(object.raw_task, 'query.raw_task');
     const conversation = array(object.conversation_scope, 'query.conversation_scope').map((item, index) => {
         const label = `query.conversation_scope[${index}]`;
@@ -86,13 +88,33 @@ export function validateQuery(value) {
         if (bytes(active) > 512)
             fail('query.active_requirement_ref exceeds 512 serialized UTF-8 bytes');
     }
+    let selection;
+    if ('selection' in object) {
+        const row = record(object.selection, 'query.selection');
+        shape(row, ['project_id', 'revision', 'source_ref'], ['feature_id', 'module_id', 'requirement_id'], 'query.selection');
+        const identity = (v, label) => { const id = string(v, label); if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(id))
+            fail(`${label} must be a stable ID`); return id; };
+        selection = { project_id: identity(row.project_id, 'selection.project_id'), revision: string(row.revision, 'selection.revision'), source_ref: source(row.source_ref, 'selection.source_ref') };
+        if (!/^[a-f0-9]{64}$/.test(selection.revision))
+            fail('selection.revision must be the actual revision SHA-256');
+        for (const key of ['feature_id', 'module_id', 'requirement_id'])
+            if (key in row)
+                selection[key] = identity(row[key], `selection.${key}`);
+        if (!selection.feature_id && !selection.requirement_id)
+            fail('selection needs feature_id or requirement_id; module_id alone is ambiguous');
+        if (!selection.source_ref.quote || bytes(selection) > 2048)
+            fail('selection needs a literal current selection quote and must fit 2048 UTF-8 bytes');
+    }
+    const cursor = 'candidate_cursor' in object ? string(object.candidate_cursor, 'candidate_cursor') : undefined;
+    if (cursor && (cursor.length > 512 || !/^[A-Za-z0-9_-]+$/.test(cursor)))
+        fail('candidate_cursor must be a bounded opaque cursor');
     return {
-        schema_version: '0.2', raw_task: rawTask, conversation_scope: conversation,
+        schema_version: object.schema_version, raw_task: rawTask, conversation_scope: conversation,
         task_type: choice(object.task_type, ['bug', 'continue_development', 'new_requirement', 'requirement_change', 'design_adjustment', 'unknown'], 'query.task_type'),
         requested_action: choice(object.requested_action, ['analyze', 'propose', 'edit', 'verify', 'unknown'], 'query.requested_action'),
         project_hint: object.project_hint === null ? null : string(object.project_hint, 'query.project_hint'),
         feature_hints: hints('feature_hints'), module_hints: hints('module_hints'), anchors: hints('anchors'),
-        explicit_history_request: history, ...(active ? { active_requirement_ref: active } : {}),
+        explicit_history_request: history, ...(active ? { active_requirement_ref: active } : {}), ...(selection ? { selection } : {}), ...(cursor ? { candidate_cursor: cursor } : {}),
     };
 }
 const stable = (value) => {
@@ -132,6 +154,7 @@ export function build(input) {
     if (now === null)
         throw new RelayError('invalid_time', 'now must be a valid UTC ISO timestamp');
     const entries = [];
+    let cursorUsed = false;
     const context = {
         schema_version: '0.1', status: 'incomplete',
         scope: { project_id: input.project.id, feature_id: null, module_id: null },
@@ -140,6 +163,8 @@ export function build(input) {
     const gap = (code, message, blocking = true, source_ref) => context.gaps.push({ code, message, blocking, ...(source_ref ? { source_ref } : {}) });
     const trace = (stage, id, decision, reason, matched, score) => entries.push({ stage, id, decision, reason, ...(matched ? { matches: matched } : {}), ...(score !== undefined ? { score } : {}) });
     const finish = () => {
+        if (query.candidate_cursor && !cursorUsed)
+            throw new RelayError('invalid_cursor', 'Cursor no longer applies to this query/revision; restart candidate discovery.');
         // All pruning is visible in the trace; complete facts are never substring-truncated.
         while (bytes(context) > limit && context.decision_refs.length) {
             const removed = context.decision_refs.pop();
@@ -159,6 +184,7 @@ export function build(input) {
             context.decision_refs = [];
             context.code_pointers = [];
             context.candidates = [];
+            delete context.candidate_page;
             context.gaps = [{ code: 'budget_limit', message: `Essential context requires ${required} bytes; increase budget or narrow the task.`, blocking: true }];
             if (bytes(context) > limit)
                 throw new RelayError('budget_too_small', `Budget ${limit} cannot fit the minimal diagnostic context (${bytes(context)} bytes)`);
@@ -166,7 +192,7 @@ export function build(input) {
         return {
             context,
             trace: {
-                schema_version: '0.1', rules_version: 'router-0.1.0', revision: input.revision,
+                schema_version: '0.1', rules_version: 'router-0.2.0', revision: input.revision,
                 query_hash: createHash('sha256').update(stable(query)).digest('hex'), entries,
                 reads: [...(input.reads ?? [])], budget: { limit_bytes: limit, used_bytes: bytes(context), token_count: null },
             },
@@ -190,6 +216,38 @@ export function build(input) {
     if (manifest.project_id !== input.project.id)
         throw new RelayError('invalid_snapshot', 'Manifest belongs to another project');
     const features = sortId(manifest.features);
+    const selection = query.selection;
+    let selectedRequirement;
+    let selectedFeature;
+    let selectedModule;
+    const scopeConflict = (message) => { context.status = 'conflict'; gap('selection_scope_conflict', message, true, selection?.source_ref); return finish(); };
+    if (selection) {
+        if (selection.project_id !== input.project.id) {
+            gap('selection_project_mismatch', 'Explicit selection belongs to another project', true, selection.source_ref);
+            return finish();
+        }
+        if (selection.revision !== input.revision) {
+            gap('stale_selection', 'Memory changed after selection; refresh candidates and confirm current scope', true, selection.source_ref);
+            return finish();
+        }
+        if (selection.requirement_id) {
+            selectedRequirement = manifest.active_requirements.find(r => r.id === selection.requirement_id);
+            if (!selectedRequirement) {
+                gap('invalid_selected_requirement', 'Selected Requirement is absent or superseded', true, selection.source_ref);
+                return finish();
+            }
+        }
+        selectedFeature = selection.feature_id ?? selectedRequirement?.feature_id;
+        selectedModule = selection.module_id ?? selectedRequirement?.module_id;
+        if (selectedRequirement && (selectedFeature !== selectedRequirement.feature_id || selectedModule !== selectedRequirement.module_id))
+            return scopeConflict('Selected Feature/Module contradicts selected Requirement scope');
+        const feature = features.find(f => f.id === selectedFeature);
+        if (!feature || (selectedModule && !feature.modules.some(m => m.id === selectedModule))) {
+            gap('invalid_selected_scope', 'Selected scope does not exist in this project', true, selection.source_ref);
+            return finish();
+        }
+        trace('explicit_selection', selectedRequirement?.id ?? selectedModule ?? selectedFeature, 'included', 'Current-turn selection validated against current revision, project and active index');
+    }
     const entityOwners = new Map();
     for (const feature of features)
         for (const module of feature.modules)
@@ -204,6 +262,25 @@ export function build(input) {
         unique: matches(text, module.entities.filter(entity => entityOwners.get(normalize(entity))?.size === 1)),
         shared: matches(text, module.entities.filter(entity => (entityOwners.get(normalize(entity))?.size ?? 0) > 1)),
     });
+    const termOwners = new Map();
+    for (const feature of features)
+        for (const module of feature.modules)
+            for (const term of labelTerms(module)) {
+                const owners = termOwners.get(normalize(term)) ?? new Set();
+                owners.add(`${feature.id}/${module.id}`);
+                termOwners.set(normalize(term), owners);
+            }
+    const catalogMatches = [...new Set(features.flatMap(f => [...labelTerms(f), ...f.modules.flatMap(labelTerms)]))].filter(t => mentions(query.raw_task, t));
+    const single = catalogMatches.filter(t => [...normalize(t)].length === 1);
+    const overlapping = catalogMatches.filter(t => (termOwners.get(normalize(t))?.size ?? 0) > 1);
+    if (single.length) {
+        gap('single_character_match', `Single-character routing terms matched: ${single.slice(0, 3).join(', ')}; inspect Trace and refine terms`, false);
+        trace('routing_diagnostic', 'single_character', 'candidate', 'Single-character terms may match unrelated substrings', single);
+    }
+    if (overlapping.length) {
+        gap('overlapping_module_terms', `Terms shared across Modules matched: ${overlapping.slice(0, 3).join(', ')}; select scope explicitly`, false);
+        trace('routing_diagnostic', 'overlap', 'candidate', 'Matched business terms belong to multiple Modules', overlapping);
+    }
     const routeFeatures = (text, origin) => {
         const explicit = features.filter(feature => matches(text, labelTerms(feature)).length);
         if (explicit.length) {
@@ -222,11 +299,31 @@ export function build(input) {
     };
     const ambiguity = (kind, rows, reason) => {
         context.status = 'ambiguous';
-        context.candidates = rows.slice(0, 3).map(row => ({ type: kind, id: row.id, name: row.name ?? row.statement ?? row.id, reason }));
+        const { candidate_cursor: _cursor, ...originalQuery } = query;
+        const key = createHash('sha256').update(stable({ query: originalQuery, project: input.project.id, revision: input.revision, kind, scope: context.scope, ids: rows.map(r => r.id) })).digest('hex');
+        let offset = 0;
+        if (query.candidate_cursor) {
+            let decoded;
+            try {
+                decoded = JSON.parse(Buffer.from(query.candidate_cursor, 'base64url').toString('utf8'));
+            }
+            catch {
+                throw new RelayError('invalid_cursor', 'Malformed candidate cursor; restart discovery');
+            }
+            if (decoded.key !== key || !Number.isSafeInteger(decoded.offset) || decoded.offset < 0 || decoded.offset >= rows.length || decoded.offset % 3 !== 0)
+                throw new RelayError('invalid_cursor', 'Candidate cursor belongs to another query, project, stage or revision; restart discovery');
+            offset = decoded.offset;
+            cursorUsed = true;
+        }
+        context.candidates = rows.slice(offset, offset + 3).map(row => ({ type: kind, id: row.id, name: [...(row.name ?? row.statement ?? row.id)].slice(0, 160).join(''), reason }));
+        if (query.schema_version === '0.3')
+            context.candidate_page = { type: kind, total: rows.length, revision: input.revision, next_cursor: offset + 3 < rows.length ? Buffer.from(JSON.stringify({ key, offset: offset + 3 })).toString('base64url') : null };
         gap(`ambiguous_${kind}`, `${rows.length} ${kind} candidates remain; ask the user to select the intended scope`);
     };
-    let active = query.active_requirement_ref ? manifest.active_requirements.find(row => row.id === query.active_requirement_ref.id) : undefined;
-    if (query.active_requirement_ref && !active) {
+    let active = !selection && query.active_requirement_ref ? manifest.active_requirements.find(row => row.id === query.active_requirement_ref.id) : undefined;
+    if (selection && query.active_requirement_ref)
+        trace('active_requirement_ref', query.active_requirement_ref.id, 'excluded', 'Current explicit selection supersedes old continuation reference');
+    if (!selection && query.active_requirement_ref && !active) {
         trace('active_requirement_ref', query.active_requirement_ref.id, 'excluded', 'Reference is missing from the current active Requirement index; historical or superseded refs are not accepted');
         gap('invalid_active_requirement_ref', 'The active Requirement reference is absent or superseded; provide a current reference', true, query.active_requirement_ref.source_ref);
         return finish();
@@ -236,6 +333,11 @@ export function build(input) {
         active = undefined;
     }
     let routed = routeFeatures(query.raw_task, 'raw_task');
+    if (selectedFeature) {
+        if (routed.length && !routed.some(f => f.id === selectedFeature))
+            return scopeConflict('Visible task routes to a different Feature than the explicit selection');
+        routed = features.filter(f => f.id === selectedFeature);
+    }
     let routeText = query.raw_task;
     let conversationFallback = false;
     // A valid continuation reference is more specific than old conversational wording.
@@ -270,6 +372,11 @@ export function build(input) {
         return found;
     });
     let modules = routeModules(query.raw_task, 'raw_task');
+    if (selectedModule) {
+        if (modules.length && !modules.some(m => m.id === selectedModule))
+            return scopeConflict('Visible task routes to a different Module than the explicit selection');
+        modules = feature.modules.filter(m => m.id === selectedModule);
+    }
     if (!modules.length && active)
         modules = feature.modules.filter(module => module.id === active.module_id);
     else if (!modules.length && conversationFallback)
@@ -313,11 +420,24 @@ export function build(input) {
     const high = Math.max(0, ...eligible.map(row => row.score));
     const winners = eligible.filter(row => row.score === high).map(row => row.requirement);
     let chosen;
-    if (winners.length > 1) {
+    const suspicious = requirements.flatMap(r => r.concept_groups.flatMap(g => g.filter(t => [...normalize(t)].length === 1 && mentions(query.raw_task, t))));
+    if (suspicious.length) {
+        gap('single_character_concept', `Single-character CR concepts matched: ${[...new Set(suspicious)].slice(0, 3).join(', ')}; inspect concept-group scores`, false);
+        trace('routing_diagnostic', 'concepts', 'candidate', 'Single-character concepts can create false ties', [...new Set(suspicious)]);
+    }
+    if (selectedRequirement) {
+        chosen = requirements.find(r => r.id === selectedRequirement.id);
+        if (!chosen)
+            throw new RelayError('invalid_snapshot', 'Selected active Requirement is missing from its Module snapshot');
+        if (winners.length && !winners.some(r => r.id === chosen.id))
+            return scopeConflict('Current task concept evidence selects other Requirements than the explicit selection');
+        trace('selected_requirement', chosen.id, 'included', 'Exact active ID from current-turn selection; keyword ties do not override it');
+    }
+    else if (winners.length > 1) {
         ambiguity('requirement', winners, `Tied highest concept-group score (${high})`);
         return finish();
     }
-    if (winners.length)
+    else if (winners.length)
         chosen = winners[0];
     else if (active) {
         chosen = requirements.find(requirement => requirement.id === active.id);

@@ -8,13 +8,13 @@ SourceRef 包含 `uri`、`anchor`，可附 `quote`。本地资料用完整路径
 
 Project ID、Feature ID、Module ID、Requirement ID 和事件 ID 是稳定标识。需求被替代后使用新 ID；模块定位由 Feature 与 Module 共同确定。
 
-## Query 0.2
+## Query 0.2 / 0.3
 
 必需字段：
 
 | 字段 | 含义 |
 |---|---|
-| schema_version | 固定 `0.2` |
+| schema_version | `0.2` 或 `0.3`；旧 0.2 输入继续支持 |
 | raw_task | 用户本轮原始任务；保留原话 |
 | conversation_scope | `{text, source_ref}[]`，有来源的会话范围 |
 | task_type | bug / continue_development / new_requirement / requirement_change / design_adjustment / unknown |
@@ -39,7 +39,7 @@ Stream 是 `{schema_version: "0.1", project_id, events}`。每个事件包含 `i
 | record_decision | decision；保存摘要和独立正文 |
 | record_code_pointer | pointer；关联路径、符号和需求 |
 
-WriteRequest 包含 `base_revision: string | null`、`authorization`、`stream`。首次写入使用 null；后续提交使用实际当前修订，并保留既有事件前缀。Authorization 为 `{action: "write_memory", project_id, user_text, source_ref}`，只能记录真实且范围匹配的授权。
+WriteRequest 包含 `base_revision: string | null`、`authorization`、`stream`。首次写入使用 null；后续提交使用实际当前修订，并保留既有事件前缀。前缀按 canonical 内容一致性比较，对象字段排序与排版空白不影响一致性；数组顺序仍有意义。Authorization 为 `{action: "write_memory", project_id, user_text, source_ref}`，只能记录真实且范围匹配的授权。
 
 `examples/synthetic-write.json` 含显式 TEST ONLY 授权，专供隔离的 `synthetic-news` 存储。它不是任何真实项目的授权范例，不能复制其中 user_text 冒充用户批准。
 
@@ -101,12 +101,78 @@ review 包含 schema_version、candidate_digest、user_text、source_ref、appro
 
 便携版也可直接调用 `& "<relay>\runtime\node.exe" "<relay>\dist\cli.js" --help`。包完整性检查入口为 `& "<relay>\runtime\node.exe" "<relay>\scripts\verify-package.mjs"`。relay.ps1 提供同一入口；脚本受执行策略限制时使用 relay.cmd 或包内 Node，不更改执行策略。Windows 10/11 x64 是当前支持的便携平台，无需 PowerShell 7；其他系统或架构需要另备对应运行时，尚未实现。
 
-除 review-import 外，命令需通过 --store 或 GAMEPLAY_RELAY_HOME 指定存储。除 --help 的文本说明外，stdout 是 JSON；校验或执行失败返回非零退出码及 `{error: {code, message}}`。error.code 保持实际返回的大小写，调用方不应擅自归一化。业务状态通过 context.status 与 gaps 判断，不能只看退出码。
+除 review-import 外，命令需通过 --store 或 GAMEPLAY_RELAY_HOME 指定存储。除 --help 的文本说明外，stdout 是 JSON；校验或执行失败返回非零退出码及 `{error: {code, message, details?}}`。error.code 保持实际返回的大小写，调用方不应擅自归一化。业务状态通过 context.status 与 gaps 判断，不能只看退出码。
 
 产品目录可以整体移动；Memory 目录与工程目录仍须显式设置且互不包含。既有 Memory 的 workspace 绑定和 source_ref 保留原值，移动目录或换机不会自动重映射。复用旧库前先核对项目身份和历史来源；本版本不提供自动重绑定或迁移。新工程可使用独立存储重新注册，不能把这一点当作已有 Memory 已完成迁移。
 
-CLI 输入需为普通 JSON 文件且不超过 8 MiB。review-import 不覆盖已有的两个输出文件；promote 的输出文件也必须不存在。promote 可加 --base-revision 校验当前修订，首次空存储对应字符串 null。build 可用 --workspace 定位已注册项目；同时给出 --project 时，workspace 必须处于其绑定目录内。命令不会扫描源码来推断项目事实。
+CLI 输入需为普通 JSON 文件。单次 append/Query/候选/审核/inspect/history 请求文件上限 8 MiB；完整 write 文件上限 32 MiB + 64 KiB（包含授权与 JSON 排版）。累计事件流按 canonical JSON 限制 32 MiB、最多 50,000 事件；每个持久化 JSON 文件上限 32 MiB + 64 KiB（包含 envelope 与换行），读写使用相同约束。超限不切换 CURRENT；大存量可用小 append 继续追加到累计上限。JSON 空格仍计入请求文件容量，不计入 canonical 事件容量。review-import 不覆盖已有的两个输出文件；promote 的输出文件也必须不存在。promote 可加 --base-revision 校验当前修订，首次空存储对应字符串 null。build 可用 --workspace 定位已注册项目；同时给出 --project 时，workspace 必须处于其绑定目录内。命令不会扫描源码来推断项目事实。
 
 build 不保存文件；若需保留诊断，由调用方将 stdout 保存到独立诊断位置。--context-only 只改变 stdout 内容。
 
 定点历史输入为 `{raw_task, quote, ids, max_bytes?}`。quote 必须是当前 raw_task 的精确子串，明确请求历史并包含每个 ID；每次最多 3 个 ID，max_bytes 为 512～65536，默认 16000。调用方仍须核对请求是否真实来自用户，不能自造一句“查询历史”满足程序校验。
+
+
+## 时间与来源说明
+
+当前 0.1 时间格式要求 UTC Z，可省略小数秒或使用 1～3 位；例如 2026-10-02T12:00:00Z、2026-10-02T12:00:00.1Z。Node 使用 new Date().toISOString()；PowerShell 使用 [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")。不要通过调整真实观察时间绕过需求版本校验。时间模型改进仅处于第二批设计。
+
+SourceRef 可用 `{uri:"conversation:codex/session-123",anchor:"message-17",quote:"用户原话"}` 或 `{uri:"conversation:claude/session-456",anchor:"message-8",quote:"用户原话"}`。会话标识/锚点必须来自实际可追溯记录；示例 URI 不表示真实性已校验。project_hint 是字符串或 null，feature_hints/module_hints/anchors 是对象数组。
+
+PowerShell 单元素数组不会必然损坏。构造 events、verification 等字段时显式使用 @(...), 再将整个请求对象通过 ConvertTo-Json -InputObject $request -Depth 60 转换；避免把数组直接送入会展开元素的管道并遗漏层级。以最终 JSON 数组结构为准。
+
+## 增量写入与恢复
+
+优先使用 append，输入只包含本次新增事件：
+
+```json
+{
+  "request_id": "unique-batch-id",
+  "base_revision": "从 inspect 取得的当前 SHA-256",
+  "authorization": {
+    "action": "write_memory", "project_id": "明确项目 ID",
+    "user_text": "真实且范围匹配的授权原话",
+    "source_ref": { "uri": "真实会话 URI", "anchor": "消息锚点", "quote": "真实且范围匹配的授权原话" }
+  },
+  "events": []
+}
+```
+
+以上为字段示意；实际 events 必须非空，负载与现有 write 相同。初次空库 base_revision=null；已注册项目内可追加 define_catalog、Requirement、State、Decision、CodePointer 事件。examples/append-progress.json 展示合成 State/Decision/CodePointer；使用真实数据时不能复制其 TEST ONLY 授权。新事件按真实记录时间生成 at，不能为通过校验改写观察时间或重新排序旧事件。
+
+工具在同一写锁内读取旧流、检查修订、追加、校验并发布，旧流不返回给调用方。旧 write 保留；前缀 canonical 内容不得变化。相同 request_id 与完全相同规范化请求（包括 base_revision 和授权）重试，返回 changed=false、当前 revision 和原 committed_revision；后续另有提交也能识别。相同 ID 的不同请求被拒绝。中断前准备的 audit 不等于已提交，程序核对当前事件前缀后才报告重试成功。
+
+STALE_REVISION 的 details.current_revision 是冲突时观测到的值，不是重试授权。运行 inspect 查询相关当前记录，确认需求是否被替代、状态是否变化，再准备新 request_id 和实际 base_revision。检查期间仍可能出现新提交，工具再次校验。禁止只换修订自动重试。
+
+```powershell
+& "<relay>\relay.cmd" inspect --store "<store>" --project <project>
+& "<relay>\relay.cmd" inspect --store "<store>" --project <project> --input "<inspect.json>"
+& "<relay>\relay.cmd" append --store "<store>" --project <project> --input "<append.json>"
+& "<relay>\relay.cmd" export --store "<store>" --project <project> --out "<new-export.json>"
+```
+
+inspect 默认只返回项目、修订与兼容性。可提供 `{feature_id,module_id,ids,max_bytes?}`，每次最多三个 ID、一个 Module，预算 512～65536 bytes，默认 16000。只返回当前记录，Decision 没有正文；失效或跨范围 ID 列在 missing，不能据此判断全库不存在；超预算明确拒绝，不返回残缺记录。inspect 不读取 events/history，不写 Memory。
+
+export 仅用于明确请求的全量诊断或备份；--out 必需，输出文件不得已存在。文件包含 `{revision,stream}`，stdout 只有路径、修订和事件数量；它不是 WriteRequest，不能直接作为 write 输入。导出、构造全量请求应在工具或本地程序内进行，不把整个导出文件放入 Agent 上下文。
+
+## Query 0.3 明确选择与翻页
+
+selection 可选，格式：
+
+```json
+{
+  "project_id": "明确项目 ID",
+  "revision": "来自候选页或 inspect 的当前 SHA-256",
+  "feature_id": "可选 Feature ID",
+  "module_id": "可选 Module ID",
+  "requirement_id": "可选当前 CR ID",
+  "source_ref": { "uri": "实际会话 URI", "anchor": "本轮选择消息", "quote": "用户选择的真实原话" }
+}
+```
+
+至少选择 Feature 或 CR；Module 选择需 Feature 或 CR 提供作用域。CR 可独立指定，工具从 active 索引确定 Feature/Module。任意同时指定的作用域必须一致。source_ref.quote 必需，selection 上限 2048 serialized UTF-8 bytes；来源真实性仍由 Skill/调用方核对，不能把推断填为明确选择。
+
+selection 与旧 active_requirement_ref 独立；本轮明确选择优先，旧引用不会复活失效 CR。项目错误、失效 CR、不存在的范围、过期修订会返回缺口；明确的关键词范围矛盾返回 conflict，不强制覆盖。Feature/Module 在有歧义的候选中可缩小范围；CR 在同分候选中按确切 ID 构建，无概念命中也可按 ID 恢复。当实际概念命中其他 CR 而不包括所选 CR 时，返回范围冲突，需核对原话或词表。
+
+Query 0.3 ambiguous Context 带 candidate_page `{type,total,revision,next_cursor}`。每页最多三个候选，名称最多 160 Unicode 字符；排序只用于翻页，不打破同分。继续翻页时保持原 Query 所有字段，只新增/替换 candidate_cursor 为 next_cursor；预算仍作用于最终 Context。游标绑定查询、项目、阶段、作用域、修订，不是授权凭证。修订变化、查询变化、选中后继续带旧游标或游标无效，返回 invalid_cursor；从第一页重新查询。
+
+用户选择后移除 candidate_cursor，保留真实任务和选择来源，加入 selection 再 build。修改 revision 后不能默默沿用旧选择：先核对用户原选择是否仍适用于当前候选。范围冲突时集中澄清。单字/重叠词警告是诊断，实际命中与评分见独立 Trace，不能据此擅自排除候选或默认加载多个 Module 正文。

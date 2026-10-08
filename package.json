@@ -1,6 +1,6 @@
 {
   "name": "gameplay-relay",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Bounded, traceable current gameplay context for coding agents",
@@ -25,3 +25,4 @@
     "typescript": "^5.9.0"
   }
 }
+

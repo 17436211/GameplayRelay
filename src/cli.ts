@@ -3,40 +3,48 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { RelayError } from './model.ts';
-import { Store } from './store.ts';
+import { Store, canonical } from './store.ts';
+import { REQUEST_BYTES, FULL_REQUEST_BYTES } from './limits.ts';
 import { build } from './builder.ts';
 import { candidateDigest, prepareWrite, reviewMarkdown, validateCandidates } from './importer.ts';
 
-const HELP = `GameplayRelay 0.1 — CLI + Skill (Node.js 24+)
+const HELP = `GameplayRelay 0.2 — CLI + Skill (Node.js 24+)
 Usage: node dist/cli.js <command> [options]
   register      --store DIR --project ID --workspace DIR
   list          --store DIR
   build         --store DIR [--project ID | --workspace DIR] --query FILE [--budget-bytes N] [--context-only]
   write         --store DIR --project ID --input FILE
+  append        --store DIR --project ID --input FILE
+  inspect       --store DIR --project ID [--input FILE]
+  export        --store DIR --project ID --out FILE
   get-history   --store DIR --project ID --input FILE
   review-import --input FILE --out DIR
   promote       --store DIR --project ID --input FILE --review FILE --out FILE [--base-revision HASH]
 Store may also be set by GAMEPLAY_RELAY_HOME. Paths are resolved from current directory.
 build is read-only; stdout includes {context,trace}. Save diagnostics with caller redirection.
 write requires an explicit authorization record and expected base_revision in its input.
+append requires only new events, request_id, authorization and expected base_revision.
+inspect reads bounded current records; export writes the complete stream to a new file only.
 promote only prepares a request file; it does not write Memory.
 Semantic context statuses use exit 0; command errors use exit 1 with JSON error.
 `;
 
-function readJSON(path: string): unknown {
+function readJSON(path: string, maxBytes = REQUEST_BYTES): unknown {
   const st = lstatSync(path);
-  if (!st.isFile() || st.isSymbolicLink() || st.size > 8 * 1024 * 1024) throw new RelayError('invalid_input', 'Input must be a regular JSON file at most 8 MiB.');
+  if (!st.isFile() || st.isSymbolicLink()) throw new RelayError('invalid_input', 'Input must be a regular JSON file.');
+  if (st.size > maxBytes) throw new RelayError('REQUEST_TOO_LARGE', `Input exceeds ${maxBytes} bytes for this command; append accepts new events without the old stream.`);
   try { return JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')); }
   catch (e) { throw new RelayError('invalid_json', `Cannot parse ${path}: ${(e as Error).message}`); }
 }
 
 export function run(argv: string[]): unknown {
   if (!argv.length || argv.includes('--help') || argv[0] === 'help') return HELP;
-  if (argv[0] === '--version') return { version: '0.1.0', node: process.version };
+  if (argv[0] === '--version') return { version: '0.2.0', node: process.version };
   const commands: Record<string, string[]> = {
     register: ['store','project','workspace'], list: ['store'],
     build: ['store','project','workspace','query','budget-bytes','context-only'],
     write: ['store','project','input'], 'get-history': ['store','project','input'],
+    append: ['store','project','input'], inspect: ['store','project','input'], export: ['store','project','out'],
     'review-import': ['input','out'], promote: ['store','project','input','review','out','base-revision']
   };
   // Allow global flags before the command, as well as flags after it.
@@ -77,7 +85,14 @@ export function run(argv: string[]): unknown {
     return flags['context-only'] ? result.context : result;
   }
   const projectId = required('project');
-  if (command === 'write') return store.write(projectId, readJSON(required('input')));
+  if (command === 'write') return store.write(projectId, readJSON(required('input'), FULL_REQUEST_BYTES));
+  if (command === 'append') return store.append(projectId, readJSON(required('input')));
+  if (command === 'inspect') return store.inspect(projectId, flags.input ? readJSON(flags.input) : {});
+  if (command === 'export') {
+    const data = store.exportStream(projectId); const out = resolve(required('out'));
+    writeFileSync(out, canonical(data)+'\n', { flag: 'wx' });
+    return { file: out, revision: data.revision, events: data.stream?.events.length ?? 0, memory_written: false };
+  }
   if (command === 'get-history') return store.history(projectId, readJSON(required('input')) as Parameters<Store['history']>[1]);
   if (command === 'promote') {
     const doc = validateCandidates(readJSON(required('input')));
@@ -86,7 +101,9 @@ export function run(argv: string[]): unknown {
     if (flags['base-revision'] !== undefined && flags['base-revision'] !== (previous.revision ?? 'null')) throw new RelayError('revision_conflict','Expected revision differs from current Memory.');
     const request = prepareWrite(doc, readJSON(required('review')), previous);
     const out = resolve(required('out'));
-    writeFileSync(out, JSON.stringify(request,null,2)+'\n', { flag:'wx' });
+    const contents = canonical(request)+'\n';
+    if (Buffer.byteLength(contents, 'utf8') > FULL_REQUEST_BYTES) throw new RelayError('REQUEST_TOO_LARGE', `Prepared full write exceeds ${FULL_REQUEST_BYTES} bytes; no output was written.`);
+    writeFileSync(out, contents, { flag:'wx' });
     return { status:'prepared', file:out, base_revision:request.base_revision, memory_written:false };
   }
   throw new RelayError('invalid_command','Unknown command.');
@@ -94,5 +111,6 @@ export function run(argv: string[]): unknown {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try { const result = run(process.argv.slice(2)); process.stdout.write(typeof result === 'string' ? result : JSON.stringify(result)+'\n'); }
-  catch (error) { const e = error as Error & { code?:string }; process.stdout.write(JSON.stringify({ error:{ code:e.code ?? 'internal_error', message:e.message } })+'\n'); process.exitCode = 1; }
+  catch (error) { const e = error as Error & { code?:string; details?:Record<string, unknown> }; process.stdout.write(JSON.stringify({ error:{ code:e.code ?? 'internal_error', message:e.message, ...(e.details ? { details: e.details } : {}) } })+'\n'); process.exitCode = 1; }
 }
+

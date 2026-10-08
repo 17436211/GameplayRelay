@@ -31,6 +31,7 @@ export type Event = { id: string; at: string; source_ref: SourceRef } & (
 export type Stream = { schema_version: '0.1'; project_id: string; events: Event[] };
 export type Authorization = { action: 'write_memory'; project_id: string; user_text: string; source_ref: SourceRef };
 export type WriteRequest = { base_revision: string | null; authorization: Authorization; stream: Stream };
+export type AppendRequest = { request_id: string; base_revision: string | null; authorization: Authorization; events: Event[] };
 export type Project = { id: string; workspace: string };
 export type HistoryReference = { id: string; type: string; lifecycle: string; source_ref: SourceRef; replaced_by?: string };
 export type ModuleMemory = {
@@ -43,14 +44,19 @@ export type Manifest = {
 };
 export type Compiled = { manifest: Manifest; modules: Record<string, ModuleMemory> };
 export type QueryHint = { value: string; origin: 'inferred' | 'raw_task'; quote?: string };
+export type ExplicitSelection = {
+  project_id: string; revision: string; feature_id?: string; module_id?: string; requirement_id?: string; source_ref: SourceRef;
+};
 export type Query = {
-  schema_version: '0.2'; raw_task: string;
+  schema_version: '0.2' | '0.3'; raw_task: string;
   conversation_scope: { text: string; source_ref: SourceRef }[];
   task_type: 'bug' | 'continue_development' | 'new_requirement' | 'requirement_change' | 'design_adjustment' | 'unknown';
   requested_action: 'analyze' | 'propose' | 'edit' | 'verify' | 'unknown';
   project_hint: string | null; feature_hints: QueryHint[]; module_hints: QueryHint[]; anchors: QueryHint[];
   explicit_history_request: { quote: string; ids: string[] } | null;
   active_requirement_ref?: { id: string; source_ref: SourceRef };
+  selection?: ExplicitSelection;
+  candidate_cursor?: string;
 };
 export type Gap = { code: string; message: string; blocking: boolean; source_ref?: SourceRef };
 export type Candidate = { type: 'feature' | 'module' | 'requirement'; id: string; name: string; reason: string };
@@ -60,6 +66,7 @@ export type Context = {
   candidates: Candidate[]; task_constraints: string;
   current_requirements: Requirement[]; current_state: StateRecord[];
   decision_refs: Omit<Decision, 'body'>[]; code_pointers: CodePointer[]; gaps: Gap[];
+  candidate_page?: { type: Candidate['type']; total: number; next_cursor: string | null; revision: string | null };
 };
 export type TraceEntry = { stage: string; id: string; decision: 'included' | 'excluded' | 'candidate'; reason: string; matches?: string[]; score?: number };
 export type Trace = {
@@ -75,7 +82,9 @@ export type BuildInput = {
 };
 export class RelayError extends Error {
   code: string;
-  constructor(code: string, message: string) { super(message); this.name = 'RelayError'; this.code = code; }
+  details?: Record<string, unknown>;
+  constructor(code: string, message: string, details?: Record<string, unknown>) { super(message); this.name = 'RelayError'; this.code = code; this.details = details; }
 }
 export const moduleKey = (feature: string, module: string) => `${feature}/${module}`;
 export const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8');
+

@@ -108,3 +108,69 @@ CodePointer = {id, feature_id, module_id, requirement_ids: string[], path, symbo
 define_catalog 负载为 features: Feature[]；record_requirement / replace_requirement 负载中的 requirement 使用 Requirement；record_state 的 state 使用 State；record_decision 的 decision 使用 Decision；record_code_pointer 的 pointer 使用 CodePointer。事件时间与观察时间使用 UTC ISO 格式。观察时间不能早于关联需求版本，不能晚于记录事件；替代已有需求后不能再向其记录新的 Current State。
 
 包内 examples/synthetic-write.json 提供完整的合成请求。合成授权不可用于真实项目。不要直接编辑存储内部文件；事件变更由 CLI 校验并提交。
+
+
+## 增量写入与恢复
+
+优先使用 append，输入只包含本次新增事件：
+
+```json
+{
+  "request_id": "unique-batch-id",
+  "base_revision": "从 inspect 取得的当前 SHA-256",
+  "authorization": {
+    "action": "write_memory", "project_id": "明确项目 ID",
+    "user_text": "真实且范围匹配的授权原话",
+    "source_ref": { "uri": "真实会话 URI", "anchor": "消息锚点", "quote": "真实且范围匹配的授权原话" }
+  },
+  "events": []
+}
+```
+
+以上为字段示意；实际 events 必须非空，负载与现有 write 相同。初次空库 base_revision=null；已注册项目内可追加 define_catalog、Requirement、State、Decision、CodePointer 事件。examples/append-progress.json 展示合成 State/Decision/CodePointer；使用真实数据时不能复制其 TEST ONLY 授权。新事件按真实记录时间生成 at，不能为通过校验改写观察时间或重新排序旧事件。
+
+工具在同一写锁内读取旧流、检查修订、追加、校验并发布，旧流不返回给调用方。旧 write 保留；前缀 canonical 内容不得变化。相同 request_id 与完全相同规范化请求（包括 base_revision 和授权）重试，返回 changed=false、当前 revision 和原 committed_revision；后续另有提交也能识别。相同 ID 的不同请求被拒绝。中断前准备的 audit 不等于已提交，程序核对当前事件前缀后才报告重试成功。
+
+STALE_REVISION 的 details.current_revision 是冲突时观测到的值，不是重试授权。运行 inspect 查询相关当前记录，确认需求是否被替代、状态是否变化，再准备新 request_id 和实际 base_revision。检查期间仍可能出现新提交，工具再次校验。禁止只换修订自动重试。
+
+```powershell
+& "<relay>\relay.cmd" inspect --store "<store>" --project <project>
+& "<relay>\relay.cmd" inspect --store "<store>" --project <project> --input "<inspect.json>"
+& "<relay>\relay.cmd" append --store "<store>" --project <project> --input "<append.json>"
+& "<relay>\relay.cmd" export --store "<store>" --project <project> --out "<new-export.json>"
+```
+
+inspect 默认只返回项目、修订与兼容性。可提供 `{feature_id,module_id,ids,max_bytes?}`，每次最多三个 ID、一个 Module，预算 512～65536 bytes，默认 16000。只返回当前记录，Decision 没有正文；失效或跨范围 ID 列在 missing，不能据此判断全库不存在；超预算明确拒绝，不返回残缺记录。inspect 不读取 events/history，不写 Memory。
+
+export 仅用于明确请求的全量诊断或备份；--out 必需，输出文件不得已存在。文件包含 `{revision,stream}`，stdout 只有路径、修订和事件数量；它不是 WriteRequest，不能直接作为 write 输入。导出、构造全量请求应在工具或本地程序内进行，不把整个导出文件放入 Agent 上下文。
+
+## Query 0.3 明确选择与翻页
+
+selection 可选，格式：
+
+```json
+{
+  "project_id": "明确项目 ID",
+  "revision": "来自候选页或 inspect 的当前 SHA-256",
+  "feature_id": "可选 Feature ID",
+  "module_id": "可选 Module ID",
+  "requirement_id": "可选当前 CR ID",
+  "source_ref": { "uri": "实际会话 URI", "anchor": "本轮选择消息", "quote": "用户选择的真实原话" }
+}
+```
+
+至少选择 Feature 或 CR；Module 选择需 Feature 或 CR 提供作用域。CR 可独立指定，工具从 active 索引确定 Feature/Module。任意同时指定的作用域必须一致。source_ref.quote 必需，selection 上限 2048 serialized UTF-8 bytes；来源真实性仍由 Skill/调用方核对，不能把推断填为明确选择。
+
+selection 与旧 active_requirement_ref 独立；本轮明确选择优先，旧引用不会复活失效 CR。项目错误、失效 CR、不存在的范围、过期修订会返回缺口；明确的关键词范围矛盾返回 conflict，不强制覆盖。Feature/Module 在有歧义的候选中可缩小范围；CR 在同分候选中按确切 ID 构建，无概念命中也可按 ID 恢复。当实际概念命中其他 CR 而不包括所选 CR 时，返回范围冲突，需核对原话或词表。
+
+Query 0.3 ambiguous Context 带 candidate_page `{type,total,revision,next_cursor}`。每页最多三个候选，名称最多 160 Unicode 字符；排序只用于翻页，不打破同分。继续翻页时保持原 Query 所有字段，只新增/替换 candidate_cursor 为 next_cursor；预算仍作用于最终 Context。游标绑定查询、项目、阶段、作用域、修订，不是授权凭证。修订变化、查询变化、选中后继续带旧游标或游标无效，返回 invalid_cursor；从第一页重新查询。
+
+用户选择后移除 candidate_cursor，保留真实任务和选择来源，加入 selection 再 build。修改 revision 后不能默默沿用旧选择：先核对用户原选择是否仍适用于当前候选。范围冲突时集中澄清。单字/重叠词警告是诊断，实际命中与评分见独立 Trace，不能据此擅自排除候选或默认加载多个 Module 正文。
+
+## 容量、时间与来源
+
+单次 append/Query/候选/审核/inspect/history 文件上限 8 MiB；完整 write 文件上限 32 MiB + 64 KiB，排版也计入文件大小。累计 canonical 事件流上限 32 MiB、50,000 事件；持久化 JSON 文件上限 32 MiB + 64 KiB，包括 envelope 和换行。超限不切换 CURRENT。保留事件前缀按 canonical 内容一致性检查，对象字段顺序/空格不影响一致性，数组顺序有意义。
+
+0.1 时间为 UTC Z，可无小数秒或 1～3 位；Node 使用 new Date().toISOString()，PowerShell 使用 [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")。不会自动调整真实测试时间。
+
+跨 Agent 来源可表示为 conversation:codex/session-123 + message-17、conversation:claude/session-456 + message-8；必须使用真实记录，示例不证明来源。PowerShell 显式使用 @(...) 保存数组字段，再 ConvertTo-Json -InputObject $request -Depth 60，避免管道展开丢失数组层级。

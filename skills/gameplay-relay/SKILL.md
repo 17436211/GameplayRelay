@@ -27,7 +27,7 @@ description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前需�
 1. 将用户原始任务原样保存到 Query.raw_task。会话补充范围放 conversation_scope，并记录真实来源。不要用自己的摘要替换用户原话。
 2. task_type 和 requested_action 表达本轮任务，不把分析请求扩大为修改。明确项目放 project_hint；用户原话的 hint 标为 raw_task 并附 quote，推断的标为 inferred。推断不能创造命中依据。
 3. 调用 build。只将返回的 `context` 作为执行任务的上下文；Trace 留作诊断，不默认一起塞给后续 Agent。build 只读，不能为了方便让它保存缓存或 Memory。
-4. 根据 context.status、candidates 与 gaps 决定下一步。歧义不能靠猜测选中；无证据不伪造 Requirement；失效引用不能复活；冲突保留各方来源。可继续不依赖缺失信息的工作，必要时向用户集中澄清。
+4. 根据 context.status、candidates 与 gaps 决定下一步。需要更多候选时，用 Query 0.3 的 candidate_page.next_cursor 保持原查询翻页；用户明确选中后去掉游标，使用 selection 记录本轮选择、真实来源和候选修订，再 build。selection 不是 active_requirement_ref；失效或修订变化后先重新核对，不能自动更新引用掩盖变化。歧义不能靠猜测选中；无证据不伪造 Requirement；失效引用不能复活；冲突保留各方来源。可继续不依赖缺失信息的工作，必要时向用户集中澄清。
 5. CodePointer 只是线索，修改前核对当前代码。State 中的事实和验证结果须注意时间、适用版本及已知缺口。
 
 一次 build 最多展开一个 Module。跨模块任务分解为用户范围内的独立子任务或先澄清，不通过遍历所有 Module 拼接一份巨型 Context 绕过约束。
@@ -46,8 +46,17 @@ Trace 用于核对路由、读取和裁剪：只对实际检查对象下结论�
 
 整理材料先输出待审候选。Requirement、建议、背景、冲突分别分类；保留来源、作用域、边界和未知项。文档写着“已完成”不能自动生成 passed，已有旧授权也不能扩大到新项目。
 
+优先使用 append，只构造新增事件、request_id、base_revision 和授权，不读取或向 Agent 回交旧完整事件流。写入结果未知时原请求原样重试；发生 STALE_REVISION，先 inspect 当前修订与相关记录、核对需求替代，再生成新请求 ID。不能只刷新 base_revision 自动重试。export 只在用户明确请求全量备份/诊断时写入独立文件，默认不打开导出正文；完整 write 保持兼容。具体字段见 references/cli.md。
+
 对真实 Memory，写入前核对用户已明确授权此项目、此类内容与本次变更。已有授权有效时不重复索要；缺少授权时先把候选/完整变更请求准备成可审阅结果再询问。不能把 Skill 调用、编写产品、修复代码或任意“继续”当成 Memory 写入授权。
 
 审核记录绑定 candidate_digest，必须来自用户实际审阅的最新候选内容。候选修改后重新审阅，不能沿用旧批准或只换 digest。promote 只生成 WriteRequest 文件。核对来源与授权后显式 write；使用实际 base_revision，发生冲突先读取并对照当前修订，不强制覆盖。CLI 只能校验授权记录结构，真实授权必须由调用方从会话核对，禁止编造 user_text 或用户来源。
 
 合成 TEST ONLY 授权只用于隔离示例；不得复制到真实项目。真实候选未被审核时，可做明确标注的隔离检索实验，但不得称正式 Memory 已落地或当前 UE 已通过。
+
+
+## 产品升级与当前记录
+
+继续使用已明确绑定的旧 Memory；0.1 格式直接兼容，未知格式停止并报告，不自动重建 CR、猜测字段或更换存储。build/inspect 保持只读，本版本未提供格式迁移或工作区重绑定。
+
+更新需求用新 CR ID 与 replace_requirement；更新某项进度用新 State ID 与 record_state.replaces，同需求其他独立 State 保留。实测失败可记录 user_tested + failed，验收方式 inspection 不禁止失败。已知问题的处理状态与 verification_status 分开，不能编造不存在的字段。

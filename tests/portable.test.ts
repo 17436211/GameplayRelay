@@ -9,11 +9,12 @@ import { fileURLToPath } from 'node:url';
 
 const repository = fileURLToPath(new URL('../', import.meta.url));
 const release = join(repository, 'release', 'gameplay-relay');
-const archive = join(repository, 'release', 'GameplayRelay-0.1.0-win-x64.zip');
+const version = JSON.parse(readFileSync(join(repository, 'package.json'), 'utf8')).version;
+const archive = join(repository, 'release', `GameplayRelay-${version}-win-x64.zip`);
 const skipReason = process.platform !== 'win32'
   ? 'Windows x64 portable launcher integration requires Windows.'
   : !existsSync(release) && !existsSync(archive)
-    ? 'Portable release is absent; create GameplayRelay-0.1.0-win-x64.zip before running test:portable.'
+    ? `Portable release is absent; create GameplayRelay-${version}-win-x64.zip before running test:portable.`
     : false;
 
 type Child = { status: number | null; stdout: string; stderr: string };
@@ -128,7 +129,7 @@ test('Windows portable product survives relocation without installed Node, npm o
       : false;
     await t.test(`${launcher.name}: help/version and errors preserve stdout and exit status`, { skip: launcherSkip }, () => {
       const version = successJSON(powerShellProbe ?? launcher.invoke(['--version']));
-      assert.equal(version.version, '0.1.0');
+      assert.equal(version.version, JSON.parse(readFileSync(join(repository, 'package.json'), 'utf8')).version);
       assert.ok(Number(String(version.node).replace(/^v/u, '').split('.')[0]) >= 24);
       const help = launcher.invoke(['--help']);
       assert.equal(help.status, 0, help.stderr);
@@ -202,7 +203,7 @@ test('Windows portable product survives relocation without installed Node, npm o
       assert.ok(existsSync(target), `Broken relocated Skill reference: ${link}`);
     }
     for (const entry of ['runtime/node.exe', 'dist/cli.js', 'relay.cmd', 'relay.ps1']) assert.ok(existsSync(resolve(dirname(skill), entry)), `Skill-local program component is absent: ${entry}`);
-    assert.equal(successJSON(execute(resolve(dirname(skill), 'runtime', 'node.exe'), [resolve(dirname(skill), 'dist', 'cli.js'), '--version'])).version, '0.1.0');
+    assert.equal(successJSON(execute(resolve(dirname(skill), 'runtime', 'node.exe'), [resolve(dirname(skill), 'dist', 'cli.js'), '--version'])).version, version);
   });
 
   await t.test('bundled integrity verification succeeds after relocation and detects local tampering', () => {
@@ -218,3 +219,4 @@ test('Windows portable product survives relocation without installed Node, npm o
     assert.equal(restored.status, 0, `${restored.stdout}\n${restored.stderr}`);
   });
 });
+

@@ -1,10 +1,12 @@
-# GameplayRelay v0.1
+# GameplayRelay v0.2（第一批）
 
 为持续开发中的 Gameplay 任务恢复当前有效事实，生成有界 Task Context，并通过 Context Trace 解释信息选择。部署形式为 CLI + Skill。`ready` 表示资料足以开始当前任务；实际完成条件由 Requirement 的 Verification Contract 定义。
 
 ## Windows 便携安装
 
-从 [Releases](https://github.com/17436211/GameplayRelay/releases) 下载 `GameplayRelay-0.1.0-win-x64.zip` 并解压。Windows 10/11 x64 包自带 Node.js，无需安装 Node、npm 或 Python。
+v0.2 源码与 dist 已更新；本轮尚未打包 Windows v0.2 ZIP。旧 v0.1 发布包不包含新命令。
+
+现有 v0.1 可从 [Releases](https://github.com/17436211/GameplayRelay/releases) 下载 `GameplayRelay-0.1.0-win-x64.zip` 并解压。Windows 10/11 x64 包自带 Node.js，无需安装 Node、npm 或 Python。
 
 在解压后的 `gameplay-relay` 目录打开终端：
 
@@ -25,9 +27,9 @@ Memory 和工程工作区必须互不包含。以下路径仅为示例：
 .\relay.cmd build --store "D:\RelayMemory" --project my-game --query "D:\TaskInput\query.json"
 ```
 
-初次尚无记忆时返回 `incomplete / missing_memory`。Query 参考 `examples/query-layout.json`，逐字保留当前用户任务。build 默认输出 `{context, trace}`，只将 context 注入任务；默认上限为 20000 UTF-8 bytes。
+初次尚无记忆时返回 `incomplete / missing_memory`。Query 0.2 继续兼容；明确选择和翻页使用 Query 0.3。Query 参考 `examples/query-layout.json`，逐字保留当前用户任务。build 默认输出 `{context, trace}`，只将 context 注入任务；默认上限为 20000 UTF-8 bytes。
 
-命令包括 register、list、build、write、get-history、review-import、promote。write 需要明确授权和版本检查；review-import 与 promote 不写正式 Memory。Skill/调用方负责核对当前会话的真实授权。详细字段见 [数据契约](docs/contracts.md) 和 [Skill](skills/gameplay-relay/SKILL.md)。
+命令包括 register、list、build、append、inspect、export、write、get-history、review-import、promote。优先用 append 提交新增事件；append/write 需要真实授权和版本检查。inspect 返回有界当前记录；export 必须输出到新文件，不打印完整历史。review-import 与 promote 不写正式 Memory。Skill/调用方负责核对当前会话的真实授权。详细字段见 [数据契约](docs/contracts.md) 和 [Skill](skills/gameplay-relay/SKILL.md)。
 
 ## 开发与检查
 
@@ -51,6 +53,7 @@ npm.cmd run test:portable
 
 ## 文档与边界
 
+- [升级兼容与第二批设计](docs/upgrade-design.md)
 - [设计](docs/design.md)
 - [数据契约](docs/contracts.md)
 - [便携使用说明](docs/portable-README.md)
@@ -58,3 +61,4 @@ npm.cmd run test:portable
 - [便携验证报告](docs/portable-validation.md)
 
 本仓库仅包含合成示例，不携带真实 UE 工程资料或正式 Memory。已有 Memory 的工程绑定和来源路径迁移需另行核对。当前便携包支持 Windows x64；Attempt / Failure 专用事件、Notion、MCP、GUI 和其他平台运行时尚未提供。
+

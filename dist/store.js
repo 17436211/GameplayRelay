@@ -2,9 +2,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { RelayError, moduleKey } from "./model.js";
+import { REQUEST_BYTES, STREAM_BYTES, FILE_BYTES } from "./limits.js";
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 const REVISION = /^[a-f0-9]{64}$/;
-const MAX_FILE_BYTES = 32 * 1024 * 1024;
 function fail(code, message) { throw new RelayError(code, message); }
 const validId = (value, label) => {
     if (typeof value !== 'string' || !ID.test(value) || value.endsWith('.') || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value))
@@ -423,8 +423,8 @@ function readJSON(target) {
     safePath(target);
     try {
         const stat = fs.statSync(target);
-        if (!stat.isFile() || stat.size > MAX_FILE_BYTES)
-            fail('CORRUPT_STORE', `Invalid or oversized file: ${target}`);
+        if (!stat.isFile() || stat.size > FILE_BYTES)
+            fail('CORRUPT_STORE', `Invalid file or stored JSON exceeds ${FILE_BYTES} bytes: ${target}`);
         return JSON.parse(fs.readFileSync(target, 'utf8'));
     }
     catch (error) {
@@ -459,7 +459,12 @@ function writeFile(target, contents) {
         fs.closeSync(fd);
     }
 }
-function writeJSON(target, value) { writeFile(target, `${canonical(value)}\n`); }
+function writeJSON(target, value) {
+    const contents = `${canonical(value)}\n`;
+    if (Buffer.byteLength(contents, 'utf8') > FILE_BYTES)
+        fail('STORAGE_TOO_LARGE', `Stored JSON exceeds ${FILE_BYTES} bytes including envelope and newline; CURRENT was not switched.`);
+    writeFile(target, contents);
+}
 const envelope = (value) => ({ checksum: hash(value), payload: value });
 function readEnvelope(target) {
     const value = obj(readJSON(target), 'snapshot envelope');
@@ -580,8 +585,10 @@ export class Store {
             const target = path.join(dir, 'revisions', revision, 'manifest.json');
             reads.push(target);
             manifest = readEnvelope(target);
-            if (manifest.project_id !== projectId || manifest.schema_version !== '0.1')
-                fail('CORRUPT_STORE', 'Manifest project/schema mismatch.');
+            if (manifest.schema_version !== '0.1')
+                fail('UNSUPPORTED_SCHEMA', 'Unsupported Memory schema; use a compatible CLI or a reviewed migration. No files were modified.');
+            if (manifest.project_id !== projectId)
+                fail('CORRUPT_STORE', 'Manifest project mismatch.');
         }
         let selected;
         let cached;
@@ -611,14 +618,31 @@ export class Store {
         if (!revision)
             return { revision: null, stream: null };
         const stream = readJSON(path.join(this.projectDir(projectId), 'revisions', revision, 'events.json'));
+        if (stream.schema_version !== '0.1')
+            fail('UNSUPPORTED_SCHEMA', 'Unsupported event schema; use a compatible CLI or a reviewed migration. No files were modified.');
         if (hash(stream) !== revision || stream.project_id !== projectId)
             fail('CORRUPT_STORE', 'Canonical event stream checksum/project mismatch.');
         return { revision, stream };
     }
     write(projectId, request) {
+        return this.commit(projectId, request, false);
+    }
+    append(projectId, request) {
+        if (Buffer.byteLength(canonical(request), 'utf8') > REQUEST_BYTES)
+            fail('REQUEST_TOO_LARGE', `Append request exceeds ${REQUEST_BYTES} bytes; split the new event batch.`);
+        return this.commit(projectId, request, true);
+    }
+    commit(projectId, request, incremental) {
+        this.snapshot(projectId); // Compatibility preflight is read-only; unsupported stores never acquire a writer lock.
         this.project(projectId);
-        const input = obj(request, 'write request');
-        fields(input, ['base_revision', 'authorization', 'stream'], ['base_revision', 'authorization', 'stream'], 'write request');
+        const input = obj(request, incremental ? 'append request' : 'write request');
+        const allowed = incremental ? ['request_id', 'base_revision', 'authorization', 'events'] : ['base_revision', 'authorization', 'stream'];
+        fields(input, allowed, allowed, 'request');
+        if (incremental) {
+            validId(input.request_id, 'request_id');
+            if (!arr(input.events, 'events', 50000).length)
+                fail('INVALID_DATA', 'Append needs at least one new event.');
+        }
         if (input.base_revision !== null && (typeof input.base_revision !== 'string' || !REVISION.test(input.base_revision)))
             fail('INVALID_REVISION', 'base_revision must be null or a revision SHA-256.');
         const auth = obj(input.authorization, 'authorization');
@@ -629,13 +653,6 @@ export class Store {
         source(auth.source_ref, 'authorization.source_ref');
         if (auth.source_ref.quote !== auth.user_text)
             fail('INVALID_AUTHORIZATION', 'authorization.source_ref.quote must exactly equal the current user authorization text.');
-        const compiled = compile(input.stream);
-        if (compiled.stream.project_id !== projectId)
-            fail('PROJECT_MISMATCH', 'Stream does not belong to the selected project.');
-        if (compiled.stream.events.some(e => Date.parse(e.at) > Date.now()))
-            fail('FUTURE_EVENT', 'An event cannot be recorded in the future.');
-        if (Buffer.byteLength(canonical(compiled.stream), 'utf8') > MAX_FILE_BYTES)
-            fail('INPUT_TOO_LARGE', 'Canonical stream exceeds the 32 MiB limit.');
         const dir = this.projectDir(projectId);
         const lock = path.join(dir, 'writer.lock');
         const token = randomUUID();
@@ -647,18 +664,50 @@ export class Store {
                 fail('WRITE_LOCKED', 'A writer lock exists. Confirm that its process has stopped before manually recovering it; locks are never stolen automatically.');
             throw error;
         }
-        const revision = hash(compiled.stream);
         let staging;
         let pointerTemp;
         try {
+            this.snapshot(projectId); // Recheck after acquiring the lock, before publishing anything.
             const current = this.exportStream(projectId);
+            const requestDigest = incremental ? hash(input) : undefined;
+            // Audit is prepared before CURRENT; verify its event prefix is actually committed.
+            if (incremental) {
+                const audits = safePath(path.join(dir, 'audits'));
+                if (fs.existsSync(audits))
+                    for (const name of fs.readdirSync(audits).sort()) {
+                        const receipt = obj(readJSON(path.join(audits, name)), 'audit');
+                        if (receipt.request_id !== input.request_id)
+                            continue;
+                        if (receipt.request_digest !== requestDigest)
+                            fail('REQUEST_ID_REUSED', 'request_id already binds a different request, including its base revision and authorization.');
+                        if (typeof receipt.revision !== 'string' || !REVISION.test(receipt.revision))
+                            fail('CORRUPT_STORE', 'Invalid append receipt revision.');
+                        const submitted = readJSON(path.join(dir, 'revisions', receipt.revision, 'events.json'));
+                        if (hash(submitted) !== receipt.revision)
+                            fail('CORRUPT_STORE', 'Append receipt stream checksum mismatch.');
+                        if (current.stream && submitted.events.length <= current.stream.events.length && submitted.events.every((e, i) => canonical(e) === canonical(current.stream.events[i]))) {
+                            return { revision: current.revision, committed_revision: receipt.revision, changed: false };
+                        }
+                    }
+            }
+            if (incremental && input.base_revision !== current.revision)
+                this.revisionConflict(current.revision);
+            const candidate = incremental ? { schema_version: '0.1', project_id: projectId, events: [...(current.stream?.events ?? []), ...input.events] } : input.stream;
+            if (Buffer.byteLength(canonical(candidate), 'utf8') > STREAM_BYTES)
+                fail('STREAM_TOO_LARGE', `Cumulative canonical event stream exceeds ${STREAM_BYTES} bytes; existing Memory was retained.`);
+            const compiled = compile(candidate);
+            if (compiled.stream.project_id !== projectId)
+                fail('PROJECT_MISMATCH', 'Stream does not belong to the selected project.');
+            if (compiled.stream.events.some(e => Date.parse(e.at) > Date.now()))
+                fail('FUTURE_EVENT', 'An event cannot be recorded in the future.');
+            const revision = hash(compiled.stream);
             if (current.revision === revision)
                 return { revision, changed: false };
             if (input.base_revision !== current.revision)
-                fail('STALE_REVISION', 'base_revision differs from CURRENT; export and review the latest stream before retrying.');
+                this.revisionConflict(current.revision);
             if (current.stream) {
                 if (compiled.stream.events.length < current.stream.events.length || current.stream.events.some((event, i) => canonical(event) !== canonical(compiled.stream.events[i])))
-                    fail('STREAM_NOT_APPEND_ONLY', 'The new stream must retain the exact committed event prefix.');
+                    fail('STREAM_NOT_APPEND_ONLY', 'The new stream must retain the canonical-content-equal committed event prefix; JSON whitespace and object key order may differ.');
             }
             const revisions = safePath(path.join(dir, 'revisions'));
             fs.mkdirSync(revisions, { recursive: true });
@@ -702,7 +751,7 @@ export class Store {
             flushDir(revisions);
             const auditsDir = safePath(path.join(dir, 'audits'));
             fs.mkdirSync(auditsDir, { recursive: true });
-            writeJSON(path.join(auditsDir, `${token}.json`), { revision, base_revision: current.revision, authorization: input.authorization, recorded_at: new Date().toISOString() });
+            writeJSON(path.join(auditsDir, `${token}.json`), { revision, base_revision: current.revision, authorization: input.authorization, recorded_at: new Date().toISOString(), ...(incremental ? { request_id: input.request_id, request_digest: requestDigest } : {}) });
             flushDir(auditsDir);
             pointerTemp = path.join(dir, `.CURRENT-${token}`);
             writeFile(pointerTemp, `${revision}\n`);
@@ -721,7 +770,41 @@ export class Store {
                 fs.unlinkSync(lock);
         }
     }
+    revisionConflict(revision) {
+        throw new RelayError('STALE_REVISION', 'base_revision differs from CURRENT. Run inspect for the current revision and related current records, review changes, then prepare a new request ID and base revision. Use export --out FILE only for full-stream recovery.', { current_revision: revision, recovery: ['inspect --store DIR --project ID [--input FILE]', 'export --store DIR --project ID --out FILE'] });
+    }
+    inspect(projectId, request = {}) {
+        const input = obj(request, 'inspect');
+        fields(input, ['feature_id', 'module_id', 'ids', 'max_bytes'], [], 'inspect');
+        if ((input.feature_id === undefined) !== (input.module_id === undefined))
+            fail('INVALID_SCOPE', 'inspect needs both feature_id and module_id, or neither.');
+        const requested = input.ids === undefined ? [] : ids(input.ids, 'inspect.ids', 3);
+        if (requested.length && input.feature_id === undefined)
+            fail('INVALID_SCOPE', 'Record inspection requires one explicit Module.');
+        const budget = input.max_bytes ?? 16000;
+        if (!Number.isSafeInteger(budget) || budget < 512 || budget > 65536)
+            fail('INVALID_BUDGET', 'inspect max_bytes must be 512–65536.');
+        const snapshot = this.snapshot(projectId);
+        const records = [];
+        const missing = [];
+        if (input.feature_id !== undefined) {
+            const memory = snapshot.readModule(validId(input.feature_id, 'feature_id'), validId(input.module_id, 'module_id'));
+            const rows = [...memory.requirements, ...memory.states, ...memory.decision_refs, ...memory.code_pointers];
+            for (const id of requested) {
+                const item = rows.find(r => r.id === id);
+                if (item)
+                    records.push(item);
+                else
+                    missing.push(id);
+            }
+        }
+        const result = { project: snapshot.project, revision: snapshot.revision, compatibility: { memory_schema: snapshot.manifest ? '0.1' : null, supported: ['0.1'], migration_required: false }, records, missing, reads: snapshot.reads };
+        if (Buffer.byteLength(JSON.stringify(result), 'utf8') > budget)
+            fail('BUDGET_TOO_SMALL', 'Current record inspection exceeds max_bytes; narrow IDs or increase budget. No history was read.');
+        return result;
+    }
     history(projectId, request) {
+        this.snapshot(projectId); // Check the active format before interpreting any historical payload.
         this.project(projectId);
         const input = obj(request, 'history request');
         fields(input, ['raw_task', 'quote', 'ids', 'max_bytes'], ['raw_task', 'quote', 'ids'], 'history request');

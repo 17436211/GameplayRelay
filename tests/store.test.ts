@@ -211,3 +211,72 @@ test('a distinct Node process cannot cross an active writer lock or commit a sta
   const stale = structuredClone(next); stale.events.push({ ...baseEvent('E4'), type: 'record_state', replaces: 'S1', state: state('S2') });
   assert.equal(run(request(stale, first.revision)), 'STALE_REVISION'); assert.equal(store.snapshot('demo').revision, second.revision);
 });
+
+
+function appendRequest(events: Event[], base_revision: string | null, request_id = 'batch-1') {
+  return { request_id, base_revision, authorization: request(stream()).authorization, events };
+}
+test('append adds State/Decision/CodePointer without returning old history and preserves the canonical prefix', t => {
+  const { store } = setup(t); const first = store.write('demo', request(stream()));
+  const events: Event[] = [
+    { ...baseEvent('E3'), type: 'record_state', state: { ...state(), verification: [{ ...state().verification[0], outcome: 'failed' }] } },
+    { ...baseEvent('E4'), type: 'record_decision', decision: decision() },
+    { ...baseEvent('E5'), type: 'record_code_pointer', pointer: { id: 'P1', feature_id: 'news', module_id: 'economy', requirement_ids: ['CR1'], path: 'Source/Wallet.cpp', symbol: 'Wallet', source_ref: source } }
+  ];
+  const input = appendRequest(events, first.revision); const result = store.append('demo', input);
+  assert.equal(result.changed, true); assert.equal('stream' in result, false);
+  assert.equal(canonical(store.exportStream('demo').stream!.events.slice(0, 2)), canonical(stream().events));
+  const current = store.snapshot('demo').readModule('news', 'economy');
+  assert.equal(current.states[0].verification[0].outcome, 'failed'); assert.equal(current.decision_refs[0].id, 'D1'); assert.equal(current.code_pointers[0].id, 'P1');
+  assert.equal(store.append('demo', input).changed, false);
+  const next = store.append('demo', appendRequest([{ ...baseEvent('E6'), type: 'record_state', replaces: 'S1', state: state('S2') }], result.revision, 'batch-2'));
+  assert.deepEqual(store.append('demo', input), { revision: next.revision, committed_revision: result.revision, changed: false });
+  assert.throws(() => store.append('demo', { ...input, events: [{ ...baseEvent('E7'), type: 'record_state', state: state('S3') }] }), code('REQUEST_ID_REUSED'));
+  const inspected: any = store.inspect('demo', { feature_id: 'news', module_id: 'economy', ids: ['CR1', 'S2', 'D1'] });
+  assert.equal(inspected.records.length, 3); assert.equal('body' in inspected.records[2], false); assert.ok(!inspected.reads.some((p: string) => /events.json|history/.test(p)));
+});
+test('append rejects stale bases, duplicate events, invalid scope, unknown fields and fabricated authorization', t => {
+  const { store } = setup(t); const first = store.write('demo', request(stream()));
+  const event: Event = { ...baseEvent('E3'), type: 'record_state', state: state() };
+  assert.throws(() => store.append('demo', appendRequest([event], null)), (e: unknown) => e instanceof RelayError && e.code === 'STALE_REVISION' && e.details?.current_revision === first.revision);
+  assert.throws(() => store.append('demo', appendRequest([{ ...event, id: 'E2' }], first.revision)), code('DUPLICATE_EVENT'));
+  assert.throws(() => store.append('demo', appendRequest([{ ...event, state: { ...state(), module_id: 'missing' } }], first.revision)), code('INVALID_SCOPE'));
+  assert.throws(() => store.append('demo', { ...appendRequest([event], first.revision), stream: stream() }), code('INVALID_DATA'));
+  assert.throws(() => store.append('demo', { ...appendRequest([event], first.revision), authorization: { ...request(stream()).authorization, project_id: 'other' } }), code('INVALID_AUTHORIZATION'));
+  assert.equal(store.snapshot('demo').revision, first.revision);
+});
+test('append lock, pre-CURRENT failure and orphan receipts cannot manufacture successful commits', t => {
+  const { store } = setup(t); const first = store.write('demo', request(stream()));
+  const input = appendRequest([{ ...baseEvent('E3'), type: 'record_state', state: state() }], first.revision);
+  store.beforeCommit = () => {
+    assert.throws(() => new Store(store.root).append('demo', input), code('WRITE_LOCKED'));
+    assert.equal(store.snapshot('demo').revision, first.revision); throw Error('controlled interruption');
+  };
+  assert.throws(() => store.append('demo', input), /controlled interruption/); assert.equal(store.snapshot('demo').revision, first.revision);
+  store.beforeCommit = undefined;
+  assert.equal(store.append('demo', input).changed, true); assert.equal(store.append('demo', input).changed, false);
+});
+test('current inspect never resurrects superseded records and enforces its byte budget', t => {
+  const { store } = setup(t); const first = store.write('demo', request(stream()));
+  const second = store.append('demo', appendRequest([{ ...baseEvent('E3'), type: 'replace_requirement', replaces: 'CR1', requirement: requirement('CR2') }], first.revision));
+  const result: any = store.inspect('demo', { feature_id: 'news', module_id: 'economy', ids: ['CR1', 'CR2'] });
+  assert.equal(result.revision, second.revision); assert.deepEqual(result.missing, ['CR1']); assert.equal(result.records[0].id, 'CR2');
+  assert.throws(() => store.inspect('demo', { feature_id: 'news', module_id: 'economy', ids: ['CR2'], max_bytes: 512 }), code('BUDGET_TOO_SMALL'));
+});
+
+test('32 MiB cumulative canonical boundary can be reopened; exceeding it refuses append without switching CURRENT', t => {
+  const { store } = setup(t); const value = stream();
+  for (let i = 0; i < 330; i++) value.events.push({ ...baseEvent(`bulk-event-${i}`), type: 'record_decision', decision: { ...decision(`bulk-${i}`), body: 'x'.repeat(100000) } });
+  const target = 32 * 1024 * 1024;
+  let i = 330;
+  while (Buffer.byteLength(canonical(value), 'utf8') < target) {
+    const event: Event = { ...baseEvent(`bulk-event-${i}`), type: 'record_decision', decision: { ...decision(`bulk-${i}`), body: '' } }; i++;
+    value.events.push(event); const remaining = target - Buffer.byteLength(canonical(value), 'utf8');
+    assert.ok(remaining > 0); event.decision.body = 'x'.repeat(Math.min(100000, remaining));
+  }
+  assert.equal(Buffer.byteLength(canonical(value)), target);
+  const result = store.write('demo', request(value)); const reopened = new Store(store.root);
+  assert.equal(reopened.exportStream('demo').revision, result.revision); assert.equal(reopened.snapshot('demo').readModule('news', 'economy').requirements[0].id, 'CR1');
+  assert.throws(() => reopened.append('demo', appendRequest([{ ...baseEvent('overflow'), type: 'record_state', state: state() }], result.revision)), code('STREAM_TOO_LARGE'));
+  assert.equal(reopened.snapshot('demo').revision, result.revision);
+});

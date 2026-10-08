@@ -46,6 +46,8 @@ PowerShell 允许运行本地脚本时，也可使用 `.\relay.ps1`。若 PowerS
 
 build 默认输出 `{context, trace}`，不写 Memory。Agent 只注入 `context`，Trace 用于诊断。`ready` 表示资料足以开始任务，不表示需求已通过验收。未执行、过期或失败的验证不能报告为通过。
 
+v0.2 新增 append（仅提交新事件）、inspect（有界当前记录）、export --out（全量输出到新文件），以及 Query 0.3 的明确选择和候选翻页。旧 Memory 0.1 直接使用，未知格式拒绝；没有自动格式迁移或工作区重绑定。产品升级应整体替换 CLI、Skill 与 references，保留原 --store 和项目绑定。
+
 候选审核、需求新增与替代、状态更新、定点历史查询的完整契约见 `references/cli.md` 和 `docs/contracts.md`。输入是 UTF-8 JSON 文件，日常使用不需要源码编译。
 
 ## 包含什么
@@ -91,3 +93,4 @@ ZIP 旁提供 `.sha256` 校验文件。解压后的文件可用包内 Node 检�
 - 软件需要目标系统允许执行本地程序；不会绕过组织的应用控制或文件权限。
 - 自带运行时解决 Node 缺失问题，不能代替目标系统与 CPU 架构要求。
 - 长期 Gameplay 使用效果、UE 实际交互及打包验收仍需在项目中验证。
+
