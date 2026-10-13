@@ -1,9 +1,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CLI_VERSION, PROJECTION_MIN_CLI_VERSION, PROJECTION_VERSION, READABLE_PROJECTIONS, compareVersions } from "./version.js";
 import { createHash, randomUUID } from 'node:crypto';
 import { RelayError, moduleKey } from "./model.js";
 import { REQUEST_BYTES, STREAM_BYTES, FILE_BYTES } from "./limits.js";
-export const PROJECTION_VERSION = 'memory-0.2.0';
+export { PROJECTION_VERSION } from "./version.js";
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 const REVISION = /^[a-f0-9]{64}$/;
 function fail(code, message) { throw new RelayError(code, message); }
@@ -219,12 +221,16 @@ function compile(value) {
     if (!['0.1', '0.2'].includes(raw.schema_version))
         fail('INVALID_SCHEMA', 'Stream schema_version must be 0.1 or 0.2.');
     const modernStream = raw.schema_version === '0.2';
-    if (modernStream && raw.projection_version !== PROJECTION_VERSION)
+    if (modernStream && !READABLE_PROJECTIONS.includes(raw.projection_version))
         fail('UNSUPPORTED_PROJECTION', 'Upgrade the projection with a supported conversion before writing.');
     if (!modernStream && 'projection_version' in raw)
         fail('INVALID_SCHEMA', 'Legacy streams cannot declare projection_version.');
     const projectId = validId(raw.project_id, 'stream.project_id');
     const events = arr(raw.events, 'stream.events', 50000);
+    const currentRules = modernStream && raw.projection_version === PROJECTION_VERSION;
+    const timeEvidence = new Map();
+    let guarded = false;
+    let minimumVersion = PROJECTION_MIN_CLI_VERSION;
     const eventIds = new Set();
     const recordCaseIds = new Map();
     const records = new Map();
@@ -254,6 +260,20 @@ function compile(value) {
         if (eventIds.has(eventId.toLowerCase()))
             fail('DUPLICATE_EVENT', `Duplicate event ID ${eventId}.`);
         eventIds.add(eventId.toLowerCase());
+        if (e.type === 'compatibility_guard') {
+            if (!currentRules)
+                fail('UPGRADE_REQUIRED', 'Compatibility guards require the current projection.');
+            fields(e, ['id', 'type', 'source_ref', 'minimum_cli_version'], ['id', 'type', 'source_ref', 'minimum_cli_version'], 'compatibility guard');
+            source(e.source_ref, 'guard.source_ref');
+            if (typeof e.minimum_cli_version !== 'string' || !/^\d+\.\d+\.\d+$/.test(e.minimum_cli_version))
+                fail('INVALID_DATA', 'Invalid minimum CLI version.');
+            if (compareVersions(CLI_VERSION, e.minimum_cli_version) < 0)
+                fail('CLI_TOO_OLD', 'This Memory requires a newer CLI.');
+            if (compareVersions(e.minimum_cli_version, minimumVersion) > 0)
+                minimumVersion = e.minimum_cli_version;
+            guarded = true;
+            continue;
+        }
         const modern = 'recorded_at' in e;
         const clock = modern ? 'recorded_at' : 'at';
         if (modern && !modernStream)
@@ -286,6 +306,8 @@ function compile(value) {
                 const required = ['id', clock, 'source_ref', 'type', 'requirement', ...(e.type === 'replace_requirement' ? ['replaces'] : [])];
                 fields(e, required, required, 'event');
                 record = requirement(e.requirement, modern, at);
+                if (record.effective_at)
+                    timeEvidence.set(record.id, { event_id: eventId, effective_at: record.effective_at, source_ref: record.effective_source_ref });
                 scoped(record);
                 type = 'requirement';
                 if (e.type === 'replace_requirement') {
@@ -402,8 +424,34 @@ function compile(value) {
                 if (effective > at)
                     fail('FUTURE_OBSERVATION', 'Effective date is after recording.');
                 const updated = { ...old, effective_at: e.effective_at, effective_source_ref: e.source_ref };
+                timeEvidence.set(id, { event_id: eventId, effective_at: e.effective_at, source_ref: e.source_ref });
                 records.set(id, updated);
                 history.get(id).push({ event_id: eventId, at: e[clock], type: 'requirement', lifecycle: 'active', source_ref: e.source_ref, record: updated });
+                continue;
+            }
+            case 'correct_requirement_time': {
+                if (!modern || !currentRules)
+                    fail('UPGRADE_REQUIRED', 'Date corrections require the current projection and recorded_at.');
+                const names = ['id', clock, 'source_ref', 'type', 'requirement_id', 'replaces_time_event_id', 'expected_effective_at', 'effective_at', 'reason'];
+                fields(e, names, names, 'date correction');
+                const id = validId(e.requirement_id, 'requirement_id');
+                const previousId = validId(e.replaces_time_event_id, 'replaces_time_event_id');
+                str(e.reason, 'correction.reason', 4000);
+                const old = records.get(id);
+                const previous = timeEvidence.get(id);
+                if (!old || recordTypes.get(id) !== 'requirement' || !currentReq.has(id) || !previous || previous.event_id !== previousId || old.effective_at !== e.expected_effective_at)
+                    fail('STALE_TIME_EVIDENCE', 'Correction must name the current date evidence and expected date on an active CR.');
+                date(e.expected_effective_at, 'expected_effective_at');
+                if (e.effective_at !== null && date(e.effective_at, 'effective_at') > at)
+                    fail('FUTURE_OBSERVATION', 'Corrected date is after recording.');
+                const { effective_source_ref: _source, ...base } = old;
+                const updated = { ...base, effective_at: e.effective_at, ...(e.effective_at !== null ? { effective_source_ref: e.source_ref } : {}) };
+                if (e.effective_at === null)
+                    timeEvidence.delete(id);
+                else
+                    timeEvidence.set(id, { event_id: eventId, effective_at: e.effective_at, source_ref: e.source_ref });
+                records.set(id, updated);
+                history.get(id).push({ event_id: eventId, at: e[clock], type: 'requirement', lifecycle: 'active', source_ref: e.source_ref, record: updated, time_correction: { replaces_time_event_id: previousId, expected_effective_at: e.expected_effective_at, effective_at: e.effective_at, reason: e.reason } });
                 continue;
             }
             default: fail('INVALID_EVENT', `Unsupported event type ${String(e.type)}.`);
@@ -463,8 +511,8 @@ function compile(value) {
             m.history_refs.push({ id, type, lifecycle: latest.lifecycle, source_ref: record.source_ref, ...(latest.replaced_by ? { replaced_by: latest.replaced_by } : {}) });
         }
     }
-    const manifest = { schema_version: raw.schema_version, ...(modernStream ? { projection_version: PROJECTION_VERSION } : {}), project_id: projectId, features, active_requirements: [...currentReq].map(id => { const r = records.get(id); return { id, feature_id: r.feature_id, module_id: r.module_id }; }) };
-    return { stream: raw, compiled: { manifest, modules }, history };
+    const manifest = { schema_version: raw.schema_version, ...(modernStream ? { projection_version: raw.projection_version, ...(currentRules ? { minimum_cli_version: minimumVersion, legacy_write_guard: guarded || events.some(e => 'recorded_at' in e) } : {}) } : {}), project_id: projectId, features, active_requirements: [...currentReq].map(id => { const r = records.get(id); return { id, feature_id: r.feature_id, module_id: r.module_id }; }) };
+    return { stream: raw, compiled: { manifest, modules }, history, time_evidence: timeEvidence };
 }
 export function compileStream(stream) { return compile(stream).compiled; }
 function safePath(target) {
@@ -667,8 +715,10 @@ export class Store {
             manifest = readEnvelope(target);
             if (!['0.1', '0.2'].includes(manifest.schema_version))
                 fail('UNSUPPORTED_SCHEMA', 'Unsupported Memory schema; use a compatible CLI or a reviewed migration. No files were modified.');
-            if (manifest.schema_version === '0.2' && manifest.projection_version !== PROJECTION_VERSION)
+            if (manifest.schema_version === '0.2' && !READABLE_PROJECTIONS.includes(manifest.projection_version ?? ''))
                 fail('UNSUPPORTED_PROJECTION', 'Run upgrade-plan / upgrade for the supported projection rebuild.');
+            if (manifest.minimum_cli_version && compareVersions(CLI_VERSION, manifest.minimum_cli_version) < 0)
+                fail('CLI_TOO_OLD', 'Memory requires a newer CLI.');
             if (manifest.project_id !== projectId)
                 fail('CORRUPT_STORE', 'Manifest project mismatch.');
         }
@@ -751,6 +801,8 @@ export class Store {
         try {
             this.snapshot(projectId); // Recheck after acquiring the lock, before publishing anything.
             const current = this.exportStream(projectId);
+            if (current.stream?.schema_version === '0.2' && current.stream.projection_version !== PROJECTION_VERSION)
+                fail('UPGRADE_REQUIRED', 'Run upgrade-plan and upgrade before writing this older projection.');
             const requestDigest = incremental ? hash(input) : undefined;
             // Audit is prepared before CURRENT; verify its event prefix is actually committed.
             if (incremental) {
@@ -779,6 +831,8 @@ export class Store {
             if (Buffer.byteLength(canonical(candidate), 'utf8') > STREAM_BYTES)
                 fail('STREAM_TOO_LARGE', `Cumulative canonical event stream exceeds ${STREAM_BYTES} bytes; existing Memory was retained.`);
             const compiled = compile(candidate);
+            if (compiled.stream.schema_version === '0.2' && !compiled.compiled.manifest.legacy_write_guard)
+                fail('UPGRADE_REQUIRED', 'The v0.2 stream needs a compatibility guard; upgrade it before publishing.');
             if (compiled.stream.project_id !== projectId)
                 fail('PROJECT_MISMATCH', 'Stream does not belong to the selected project.');
             if (compiled.stream.events.some(e => Date.parse(e.recorded_at ?? e.at) > Date.now()))
@@ -934,7 +988,7 @@ export class Store {
             fail('UNSUPPORTED_SCHEMA', 'Unknown Memory format; no migration rule is available.');
         if (hash(stream) !== revision || stream.project_id !== projectId || manifest.project_id !== projectId || manifest.schema_version !== stream.schema_version || manifest.projection_version !== stream.projection_version)
             fail('CORRUPT_STORE', 'Revision stream, manifest, checksum or project mismatch.');
-        if (stream.schema_version === '0.2' && stream.projection_version !== PROJECTION_VERSION)
+        if (stream.schema_version === '0.2' && !READABLE_PROJECTIONS.includes(stream.projection_version ?? ''))
             fail('UNSUPPORTED_PROJECTION', 'Unknown projection version; use a compatible release.');
         return { stream, manifest };
     }
@@ -950,6 +1004,25 @@ export class Store {
             if (canonical(readEnvelope(path.join(dir, 'history', `${id}.json`))) !== canonical(versions))
                 fail('CORRUPT_STORE', 'Stored history differs from the event-derived view.');
     }
+    cliEntry() {
+        return { cli_version: CLI_VERSION, cli_path: fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './cli.ts' : './cli.js', import.meta.url)) };
+    }
+    confirmEntry(value, savedPolicy = false) {
+        const expected = this.cliEntry();
+        if (!value)
+            throw new RelayError('ENTRY_CONFIRMATION_REQUIRED', 'First switch the Agent/Skill entry to the new installation, verify its version, then supply entry_confirmation with a real source.', { required_entry: expected });
+        const entry = obj(value, 'entry_confirmation');
+        fields(entry, ['cli_version', 'cli_path', 'source_ref'], ['cli_version', 'cli_path', 'source_ref'], 'entry_confirmation');
+        source(entry.source_ref, 'entry_confirmation.source_ref');
+        str(entry.source_ref.quote, 'entry confirmation quote', 20000);
+        const version = str(entry.cli_version, 'cli_version', 40);
+        const location = str(entry.cli_path, 'cli_path', 4000);
+        const samePath = process.platform === 'win32' ? location.toLowerCase() === expected.cli_path.toLowerCase() : location === expected.cli_path;
+        const versionOK = /^\d+\.\d+\.\d+$/.test(version) && (savedPolicy ? compareVersions(version, '0.2.2') >= 0 && compareVersions(version, CLI_VERSION) <= 0 : version === CLI_VERSION);
+        if (!path.isAbsolute(location) || !samePath || !versionOK)
+            throw new RelayError('ENTRY_NOT_CONFIRMED', 'Confirmation does not match this CLI installation. Switch the usual Agent/Skill entry and verify again.', { required_entry: expected });
+        return entry;
+    }
     compatibility(projectId) {
         this.project(projectId);
         const revision = this.current(projectId);
@@ -958,9 +1031,9 @@ export class Store {
             fail('UNSUPPORTED_SCHEMA', 'Unknown Memory format.');
         if (manifest && manifest.project_id !== projectId)
             fail('CORRUPT_STORE', 'Manifest project mismatch.');
-        if (manifest?.schema_version === '0.2' && manifest.projection_version !== PROJECTION_VERSION)
+        if (manifest?.schema_version === '0.2' && !READABLE_PROJECTIONS.includes(manifest.projection_version ?? ''))
             fail('UNSUPPORTED_PROJECTION', 'Unknown projection version.');
-        const needsUpgrade = !!manifest && (manifest.schema_version !== '0.2' || manifest.projection_version !== PROJECTION_VERSION);
+        const needsUpgrade = !!manifest && (manifest.schema_version !== '0.2' || manifest.projection_version !== PROJECTION_VERSION || !manifest.legacy_write_guard);
         const dir = this.projectDir(projectId);
         const policyPath = path.join(dir, 'upgrade-policy.json');
         const pausePath = path.join(dir, 'upgrade-pause.json');
@@ -973,15 +1046,17 @@ export class Store {
         const paused = fs.existsSync(safePath(pausePath));
         if (paused)
             readEnvelope(pausePath);
-        return { revision, memory_schema: manifest?.schema_version ?? null, projection_version: manifest?.projection_version ?? null, target_schema: '0.2', target_projection: PROJECTION_VERSION, upgrade_required: needsUpgrade, automatic: policy?.automatic === true, paused, read_only: true };
+        return { revision, memory_schema: manifest?.schema_version ?? null, projection_version: manifest?.projection_version ?? null, target_schema: '0.2', target_projection: PROJECTION_VERSION, upgrade_required: needsUpgrade, automatic: policy?.automatic === true, entry_confirmation_present: !!policy?.entry_confirmation, required_entry: this.cliEntry(), paused, read_only: true };
     }
     configureUpgrade(projectId, request) {
         this.project(projectId);
         const r = obj(request, 'upgrade policy');
-        fields(r, ['automatic', 'authorization'], ['automatic', 'authorization'], 'policy');
+        fields(r, ['automatic', 'authorization', 'entry_confirmation'], ['automatic', 'authorization'], 'policy');
         if (typeof r.automatic !== 'boolean')
             fail('INVALID_DATA', 'automatic must be boolean.');
         this.authorized(r.authorization, projectId, 'configure_upgrade');
+        if (r.automatic === true || r.entry_confirmation !== undefined)
+            this.confirmEntry(r.entry_confirmation);
         return this.locked(projectId, false, () => {
             this.project(projectId);
             this.compatibility(projectId);
@@ -996,11 +1071,14 @@ export class Store {
     }
     ensureReady(projectId) {
         const c = this.compatibility(projectId);
-        if (!c.upgrade_required || !c.automatic || c.paused)
+        if (!c.automatic || c.paused)
+            return { ...c, upgraded: false, memory_written: false };
+        const policy = readEnvelope(path.join(this.projectDir(projectId), 'upgrade-policy.json'));
+        this.confirmEntry(policy.entry_confirmation, true);
+        if (!c.upgrade_required)
             return { ...c, upgraded: false, memory_written: false };
         const p = this.planUpgrade(projectId);
-        const policy = readEnvelope(path.join(this.projectDir(projectId), 'upgrade-policy.json'));
-        const result = this.upgradeWithAuthorization(projectId, { base_revision: p.base_revision, plan_id: p.plan_id, authorization: policy.authorization }, true);
+        const result = this.upgradeWithAuthorization(projectId, { base_revision: p.base_revision, plan_id: p.plan_id, authorization: policy.authorization, entry_confirmation: policy.entry_confirmation }, true);
         return { ...this.compatibility(projectId), upgraded: result.changed, read_only: !result.changed, memory_written: result.changed, backup_id: result.backup_id };
     }
     upgradeCandidate(projectId) {
@@ -1008,28 +1086,31 @@ export class Store {
         if (!revision)
             fail('NO_MEMORY', 'No committed Memory needs migration.');
         const previous = this.loadRevision(projectId, revision);
-        const stream = { ...previous.stream, schema_version: '0.2', projection_version: PROJECTION_VERSION };
+        const guard = { id: `compatibility-${hash({ projectId, revision }).slice(0, 40)}`, type: 'compatibility_guard', minimum_cli_version: PROJECTION_MIN_CLI_VERSION, source_ref: { uri: 'relay:compatibility', anchor: `original-revision:${revision}` } };
+        const needsGuard = !previous.stream.events.some(e => e.type === 'compatibility_guard');
+        const stream = { ...previous.stream, schema_version: '0.2', projection_version: PROJECTION_VERSION, events: [...previous.stream.events, ...(needsGuard ? [guard] : [])] };
         if (Buffer.byteLength(canonical(stream), 'utf8') > STREAM_BYTES)
             fail('STREAM_TOO_LARGE', 'Migration metadata would exceed cumulative capacity; old Memory is retained.');
         const compiled = compile(stream);
         if (canonical(compiled.compiled.manifest.active_requirements) !== canonical(previous.manifest.active_requirements))
             fail('MIGRATION_INVARIANT', 'Migration would change active CR IDs or scopes.');
         this.verifyRevision(projectId, revision, previous.stream);
-        return { revision, previous, compiled };
+        return { revision, previous, compiled, guard_event_id: needsGuard ? guard.id : null };
     }
     planUpgrade(projectId) {
         this.project(projectId);
         const { revision, previous, compiled } = this.upgradeCandidate(projectId);
         const target = hash(compiled.stream);
-        const plan = { project_id: projectId, base_revision: revision, target_revision: target, from_schema: previous.stream.schema_version, to_schema: '0.2', projection_version: PROJECTION_VERSION, events: compiled.stream.events.length, current_requirements: compiled.compiled.manifest.active_requirements.length, unknown_effective_dates: Object.values(compiled.compiled.modules).flatMap(m => m.requirements).filter(r => r.effective_at === null).length, old_event_content_preserved: true, source_uris_preserved: true, changed: target !== revision };
+        const plan = { project_id: projectId, base_revision: revision, target_revision: target, from_schema: previous.stream.schema_version, to_schema: '0.2', projection_version: PROJECTION_VERSION, events: compiled.stream.events.length, current_requirements: compiled.compiled.manifest.active_requirements.length, unknown_effective_dates: Object.values(compiled.compiled.modules).flatMap(m => m.requirements).filter(r => r.effective_at === null).length, old_event_content_preserved: true, source_uris_preserved: true, required_entry: this.cliEntry(), entry_confirmation_required: true, instructions: ['First switch the Agent/Skill entry to this CLI path and verify its version.', 'Confirm that no other Agent continues using an old installation.'], changed: target !== revision };
         return { ...plan, plan_id: hash(plan), memory_written: false };
     }
     upgrade(projectId, request) { return this.upgradeWithAuthorization(projectId, request, false); }
     upgradeWithAuthorization(projectId, request, automatic) {
         this.project(projectId);
         const r = obj(request, 'upgrade');
-        fields(r, ['base_revision', 'plan_id', 'authorization'], ['base_revision', 'plan_id', 'authorization'], 'upgrade');
+        fields(r, ['base_revision', 'plan_id', 'authorization', 'entry_confirmation'], ['base_revision', 'plan_id', 'authorization'], 'upgrade');
         this.authorized(r.authorization, projectId, automatic ? 'configure_upgrade' : 'upgrade_memory');
+        this.confirmEntry(r.entry_confirmation, automatic);
         if (typeof r.plan_id !== 'string' || !REVISION.test(r.plan_id))
             fail('STALE_PLAN', 'plan_id must be the SHA-256 from upgrade-plan.');
         return this.locked(projectId, false, () => {
@@ -1061,7 +1142,7 @@ export class Store {
                 }
                 return { revision: plan.base_revision, changed: false, backup_id: null };
             }
-            const { compiled } = this.upgradeCandidate(projectId);
+            const { compiled, guard_event_id } = this.upgradeCandidate(projectId);
             const dir = this.projectDir(projectId);
             const backupId = `upgrade-${plan.plan_id}`;
             const backupDir = safePath(path.join(dir, 'backups'));
@@ -1069,7 +1150,7 @@ export class Store {
             const backupPath = path.join(backupDir, `${backupId}.json`);
             // Immutable source revision is the retained backup; this durable receipt pins its exact hash.
             if (!fs.existsSync(backupPath)) {
-                writeJSON(backupPath, envelope({ kind: 'upgrade', project_id: projectId, before_revision: plan.base_revision, after_revision: plan.target_revision, plan_id: plan.plan_id, authorization: r.authorization }));
+                writeJSON(backupPath, envelope({ kind: 'upgrade', project_id: projectId, before_revision: plan.base_revision, after_revision: plan.target_revision, plan_id: plan.plan_id, guard_event_id, recorded_at: new Date().toISOString(), authorization: r.authorization, entry_confirmation: r.entry_confirmation }));
                 flushDir(backupDir);
             }
             else {
@@ -1107,12 +1188,92 @@ export class Store {
             const current = this.loadRevision(projectId, b.after_revision);
             this.verifyRevision(projectId, b.before_revision, old.stream);
             this.verifyRevision(projectId, b.after_revision, current.stream);
-            if (canonical(old.stream.events) !== canonical(current.stream.events))
+            const extra = current.stream.events.slice(old.stream.events.length);
+            if (canonical(old.stream.events) !== canonical(current.stream.events.slice(0, old.stream.events.length)) || (extra.length && !(extra.length === 1 && extra[0].type === 'compatibility_guard' && extra[0].id === b.guard_event_id)))
                 fail('ROLLBACK_HAS_NEW_WRITES', 'Rollback would discard or change business events.');
             this.atomicJSON(path.join(this.projectDir(projectId), 'upgrade-pause.json'), envelope({ revision: b.before_revision, backup_id: backupId, authorization: r.authorization }));
             this.switchRevision(projectId, b.before_revision);
             return { revision: b.before_revision, changed: true, automatic_upgrade_paused: true };
         });
+    }
+    timePlanData(projectId, request) {
+        this.project(projectId);
+        const input = obj(request, 'time changes');
+        fields(input, ['changes', 'max_bytes'], ['changes'], 'time changes');
+        const budget = input.max_bytes ?? 20000;
+        if (!Number.isSafeInteger(budget) || budget < 512 || budget > 65536)
+            fail('INVALID_BUDGET', 'time-plan max_bytes must be 512–65536.');
+        const compatibility = this.compatibility(projectId);
+        if (compatibility.upgrade_required)
+            fail('UPGRADE_REQUIRED', 'Confirm the new CLI entry and upgrade before preparing dates.');
+        const current = this.exportStream(projectId);
+        if (!current.stream || !current.revision)
+            fail('NO_MEMORY', 'There is no committed Memory.');
+        const compiled = compile(current.stream);
+        const rawChanges = arr(input.changes, 'changes', 100);
+        if (!rawChanges.length)
+            fail('INVALID_DATA', 'Date batch must not be empty.');
+        const requirements = new Map(Object.values(compiled.compiled.modules).flatMap(m => m.requirements).map(r => [r.id, r]));
+        const ids = rawChanges.map(raw => validId(obj(raw, 'change').requirement_id, 'requirement_id'));
+        unique(ids.map(id => id.toLowerCase()), 'change requirement IDs');
+        const changes = rawChanges.map(raw => {
+            const change = obj(raw, 'change');
+            fields(change, ['requirement_id', 'effective_at', 'source_ref', 'reason'], ['requirement_id', 'effective_at', 'source_ref'], 'change');
+            const id = change.requirement_id;
+            const requirement = requirements.get(id);
+            if (!requirement)
+                fail('INVALID_REFERENCE', `Requirement ${id} is missing or no longer current in this project.`);
+            source(change.source_ref, 'change.source_ref');
+            if (change.effective_at !== null && date(change.effective_at, 'effective_at') > Date.now())
+                fail('FUTURE_OBSERVATION', 'Effective dates cannot come from the future.');
+            const before = requirement.effective_at ?? null;
+            const evidence = compiled.time_evidence.get(id);
+            if (before === null && change.effective_at === null)
+                fail('NO_DATE_CHANGE', `Requirement ${id} already has an unknown date.`);
+            if (before !== null) {
+                if (!evidence)
+                    fail('CORRUPT_STORE', 'Known date has no event evidence.');
+                str(change.reason, 'correction.reason', 4000);
+            }
+            else if (change.reason !== undefined)
+                str(change.reason, 'reason', 4000);
+            const states = compiled.compiled.modules[moduleKey(requirement.feature_id, requirement.module_id)].states.filter(s => s.requirement_id === id);
+            const threshold = change.effective_at === null ? null : Date.parse(change.effective_at);
+            const observations = states.flatMap(s => s.verification);
+            return { change, requirement, before, evidence, summary: { requirement_id: id, feature_id: requirement.feature_id, module_id: requirement.module_id, operation: before === null ? 'record_requirement_time' : 'correct_requirement_time', from_effective_at: before, to_effective_at: change.effective_at, current_time_event_id: evidence?.event_id ?? null, source_ref: { uri: change.source_ref.uri, anchor: change.source_ref.anchor }, ...(change.reason !== undefined ? { reason: change.reason } : {}), effects: { states_before_new_date: threshold === null ? 0 : states.filter(s => s.observed_at !== null && Date.parse(s.observed_at) < threshold).length, verification_before_new_date: threshold === null ? 0 : observations.filter(v => v.observed_at !== null && Date.parse(v.observed_at) < threshold).length, passed_before_new_date: threshold === null ? 0 : observations.filter(v => v.outcome === 'passed' && v.observed_at !== null && Date.parse(v.observed_at) < threshold).length, unknown_observation_dates: states.filter(s => s.observed_at === null).length + observations.filter(v => v.observed_at === null).length } } };
+        });
+        const summary = { project_id: projectId, base_revision: current.revision, changes: changes.map(c => c.summary), verification_results_rewritten: false };
+        const plan = { ...summary, plan_id: hash({ projectId, revision: current.revision, changes: rawChanges }), memory_written: false };
+        if (Buffer.byteLength(JSON.stringify(plan), 'utf8') > budget)
+            fail('BUDGET_TOO_SMALL', 'Date preview exceeds max_bytes; use a smaller batch or increase the explicit budget. No history body was returned.');
+        return { plan, changes, current };
+    }
+    planTimeChanges(projectId, request) { return this.timePlanData(projectId, request).plan; }
+    prepareTimeChanges(projectId, request) {
+        const input = obj(request, 'time prepare');
+        fields(input, ['changes', 'max_bytes', 'request_id', 'base_revision', 'plan_id', 'authorization'], ['changes', 'request_id', 'base_revision', 'plan_id', 'authorization'], 'time prepare');
+        const requestId = validId(input.request_id, 'request_id');
+        this.authorized(input.authorization, projectId, 'write_memory');
+        const { plan, changes, current } = this.timePlanData(projectId, { changes: input.changes, ...(input.max_bytes !== undefined ? { max_bytes: input.max_bytes } : {}) });
+        if (input.base_revision !== plan.base_revision)
+            this.revisionConflict(plan.base_revision);
+        if (input.plan_id !== plan.plan_id)
+            fail('STALE_PLAN', 'Date changes or Memory differ from the preview; run time-plan again.');
+        const recorded = new Date().toISOString();
+        const events = changes.map((c, index) => {
+            const common = { id: `time-${hash({ requestId, revision: current.revision, index, change: c.change }).slice(0, 40)}`, recorded_at: recorded, source_ref: c.change.source_ref };
+            return c.before === null
+                ? { ...common, type: 'record_requirement_time', requirement_id: c.requirement.id, effective_at: c.change.effective_at }
+                : { ...common, type: 'correct_requirement_time', requirement_id: c.requirement.id, replaces_time_event_id: c.evidence.event_id, expected_effective_at: c.before, effective_at: c.change.effective_at, reason: c.change.reason };
+        });
+        const result = { request_id: requestId, base_revision: plan.base_revision, authorization: input.authorization, events };
+        if (Buffer.byteLength(canonical(result), 'utf8') > REQUEST_BYTES)
+            fail('REQUEST_TOO_LARGE', 'Prepared date append exceeds the single-request limit; reduce the batch.');
+        const candidate = { ...current.stream, events: [...current.stream.events, ...events] };
+        if (Buffer.byteLength(canonical(candidate), 'utf8') > STREAM_BYTES)
+            fail('STREAM_TOO_LARGE', 'Date batch would exceed cumulative capacity.');
+        compile(candidate);
+        return result;
     }
     planProject(projectId, request) {
         const before = this.project(projectId, true);

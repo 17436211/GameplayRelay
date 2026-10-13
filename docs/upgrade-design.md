@@ -1,16 +1,18 @@
 # 升级兼容与项目管理（第二批已实现）
 
-产品 v0.2.1；支持读取/写入 Memory 0.1、0.2，Query 0.2/0.3 保持兼容。Memory 0.2 的编译规则版本为 `memory-0.2.0`。产品版本、存储格式、查询格式分别演进。
+产品 v0.2.2；支持读取/写入 Memory 0.1、0.2，Query 0.2/0.3 保持兼容。Memory 0.2 的编译规则版本为 `memory-0.2.1`，旧 memory-0.2.0 可只读并预览升级。产品版本、存储格式、查询格式分别演进。
 
 ## 升级与日常使用
 
-整体替换 CLI、Skill、references，继续使用原 store 和稳定 project_id。第一批代码仍未合并时，第二批 PR 以第一批分支为基线，按顺序审查。
+整体替换 CLI、Skill、references，继续使用原 store 和稳定 project_id。两批改进与本轮优先修复均在 PR #1，尚未合并到 main。
+
+先将 Agent/Skill 常用入口切到新版安装目录，在该路径核对 `--version` 为 0.2.2；同步检查其他 Agent。仅解压新包不表示入口已切换。
 
 1. `compatibility --store DIR --project ID` 只读检查格式、编译规则、自动升级政策及暂停状态。
 2. `upgrade-plan --store DIR --project ID` 在工具内部读取完整旧流并校验视图，返回有界预览：base_revision、target_revision、plan_id、事件数量、未知生效时间数量。不会打印历史正文。
-3. `upgrade --store DIR --project ID --input FILE` 应用 `{base_revision, plan_id, authorization}`；授权 action 为 `upgrade_memory`。预览过期拒绝，不替调用方改 base。
-4. 可用 `upgrade-policy --input FILE` 一次设置 `{automatic:true, authorization}`，action 为 `configure_upgrade`。政策保存到该项目，后续 Agent 每次先调用 `ensure-ready`；对已知转换自动校验、保留备份并升级。未授权自动升级时，0.1 可继续按旧契约使用，新增时态事件需先升级。
-5. `ensure-ready` 是独立的可写预备步骤。`build`、`inspect`、`get-history` 自身只读，不调用迁移、不读取完整事件流。库调用方应采用 `ensureReady → snapshot/build`。直接只调用 build 不会升级。升级改变修订后，需要重新获取候选和写入 base；不能自动刷新已有 selection 或冲突写入。
+3. `upgrade --store DIR --project ID --input FILE` 应用 `{base_revision, plan_id, authorization, entry_confirmation}`；授权 action 为 `upgrade_memory`。预览过期拒绝，不替调用方改 base。
+4. 可用 `upgrade-policy --input FILE` 一次设置 `{automatic:true, authorization, entry_confirmation}`，action 为 `configure_upgrade`。政策保存到该项目，后续 Agent 每次先调用 `ensure-ready`；对已知转换自动校验、保留备份并升级。未授权自动升级时，0.1 可继续按旧契约使用，新增时态事件需先升级。
+5. `ensure-ready` 是独立的可写预备步骤。`build`、`inspect`、`get-history` 自身只读，不调用迁移、不读取完整事件流。库调用方应采用 `ensureReady → snapshot/build`。直接只调用 build 不会升级，并会返回非阻塞 upgrade_required gap。升级改变修订后，需要重新获取候选和写入 base；不能自动刷新已有 selection 或冲突写入。
 
 已是目标格式时无变更；重复启动预备步骤无副作用。upgrade 的同一请求在成功后可原样重试。未知格式或未知编译规则返回错误，保留现状；不会猜测未来格式。
 
@@ -18,13 +20,13 @@
 
 ## 数据不丢失与回滚
 
-迁移固定当前修订并取得项目写锁，将旧事件数组**原样保留**，只更新 Stream 格式/编译规则元数据，生成独立新修订。CR ID、事实、来源 URI、需求替代关系和验收项归属不改写，不把格式升级包装成业务需求替代。
+迁移固定当前修订并取得项目写锁，将旧事件数组作为**原样前缀保留**，更新 Stream 格式/编译规则元数据并追加 compatibility_guard 系统护栏，生成独立新修订。护栏没有业务时间，不创建业务事实；旧写入器无法校验它，不能把新库偷偷写回 0.1。CR ID、事实、来源 URI、需求替代关系和验收项归属不改写，不把格式升级包装成业务需求替代。
 
 备份采用不可变旧修订加 `backups/upgrade-*.json` 校验封装，后者记录旧/新修订、预览标识和授权。旧修订本身就是完整事件、Manifest、Module、历史备份；不是额外的异地副本，整盘丢失仍需用户文件备份。本版本没有旧修订清理命令。
 
 新修订所有文件写入、校验并落盘后才原子切换 CURRENT。故障注入在切换前中断时，旧修订继续可读；重试会检查孤立新修订，损坏时拒绝发布。实际进程被强制终止可能遗留锁：确认进程退出后人工恢复，程序不按时间猜测并抢锁。未声称已验证硬件断电可靠性。
 
-`rollback-upgrade --input FILE` 输入 `{backup_id, base_revision, authorization}`，action 为 `rollback_upgrade`。只允许 CURRENT 仍等于该迁移产物，且事件数组与旧版本完全一致；验证旧/新修订文件后恢复旧指针。后续业务写入或其他修订变化会返回 `ROLLBACK_HAS_NEW_WRITES`，不会丢弃新进度。回滚暂停自动升级，直到用户重新开启政策或显式升级。
+`rollback-upgrade --input FILE` 输入 `{backup_id, base_revision, authorization}`，action 为 `rollback_upgrade`。只允许 CURRENT 仍等于该迁移产物，且业务事件前缀与旧版本完全一致、额外事件仅为该迁移的护栏；验证旧/新修订文件后恢复旧指针。后续业务写入或其他修订变化会返回 `ROLLBACK_HAS_NEW_WRITES`，不会丢弃新进度。回滚暂停自动升级，直到用户重新开启政策或显式升级。
 
 写锁、授权、CAS、8 MiB 请求、32 MiB canonical 累计流、32 MiB + 64 KiB 文件上限继续生效。迁移元数据也计入累计容量；刚好满容量且无法容纳新元数据时明确拒绝、保留旧版本。大于 8 MiB 的存量可以迁移并小请求追加。
 
@@ -43,7 +45,7 @@
 
 新需求必须明确给出 effective_at（日期或 null）。观察时间不得晚于记录时间；已知生效时间时，关联 State 和验证不得早于该版本。明确绑定 requirement_id、criterion_id 及各自来源。需求替代仍用新 CR ID，旧结果不会继承。
 
-对旧 CR，可追加 `record_requirement_time` 事件：`{id,type,recorded_at,source_ref,requirement_id,effective_at}`，仅能补充当前 CR 的未知生效日期，不能覆盖已有日期。原事件不动，新增来源进历史；若原测试早于后来确认的生效时间，Builder 会排除其当前验证资格。需要纠正已知生效日期的独立审核流程尚未提供。
+对旧 CR，可追加 `record_requirement_time` 事件：`{id,type,recorded_at,source_ref,requirement_id,effective_at}`，仅能补充当前 CR 的未知生效日期，不能覆盖已有日期。原事件不动，新增来源进历史；若原测试早于后来确认的生效时间，Builder 会排除其当前验证资格。已知日期可以用 correct_requirement_time 追加更正依据或撤回为未知，保留旧日期/来源/原因，不替换 CR；批量使用 time-plan → time-prepare → append。
 
 例如需求 9 月 20 日生效，10 月 3 日导入，可以在 10 月 3 日补录 9 月 21 日真实测试。缺少日期就保留 null；不要改成“现在减几秒”。来源结构被校验不代表来源真实或文件可达，这仍由调用方核验。
 
@@ -77,3 +79,5 @@
 ## 降级限制
 
 旧产品不理解 Memory 0.2，也不理解新版的解除注册、展示名和自动政策语义。回滚升级只恢复业务数据修订，不回退之后的项目管理操作。不要在新格式或新版注册管理状态上直接运行旧 CLI；即使已回滚数据，旧 CLI 的容量限制和项目管理语义也仍需单独核对。
+
+入口确认与批量请求完整字段见 [CLI 契约](contracts.md)。日期预览显示新日期可能使多少观察失去适用性，不重写实测结果；来源真实性仍由调用方核对。

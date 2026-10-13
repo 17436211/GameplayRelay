@@ -1,10 +1,10 @@
-# GameplayRelay v0.2.1（第二批）
+# GameplayRelay v0.2.2（升级流程修正）
 
 为持续开发中的 Gameplay 任务恢复当前有效事实，生成有界 Task Context，并通过 Context Trace 解释信息选择。部署形式为 CLI + Skill。`ready` 表示资料足以开始当前任务；实际完成条件由 Requirement 的 Verification Contract 定义。
 
 ## Windows 便携安装
 
-v0.2.1 源码与 dist 已更新；本轮尚未打包 Windows v0.2.1 ZIP。旧 v0.1 发布包不包含新命令。
+v0.2.2 源码与 dist 已更新；预览包以对应 PR 提供的下载文件为准，Windows 启动器实测状态见包内报告。旧 v0.1 发布包不包含新命令。
 
 现有 v0.1 可从 [Releases](https://github.com/17436211/GameplayRelay/releases) 下载 `GameplayRelay-0.1.0-win-x64.zip` 并解压。Windows 10/11 x64 包自带 Node.js，无需安装 Node、npm 或 Python。
 
@@ -33,7 +33,9 @@ Memory 和工程工作区必须互不包含。以下路径仅为示例：
 
 ## 已有 Memory 升级
 
-支持旧 0.1 继续读取；使用新时间模型时迁移为 0.2，旧 CR ID、原事件、来源和替代关系保留。`upgrade-plan` 提供预览；可一次授权 `upgrade-policy`，由 Skill 每次先 `ensure-ready` 自动处理已知升级。build 本身仍只读。迁移后有新业务写入时禁止直接回退丢失进度。
+先切换 Agent/Skill 常用入口并核对版本 0.2.2，再确认升级入口。支持旧 0.1 及旧 0.2 投影继续读取，并在 build 中明确提示待升级；使用新时间模型时迁移为 0.2，旧 CR ID、原事件、来源和替代关系保留。`upgrade-plan` 提供预览；可一次授权 `upgrade-policy`，由 Skill 每次先 `ensure-ready` 自动处理已知升级。build 本身仍只读。迁移后有新业务写入时禁止直接回退丢失进度。
+
+`time-plan / time-prepare` 提供有界批量日期预览与新请求文件；通过 append 原子补录或纠错，不换 CR ID、不改实测结果。
 
 `project-plan / project-apply` 支持展示名修改、工作区重绑定、解除/重新注册及绑定回滚。自动项目定位采用最深已注册祖先。详情与请求格式见 [升级说明](docs/upgrade-design.md)。
 

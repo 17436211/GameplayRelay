@@ -57,11 +57,11 @@ Trace 用于核对路由、读取和裁剪：只对实际检查对象下结论�
 
 ## 产品升级与当前记录
 
-继续使用原 store 和稳定 project_id。按 references/cli.md 执行 compatibility、upgrade-plan、upgrade 或一次设置 upgrade-policy。迁移授权与 write_memory 独立，真实授权有效时不重复询问。未知格式或规则版本停止并报告，不能让 LLM 猜测迁移。备份保留旧不可变修订，迁移后新增进度会阻止直接回滚。
+先核对常用 Agent/Skill 入口确实已切换到新版产品根，在该路径执行 --version 并核对 upgrade-plan.required_entry；真实配置或会话记录进入 entry_confirmation.source_ref，不因为正在读新 Skill 就声称其他入口也已切换。继续使用原 store 和稳定 project_id。按 references/cli.md 执行 compatibility、upgrade-plan、upgrade 或一次设置 upgrade-policy。upgrade 与开启自动政策须附匹配实际 cli_path/版本的 entry_confirmation。旧政策缺确认或入口路径改变时先实际核对，不编造来源；已有有效授权不重复索要。build 的 upgrade_required gap 提醒尚未完成预备升级，不能当作业务验收失败。迁移授权与 write_memory 独立，真实授权有效时不重复询问。未知格式或规则版本停止并报告，不能让 LLM 猜测迁移。备份保留旧不可变修订，迁移后新增进度会阻止直接回滚。
 
 工程移动先 project-plan 预览缺失指针与绑定，按有效 manage_project 授权执行 project-apply。展示名修改不改 ID；解除注册保留 Memory，reregister 恢复。来源 URI 原样保留，可达性须另核对；不要另建存储或手改 binding.json。
 
-0.2 新事件用 recorded_at，Requirement 用 effective_at 与 effective_source_ref，State/Verification 用真实 observed_at，未知填 null。旧 at 不证明生效日期，迁移后出现未知日期/复核缺口时不能报告通过。有真实来源时用 record_requirement_time 补充旧 CR 的未知生效时间。详情见参考，不把日期改成当前时间通过校验。
+0.2 新事件用 recorded_at，Requirement 用 effective_at 与 effective_source_ref，State/Verification 用真实 observed_at，未知填 null。旧 at 不证明生效日期，迁移后出现未知日期/复核缺口时不能报告通过。有真实来源时用 record_requirement_time 补充旧 CR 的未知生效时间。批量补录/纠错使用 time-plan 预览真实日期及证据影响，再 time-prepare 输出新的增量请求，经有效写入授权 append。已知日期纠错要有来源和原因，不换 CR ID、不改 observed_at 或 outcome；结果未知时原生成文件重试。详情见参考，不把日期改成当前时间通过校验。
 
 更新需求用新 CR ID 与 replace_requirement；更新某项进度用新 State ID 与 record_state.replaces，同需求其他独立 State 保留。实测失败可记录 user_tested + failed，验收方式 inspection 不禁止失败。已知问题的处理状态与 verification_status 分开，不能编造不存在的字段。
 

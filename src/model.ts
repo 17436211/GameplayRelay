@@ -21,7 +21,7 @@ export type Decision = {
   body: string; source_ref: SourceRef;
 };
 export type CodePointer = { id: string; feature_id: string; module_id: string; requirement_ids: string[]; path: string; symbol: string; source_ref: SourceRef };
-export type Event = { id: string; source_ref: SourceRef } & ({ at: string; recorded_at?: never } | { recorded_at: string; at?: never }) & (
+export type TimedEvent = { id: string; source_ref: SourceRef } & ({ at: string; recorded_at?: never } | { recorded_at: string; at?: never }) & (
   { type: 'define_catalog'; features: FeatureDefinition[] } |
   { type: 'record_requirement'; requirement: Requirement } |
   { type: 'replace_requirement'; replaces: string; requirement: Requirement } |
@@ -29,8 +29,11 @@ export type Event = { id: string; source_ref: SourceRef } & ({ at: string; recor
   { type: 'record_decision'; decision: Decision } |
   { type: 'record_code_pointer'; pointer: CodePointer; replaces?: string } |
   { type: 'retire_code_pointer'; pointer_id: string } |
-  { type: 'record_requirement_time'; requirement_id: string; effective_at: string }
+  { type: 'record_requirement_time'; requirement_id: string; effective_at: string } |
+  { type: 'correct_requirement_time'; requirement_id: string; replaces_time_event_id: string; expected_effective_at: string; effective_at: string | null; reason: string }
 );
+export type Event = TimedEvent | { id: string; type: 'compatibility_guard'; source_ref: SourceRef; minimum_cli_version: string; at?: never; recorded_at?: never };
+export type EntryConfirmation = { cli_version: string; cli_path: string; source_ref: SourceRef };
 export type Stream = { schema_version: '0.1' | '0.2'; projection_version?: string; project_id: string; events: Event[] };
 export type Authorization = { action: 'write_memory'; project_id: string; user_text: string; source_ref: SourceRef };
 export type WriteRequest = { base_revision: string | null; authorization: Authorization; stream: Stream };
@@ -42,7 +45,7 @@ export type ModuleMemory = {
   decision_refs: Omit<Decision, 'body'>[]; code_pointers: CodePointer[]; history_refs: HistoryReference[];
 };
 export type Manifest = {
-  schema_version: '0.1' | '0.2'; projection_version?: string; project_id: string; features: FeatureDefinition[];
+  schema_version: '0.1' | '0.2'; projection_version?: string; minimum_cli_version?: string; legacy_write_guard?: boolean; project_id: string; features: FeatureDefinition[];
   active_requirements: { id: string; feature_id: string; module_id: string }[];
 };
 export type Compiled = { manifest: Manifest; modules: Record<string, ModuleMemory> };

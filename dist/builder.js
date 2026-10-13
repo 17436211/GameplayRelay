@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { RelayError, bytes } from "./model.js";
+import { PROJECTION_VERSION } from "./version.js";
 const fail = (message) => { throw new RelayError('invalid_query', message); };
 const record = (value, label) => {
     if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -163,6 +164,8 @@ export function build(input) {
     const gap = (code, message, blocking = true, source_ref) => context.gaps.push({ code, message, blocking, ...(source_ref ? { source_ref } : {}) });
     const trace = (stage, id, decision, reason, matched, score) => entries.push({ stage, id, decision, reason, ...(matched ? { matches: matched } : {}), ...(score !== undefined ? { score } : {}) });
     const finish = () => {
+        if (input.manifest && (input.manifest.schema_version === '0.1' || input.manifest.projection_version !== PROJECTION_VERSION || !input.manifest.legacy_write_guard))
+            gap('upgrade_required', 'Memory needs the current upgrade. Verify the Agent/Skill CLI entry, then run ensure-ready or upgrade-plan / upgrade. build is read-only and did not upgrade it.', false);
         if (query.candidate_cursor && !cursorUsed)
             throw new RelayError('invalid_cursor', 'Cursor no longer applies to this query/revision; restart candidate discovery.');
         // All pruning is visible in the trace; complete facts are never substring-truncated.
@@ -192,7 +195,7 @@ export function build(input) {
         return {
             context,
             trace: {
-                schema_version: '0.1', rules_version: 'router-0.2.1', revision: input.revision,
+                schema_version: '0.1', rules_version: 'router-0.2.2', revision: input.revision,
                 query_hash: createHash('sha256').update(stable(query)).digest('hex'), entries,
                 reads: [...(input.reads ?? [])], budget: { limit_bytes: limit, used_bytes: bytes(context), token_count: null },
             },

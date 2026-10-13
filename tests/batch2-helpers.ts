@@ -16,9 +16,10 @@ export function fixture(t:TestContext) {
   const query:Query = JSON.parse(readFileSync(new URL('../examples/query-layout.json',import.meta.url),'utf8'));
   const auth=(action:string)=>({action,project_id:id,user_text:source.quote,source_ref:source});
   const append=(events:Event[])=>store.append(id,{request_id:events[0].id,base_revision:store.snapshot(id).revision,authorization:auth('write_memory'),events});
-  const upgrade=()=>{const p=store.planUpgrade(id);return store.upgrade(id,{base_revision:p.base_revision,plan_id:p.plan_id,authorization:auth('upgrade_memory')});};
+  const entry={...store.cliEntry(),source_ref:source};
+  const upgrade=()=>{const p=store.planUpgrade(id);return store.upgrade(id,{base_revision:p.base_revision,plan_id:p.plan_id,authorization:auth('upgrade_memory'),entry_confirmation:entry});};
   const selected=(requirement_id:string):Query=>({...query,schema_version:'0.3',selection:{project_id:id,revision:store.snapshot(id).revision!,requirement_id,source_ref:source}});
-  return {dir,workspace,store,id,meta,projectDir,query,auth,append,upgrade,selected};
+  return {dir,workspace,store,id,meta,projectDir,query,auth,append,upgrade,selected,entry};
 }
 export function fileDigest(dir:string):string {
   const walk=(p:string):unknown[]=>readdirSync(p,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name)).map(d=>d.isDirectory()?[d.name,walk(join(p,d.name))]:[d.name,readFileSync(join(p,d.name),'utf8')]);

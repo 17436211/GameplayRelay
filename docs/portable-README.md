@@ -46,7 +46,7 @@ PowerShell 允许运行本地脚本时，也可使用 `.\relay.ps1`。若 PowerS
 
 build 默认输出 `{context, trace}`，不写 Memory。Agent 只注入 `context`，Trace 用于诊断。`ready` 表示资料足以开始任务，不表示需求已通过验收。未执行、过期或失败的验证不能报告为通过。
 
-v0.2 新增 append（仅提交新事件）、inspect（有界当前记录）、export --out（全量输出到新文件），以及 Query 0.3 的明确选择和候选翻页。v0.2.1 支持旧 Memory 0.1，并增加有授权政策的 ensure-ready/upgrade 与 project-plan/project-apply 重绑定。未知格式拒绝。build 自身仍只读。产品升级应整体替换 CLI、Skill 与 references，保留原 --store 和项目绑定。
+v0.2 新增 append（仅提交新事件）、inspect（有界当前记录）、export --out（全量输出到新文件），以及 Query 0.3 的明确选择和候选翻页。v0.2.2 支持旧 Memory 0.1，并增加有授权政策的 ensure-ready/upgrade 与 project-plan/project-apply 重绑定。未知格式拒绝。build 自身仍只读。产品升级应整体替换 CLI、Skill 与 references，保留原 --store 和项目绑定。
 
 候选审核、需求新增与替代、状态更新、定点历史查询的完整契约见 `references/cli.md` 和 `docs/contracts.md`。输入是 UTF-8 JSON 文件，日常使用不需要源码编译。
 
@@ -94,3 +94,7 @@ ZIP 旁提供 `.sha256` 校验文件。解压后的文件可用包内 Node 检�
 - 自带运行时解决 Node 缺失问题，不能代替目标系统与 CPU 架构要求。
 - 长期 Gameplay 使用效果、UE 实际交互及打包验收仍需在项目中验证。
 
+
+## v0.2.2 升级前的入口核对
+
+先将常用 Agent/Skill 入口切换到本目录，用本目录的 relay.cmd --version 核对 0.2.2。upgrade-plan.required_entry 显示实际 CLI 路径；升级/开启政策要附有来源的 entry_confirmation。直接 build 会提示 upgrade_required，但不会自动写入。批量日期补录与纠错用 time-plan、time-prepare、append；格式与来源要求见 references/cli.md 和 docs/upgrade-design.md。不要继续混用旧安装目录。

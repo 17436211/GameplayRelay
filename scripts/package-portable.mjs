@@ -53,7 +53,7 @@ function main() {
   const archiveVersion = execFileSync(archiveTool, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 30000 }); requireValue(/bsdtar.*libarchive/i.test(archiveVersion), 'Windows tar.exe must be the bsdtar/libarchive implementation with ZIP support.');
 
   // Check user-facing inputs before compiling or creating release state.
-  for (const input of ['relay.ps1', 'relay.cmd', 'docs/portable-README.md', 'skills/gameplay-relay/SKILL.md', 'skills/gameplay-relay/references/cli.md', 'docs/contracts.md', 'docs/design.md', 'src/model.ts', 'examples/synthetic-write.json', 'examples/synthetic-history.json', 'examples/append-progress.json']) requireValue(fs.statSync(assertNoLinks(path.join(workspace, input))).isFile(), `Missing release input: ${input}`);
+  for (const input of ['relay.ps1', 'relay.cmd', 'docs/portable-README.md', 'skills/gameplay-relay/SKILL.md', 'skills/gameplay-relay/references/cli.md', 'docs/contracts.md', 'docs/design.md', 'docs/upgrade-design.md', 'src/model.ts', 'examples/synthetic-write.json', 'examples/synthetic-history.json', 'examples/append-progress.json']) requireValue(fs.statSync(assertNoLinks(path.join(workspace, input))).isFile(), `Missing release input: ${input}`);
   const compiler = assertNoLinks(path.join(workspace, 'node_modules', 'typescript', 'bin', 'tsc'));
 
   fs.mkdirSync(assertNoLinks(release), { recursive: true }); const token = randomUUID(); const lock = path.join(release, '.package.lock');
@@ -79,7 +79,7 @@ function main() {
     requireValue(distEntries.some(entry => entry.name === 'cli.js'), 'The compiled CLI is missing.');
     for (const entry of distEntries) { requireValue(entry.isFile(), `Unexpected dist entry: ${entry.name}`); copyFile(`dist/${entry.name}`, `dist/${entry.name}`, root); }
     writeJSON(path.join(root, 'package.json'), { name: 'gameplay-relay', version: packageInfo.version, type: 'module', engines: { node: '>=24.0.0' } });
-    for (const input of ['relay.ps1', 'relay.cmd', 'docs/contracts.md', 'docs/design.md', 'src/model.ts', 'scripts/verify-package.mjs', 'examples/synthetic-write.json', 'examples/synthetic-history.json', 'examples/append-progress.json']) copyFile(input, input, root);
+    for (const input of ['relay.ps1', 'relay.cmd', 'docs/contracts.md', 'docs/design.md', 'docs/upgrade-design.md', 'src/model.ts', 'scripts/verify-package.mjs', 'examples/synthetic-write.json', 'examples/synthetic-history.json', 'examples/append-progress.json']) copyFile(input, input, root);
     copyFile('skills/gameplay-relay/SKILL.md', 'SKILL.md', root); copyReferenceTree('skills/gameplay-relay/references', 'references', root); copyFile('docs/portable-README.md', 'README.md', root);
     const queries = fs.readdirSync(assertNoLinks(path.join(workspace, 'examples'))).filter(filename => /^query[A-Za-z0-9_.-]*\.json$/.test(filename)); requireValue(queries.length > 0, 'At least one synthetic query example is required.');
     for (const filename of queries) copyFile(`examples/${filename}`, `examples/${filename}`, root);

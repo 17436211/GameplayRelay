@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { RelayError, bytes } from './model.ts';
+import { PROJECTION_VERSION } from './version.ts';
 import type { BuildInput, BuildResult, Context, FeatureDefinition, ModuleDefinition, Query, QueryHint, Requirement, SourceRef, StateRecord, TraceEntry, Verification } from './model.ts';
 
 const fail = (message: string): never => { throw new RelayError('invalid_query', message); };
@@ -139,6 +140,7 @@ export function build(input: BuildInput): BuildResult {
   const gap = (code: string, message: string, blocking = true, source_ref?: SourceRef) => context.gaps.push({ code, message, blocking, ...(source_ref ? { source_ref } : {}) });
   const trace = (stage: string, id: string, decision: TraceEntry['decision'], reason: string, matched?: string[], score?: number) => entries.push({ stage, id, decision, reason, ...(matched ? { matches: matched } : {}), ...(score !== undefined ? { score } : {}) });
   const finish = (): BuildResult => {
+    if (input.manifest && (input.manifest.schema_version === '0.1' || input.manifest.projection_version !== PROJECTION_VERSION || !input.manifest.legacy_write_guard)) gap('upgrade_required', 'Memory needs the current upgrade. Verify the Agent/Skill CLI entry, then run ensure-ready or upgrade-plan / upgrade. build is read-only and did not upgrade it.', false);
     if (query.candidate_cursor && !cursorUsed) throw new RelayError('invalid_cursor', 'Cursor no longer applies to this query/revision; restart candidate discovery.');
     // All pruning is visible in the trace; complete facts are never substring-truncated.
     while (bytes(context) > limit && context.decision_refs.length) {
@@ -165,7 +167,7 @@ export function build(input: BuildInput): BuildResult {
     return {
       context,
       trace: {
-        schema_version: '0.1', rules_version: 'router-0.2.1', revision: input.revision,
+        schema_version: '0.1', rules_version: 'router-0.2.2', revision: input.revision,
         query_hash: createHash('sha256').update(stable(query)).digest('hex'), entries,
         reads: [...(input.reads ?? [])], budget: { limit_bytes: limit, used_bytes: bytes(context), token_count: null },
       },

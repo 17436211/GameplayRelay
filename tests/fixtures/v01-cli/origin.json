@@ -1,0 +1,9 @@
+{
+  "source_commit": "417d50e3cd2d073539353b522b74a433fe198919",
+  "source_directory": "dist",
+  "sha256": {
+    "store.js": "3e28e31d61197cb549e8e2d84aad96c10f909b29a11287a69be660aeb50ffd15",
+    "model.js": "c913ed4d8de6c02113fe52f7a8f4fcb8f14959706ba8afb0d243eb2c2d432d99"
+  },
+  "synthetic_tests_only": true
+}

@@ -179,7 +179,7 @@ Query 0.3 ambiguous Context 带 candidate_page `{type,total,revision,next_cursor
 
 ## 第二批：Memory 0.2、升级与项目操作
 
-Stream 0.2 为 `{schema_version:"0.2", projection_version:"memory-0.2.0", project_id, events}`。旧事件数组原样保留；不要在普通 write 中改 schema/projection，须用 upgrade。新事件公共字段是 `{id,type,recorded_at,source_ref}`，不可同时有 at。0.1 事件的 at 继续按旧规则校验。
+Stream 0.2 为 `{schema_version:"0.2", projection_version:"memory-0.2.1", project_id, events}`。旧事件数组作为原样前缀保留，升级可追加系统兼容护栏；不要在普通 write 中改 schema/projection，须用 upgrade。新业务事件公共字段是 `{id,type,recorded_at,source_ref}`，不可同时有 at。0.1 事件的 at 继续按旧规则校验。
 
 新 record_requirement / replace_requirement 的 requirement 必需 `effective_at:string|null`；日期已知时必需 `effective_source_ref:SourceRef`。迁移旧 CR 的 effective_at 在当前视图为 null，不把 at 当作生效日期。State 与每项 Verification 的 observed_at 可为 null；未知日期或未知版本生效时间不能证明通过，返回 gaps。已知观察不得晚于记录时间，已知生效时间时不能早于该版本；数组位置是提交顺序，不重新按业务日期排序。
 
@@ -242,3 +242,62 @@ change 支持：
 自动项目解析选最深已注册祖先；显式 --project 优先，但同时给的 --workspace 必须在其范围内。同一工作区不可有多个活跃 ID。绑定回滚要求绑定仍是该备份的应用结果；后续改动会拦截旧备份。
 
 迁移备份引用保留的完整不可变旧修订，非异地副本。只有迁移后没有新业务写入才可 rollback-upgrade；有新写入返回 ROLLBACK_HAS_NEW_WRITES。回滚会暂停自动升级，显式重新升级或重新开启政策后恢复。升级过程损坏、未知格式、未知编译规则均拒绝覆盖。真正进程终止遗留的锁需确认进程退出后人工恢复，不自动抢锁。
+
+## v0.2.2：入口确认、护栏与日期批量纠错
+
+第一步是更新 Agent/Skill 的常用入口，随后在该安装目录执行 `--version`，必须看到 0.2.2。不要只解压新包后仍调用旧目录。`upgrade-plan.required_entry` 给出本次 CLI 的实际 cli_path 和 cli_version，并明确要求检查其他 Agent 的入口。
+
+手动 upgrade 和开启 upgrade-policy 必须附加：
+
+```json
+{
+  "entry_confirmation": {
+    "cli_version": "0.2.2",
+    "cli_path": "D:\\gameplay-relay\\dist\\cli.js",
+    "source_ref": {
+      "uri": "<实际核对常用入口的配置或会话来源>",
+      "anchor": "<实际位置>",
+      "quote": "<实际核对记录>"
+    }
+  }
+}
+```
+
+使用当前 `upgrade-plan` 返回的实际路径，不能从旧示例抄路径。cli_path/版本须匹配正在执行的产品，来源 quote 必须非空；CLI 不能代替调用方证明外部配置已切换。已有有效政策在同一入口后续自动升级无需重复授权；旧政策未包含确认、或产品路径改变时，先实际核对入口再补政策。关闭 automatic 不要求确认。
+
+build 始终只读；对旧格式、旧投影或缺少护栏返回非阻塞 `upgrade_required` gap，不再默默表现为已升级。`ready` 仍只是当前任务材料可用，不代表产品升级或验收通过。
+
+当前投影为 memory-0.2.1，Memory 格式仍为 0.2；旧 memory-0.2.0 可只读恢复并提示升级。升级保留旧事件前缀，追加无业务时间的 `compatibility_guard` 系统元数据事件，记录最低 CLI 0.2.2，来源为系统兼容操作。它不创建/替换 CR、State 或验证结果，不解释业务时间。原 v0.1 写入器无法校验此事件，也不能丢弃前缀后写回 0.1；旧 v0.2.1 会拒绝新投影。护栏不是单纯新增一个旧程序会忽略的版本文件。
+
+回滚只允许没有后续业务写入，并核对迁移增加的护栏 ID；其余事件必须等于旧前缀。成功回滚可撤回这条系统护栏；它不被算作丢失业务进度。旧修订仍完整保留。
+
+### 批量日期流程
+
+1. 准备 `{changes:[...],max_bytes?}`，每条包含当前 requirement_id、真实 effective_at（或纠错撤回为 null）、source_ref；已知日期的纠错还必须有 reason。
+2. `time-plan --store <store> --project <id> --input <changes.json>` 返回有界预览：修订、plan_id、前后日期、当前日期证据事件 ID、作用域、来源定位、可能早于新日期的 State/验证数量。不会返回历史正文或自动改写测试结果。
+3. 按有效 write_memory 授权准备 `{changes,request_id,base_revision,plan_id,authorization,max_bytes?}`。运行 `time-prepare --input <prepare.json> --out <append.json>`，仅生成新文件，不写 Memory。
+4. 核对后 `append --input <append.json>` 原子提交整个批次。结果未知时重试已生成文件，不重新生成同 request_id 的另一个请求；冲突时重新核查并用新 request_id 准备。
+
+最多 100 个当前 CR／批次；预览默认 20000 bytes，可设 512～65536，超限明确要求减小批次或调整预算，不静默省略待审核项。批次可包含多个显式 ID/Module，这是管理预览，不放宽一次 build 最多展开一个 Module 的边界。来源只返回 URI/锚点，原 quote 完整保留到新事件。不能统一拿导入时间替所有需求生效时间；未知事实不自动补齐。
+
+```json
+{
+  "changes": [
+    {
+      "requirement_id": "<仍未知日期的 CR>",
+      "effective_at": "2026-09-20T00:00:00Z",
+      "source_ref": {"uri":"<真实来源>","anchor":"<实际日期位置>"}
+    },
+    {
+      "requirement_id": "<已填错日期的 CR>",
+      "effective_at": "2026-09-21T00:00:00Z",
+      "reason": "<根据真实来源说明更正原因>",
+      "source_ref": {"uri":"<更正依据>","anchor":"<实际位置>"}
+    }
+  ]
+}
+```
+
+time-prepare 对未知日期生成 record_requirement_time；对已有日期生成 correct_requirement_time。后者字段为 `{id,type,recorded_at,source_ref,requirement_id,replaces_time_event_id,expected_effective_at,effective_at,reason}`。须指向当前日期证据和精确旧值，过期证据拒绝。纠错追加原有 CR 的时间证据，不换 CR ID；旧日期、来源和更正原因在历史保留。纠错可撤回为 null，随后再有依据补录。
+
+未修改原 State、observed_at、逐项 outcome 或 user_tested 标签。当前 Builder 会按更正日期重新判断证据适用性；旧 passed 只有满足版本/时间及其他验证约束时才恢复资格，失败不会变成通过。

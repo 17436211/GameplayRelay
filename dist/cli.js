@@ -2,12 +2,13 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { CLI_VERSION } from "./version.js";
 import { RelayError } from "./model.js";
 import { Store, canonical } from "./store.js";
 import { REQUEST_BYTES, FULL_REQUEST_BYTES } from "./limits.js";
 import { build } from "./builder.js";
 import { candidateDigest, prepareWrite, reviewMarkdown, validateCandidates } from "./importer.js";
-const HELP = `GameplayRelay 0.2.1 — CLI + Skill (Node.js 24+)
+const HELP = `GameplayRelay ${CLI_VERSION} — CLI + Skill (Node.js 24+)
 Usage: node dist/cli.js <command> [options]
   register      --store DIR --project ID --workspace DIR
   list          --store DIR [--include-unregistered]
@@ -17,6 +18,8 @@ Usage: node dist/cli.js <command> [options]
   upgrade       --store DIR --project ID --input FILE
   upgrade-policy --store DIR --project ID --input FILE
   rollback-upgrade --store DIR --project ID --input FILE
+  time-plan     --store DIR --project ID --input FILE
+  time-prepare  --store DIR --project ID --input FILE --out FILE
   project-plan  --store DIR --project ID --input FILE
   project-apply --store DIR --project ID --input FILE
   build         --store DIR [--project ID | --workspace DIR] --query FILE [--budget-bytes N] [--context-only]
@@ -52,11 +55,12 @@ export function run(argv) {
     if (!argv.length || argv.includes('--help') || argv[0] === 'help')
         return HELP;
     if (argv[0] === '--version')
-        return { version: '0.2.1', node: process.version };
+        return { version: CLI_VERSION, node: process.version };
     const commands = {
         register: ['store', 'project', 'workspace'], list: ['store', 'include-unregistered'],
         compatibility: ['store', 'project'], 'ensure-ready': ['store', 'project'], 'upgrade-plan': ['store', 'project'],
         upgrade: ['store', 'project', 'input'], 'upgrade-policy': ['store', 'project', 'input'], 'rollback-upgrade': ['store', 'project', 'input'],
+        'time-plan': ['store', 'project', 'input'], 'time-prepare': ['store', 'project', 'input', 'out'],
         'project-plan': ['store', 'project', 'input'], 'project-apply': ['store', 'project', 'input'],
         build: ['store', 'project', 'workspace', 'query', 'budget-bytes', 'context-only'],
         write: ['store', 'project', 'input'], 'get-history': ['store', 'project', 'input'],
@@ -140,6 +144,17 @@ export function run(argv) {
         return store.configureUpgrade(projectId, readJSON(required('input')));
     if (command === 'rollback-upgrade')
         return store.rollbackUpgrade(projectId, readJSON(required('input')));
+    if (command === 'time-plan')
+        return store.planTimeChanges(projectId, readJSON(required('input')));
+    if (command === 'time-prepare') {
+        const request = store.prepareTimeChanges(projectId, readJSON(required('input')));
+        const out = resolve(required('out'));
+        const contents = canonical(request) + '\n';
+        if (Buffer.byteLength(contents, 'utf8') > REQUEST_BYTES)
+            throw new RelayError('REQUEST_TOO_LARGE', 'Prepared date append exceeds request capacity.');
+        writeFileSync(out, contents, { flag: 'wx' });
+        return { file: out, base_revision: request.base_revision, request_id: request.request_id, events: request.events.length, memory_written: false };
+    }
     if (command === 'project-plan')
         return store.planProject(projectId, readJSON(required('input')));
     if (command === 'project-apply')
