@@ -1,49 +1,79 @@
-# 升级兼容与第二批设计
+# 升级兼容与项目管理（第二批已实现）
 
-第一批实现：v0.2.0 CLI/Skill；Memory 事件流与 Manifest 保持 0.1，Query 新增 0.3 并兼容 0.2。本文件后半部分是第二批设计，尚未实现，不能当作可用迁移命令。
+产品 v0.2.1；支持读取/写入 Memory 0.1、0.2，Query 0.2/0.3 保持兼容。Memory 0.2 的编译规则版本为 `memory-0.2.0`。产品版本、存储格式、查询格式分别演进。
 
-## 第一批升级路径
+## 升级与日常使用
 
-替换产品目录中的整套 CLI/Skill，继续使用原 --store、--project、workspace。产品目录与 Memory 分离，不拷贝生成一套新的 CR。snapshot、inspect、写入前自动检查受支持的 Manifest/事件格式；支持的 0.1 数据直接使用，未知格式明确拒绝，不试着解释或覆盖。build 仍只读。没有格式变化时不执行备份或迁移。
+整体替换 CLI、Skill、references，继续使用原 store 和稳定 project_id。第一批代码仍未合并时，第二批 PR 以第一批分支为基线，按顺序审查。
 
-原完整流 write、Query 0.2、来源、CR ID、State、需求替代链及历史文件继续可用。增量请求 ID/摘要仅添加到授权 audit；不进入业务事件，不改变已有修订哈希。v0.1 没有新接口，回退旧产品时只能使用旧命令，并仍受旧 CLI 8 MiB 输入与旧磁盘 32 MiB 文件上限约束；扩展容量边界的新修订不保证可由旧版读取，不能仅凭格式号宣称全面可降级。第一批产生的业务事件仍是 0.1；没有实施任何自动格式迁移，也没有重新绑定工作区。
+1. `compatibility --store DIR --project ID` 只读检查格式、编译规则、自动升级政策及暂停状态。
+2. `upgrade-plan --store DIR --project ID` 在工具内部读取完整旧流并校验视图，返回有界预览：base_revision、target_revision、plan_id、事件数量、未知生效时间数量。不会打印历史正文。
+3. `upgrade --store DIR --project ID --input FILE` 应用 `{base_revision, plan_id, authorization}`；授权 action 为 `upgrade_memory`。预览过期拒绝，不替调用方改 base。
+4. 可用 `upgrade-policy --input FILE` 一次设置 `{automatic:true, authorization}`，action 为 `configure_upgrade`。政策保存到该项目，后续 Agent 每次先调用 `ensure-ready`；对已知转换自动校验、保留备份并升级。未授权自动升级时，0.1 可继续按旧契约使用，新增时态事件需先升级。
+5. `ensure-ready` 是独立的可写预备步骤。`build`、`inspect`、`get-history` 自身只读，不调用迁移、不读取完整事件流。库调用方应采用 `ensureReady → snapshot/build`。直接只调用 build 不会升级。升级改变修订后，需要重新获取候选和写入 base；不能自动刷新已有 selection 或冲突写入。
 
-跨版本回归使用 tests/fixtures/v01 中由原 v0.1.0 dist 生成的合成修订。测试时通过 register 创建隔离绑定，再原样复制旧修订；未改写原业务文件。正式 Memory 不在仓库或测试范围内。
+已是目标格式时无变更；重复启动预备步骤无副作用。upgrade 的同一请求在成功后可原样重试。未知格式或未知编译规则返回错误，保留现状；不会猜测未来格式。
 
-## 第二批：时间模型
+新库第一次 append 含 recorded_at 时创建 0.2；全为 at 的旧请求仍创建 0.1。原 write/append、State、Decision、CodePointer 继续兼容。
 
-目标字段分工：事件的 recorded_at 表达进入系统的时间；Requirement 的 effective_at 表达该业务版本生效时间；State/Verification 的 observed_at 表达真实观察时间。来源支撑每个实际日期，可靠时间缺失时保留未知。
+## 数据不丢失与回滚
 
-事件顺序由提交序列或日志位置确定，不把业务发生时间排序成存储顺序。观察时间不得晚于记录时间；能否证明证据属于该需求版本要根据明确关联、版本生效时间与来源判断，不根据导入时间拒绝旧测试，也不把旧测试移动到“现在减几秒”。未知生效时间不能推导已通过。
+迁移固定当前修订并取得项目写锁，将旧事件数组**原样保留**，只更新 Stream 格式/编译规则元数据，生成独立新修订。CR ID、事实、来源 URI、需求替代关系和验收项归属不改写，不把格式升级包装成业务需求替代。
 
-旧 0.1 at 的真实语义不统一：有些是记录时间，有些是人工导入时间。迁移可保留原 at 作为旧记录字段，并标注转换来源；不能自动把所有 at 赋给 effective_at。新增时态字段需要新事件格式、确定性转换规则和待核对项。
+备份采用不可变旧修订加 `backups/upgrade-*.json` 校验封装，后者记录旧/新修订、预览标识和授权。旧修订本身就是完整事件、Manifest、Module、历史备份；不是额外的异地副本，整盘丢失仍需用户文件备份。本版本没有旧修订清理命令。
 
-最小验证：先导入后补录更早的真实测试；需求替代后拒绝旧版通过结论转移；未知时间保持未知；晚于记录的观察被拒绝；同一业务时间多次记录保持稳定提交顺序。使用合成数据，不先放宽正式存储校验。
+新修订所有文件写入、校验并落盘后才原子切换 CURRENT。故障注入在切换前中断时，旧修订继续可读；重试会检查孤立新修订，损坏时拒绝发布。实际进程被强制终止可能遗留锁：确认进程退出后人工恢复，程序不按时间猜测并抢锁。未声称已验证硬件断电可靠性。
 
-## 第二批：项目管理
+`rollback-upgrade --input FILE` 输入 `{backup_id, base_revision, authorization}`，action 为 `rollback_upgrade`。只允许 CURRENT 仍等于该迁移产物，且事件数组与旧版本完全一致；验证旧/新修订文件后恢复旧指针。后续业务写入或其他修订变化会返回 `ROLLBACK_HAS_NEW_WRITES`，不会丢弃新进度。回滚暂停自动升级，直到用户重新开启政策或显式升级。
 
-保持稳定 project_id。展示名修改只更新展示元数据，不改历史引用。稳定 ID 迁移是独立操作，需预览涉及事件、绑定、来源和外部引用，不能当成简单改名。
+写锁、授权、CAS、8 MiB 请求、32 MiB canonical 累计流、32 MiB + 64 KiB 文件上限继续生效。迁移元数据也计入累计容量；刚好满容量且无法容纳新元数据时明确拒绝、保留旧版本。大于 8 MiB 的存量可以迁移并小请求追加。
 
-工作区重绑定：预览旧/新路径、范围冲突、失效 CodePointer 和来源；明确授权后备份绑定，原子更新。来源 URI 默认保留；只有明确的来源映射才改写，原路径需可追溯。工程移动不应要求重建 Memory。
+## 时间模型与未知项
 
-自动定位建议采用“最深的已注册祖先工作区”；显式 project 优先但仍验证 workspace 一致性。同一路径多个稳定 ID 不自动猜测。嵌套策略改变需有父/子/旁支匹配测试。
+| 字段 | 语义 |
+|---|---|
+| 新事件 recorded_at | 记录/导入时间；UTC Z，不允许未来时间 |
+| Requirement.effective_at | 该需求版本真实生效时间，未知为 null |
+| Requirement.effective_source_ref | 已知生效时间的来源；effective_at 非 null 时必需 |
+| State/Verification.observed_at | 事实/测试真实观察时间，未知为 null |
 
-解除注册暂停自动寻址并保留 Memory；删除 Memory 是独立、明确的操作。预览、备份、回滚需处理注册锁和项目写锁，避免并发修改绑定。测试覆盖绑定失败、并发、回滚和换机来源可达性。
+新事件使用 recorded_at，不能同时含 at。日志数组位置确定提交顺序，业务时间和 recorded_at 都不用于重排已有事件。旧 at 事件按原契约校验并保留，包括原有时间排序要求。所有具体日期仍要求 UTC Z，小数秒省略或 1–3 位。
 
-## 第二批：格式迁移与回滚
+迁移不把旧 at 解释成 effective_at。旧 CR 当前视图增加 `effective_at:null`，已有测试日期、结果原样保留，并返回未知生效日期/需要复核的缺口，不能由此宣称通过。这是一项保守的验证语义变化，不表示旧测试被删掉或 CR 被替换。
 
-建立独立 compatibility/ensure-ready 层：每次入口自动检查，兼容就继续；需要迁移时由独立步骤执行，build 自身不变成写操作。程序声明可读/可写格式与编译规则版本，维护确定性逐版本转换链。
+新需求必须明确给出 effective_at（日期或 null）。观察时间不得晚于记录时间；已知生效时间时，关联 State 和验证不得早于该版本。明确绑定 requirement_id、criterion_id 及各自来源。需求替代仍用新 CR ID，旧结果不会继承。
 
-迁移在项目锁内固定输入修订，预览/备份后生成独立新修订，校验 ID、来源、替代关系、验证归属和当前视图，再原子切换。旧修订不能覆盖。失败或中断保留旧可见数据；重复启动识别已完成状态，不重复转换。缺少迁移规则或业务语义不明确时返回缺口，不能由 LLM 猜事实。迁移授权应配置一次有效政策，不能伪造业务写入授权。
+对旧 CR，可追加 `record_requirement_time` 事件：`{id,type,recorded_at,source_ref,requirement_id,effective_at}`，仅能补充当前 CR 的未知生效日期，不能覆盖已有日期。原事件不动，新增来源进历史；若原测试早于后来确认的生效时间，Builder 会排除其当前验证资格。需要纠正已知生效日期的独立审核流程尚未提供。
 
-历史原始事件与新格式表示通过迁移映射关联；不把格式转换伪装成需求替代。编译规则更新要检查 current 投影规则版本，在独立预备步骤重建，不仅比较产品版本号。
+例如需求 9 月 20 日生效，10 月 3 日导入，可以在 10 月 3 日补录 9 月 21 日真实测试。缺少日期就保留 null；不要改成“现在减几秒”。来源结构被校验不代表来源真实或文件可达，这仍由调用方核验。
 
-回滚分两种：迁移后尚无新业务写入，可恢复旧可见修订；已有新业务写入时，禁止直接切回旧库丢弃后续进度，需要兼容导出/逆迁移或暂时保留新版。业务撤销通过新事件表达，不倒拨 CURRENT。
+## 项目管理
 
-最小验证：跨两代格式升级、重复升级、中途失败、未知新版拒写、迁移后新写入、回退保留全部事件与验收归属。第一批没有这些迁移入口。
+`project-plan --input FILE` 支持下列 change，仅返回预览；`project-apply --input FILE` 接收 `{change,plan_id,authorization}`，action 为 `manage_project`。
 
-## 业务记忆替代边界
+| change | 行为 |
+|---|---|
+| `{operation:"rename",display_name:"新名字"}` | 只改展示名，稳定 ID 与所有历史引用不变 |
+| `{operation:"rebind",workspace:"绝对路径"}` | 原项目重绑定工程；目标必须存在且不与 Memory 重叠 |
+| `{operation:"unregister"}` | 暂停寻址和读写，保留完整 Memory；释放该工作区注册占用 |
+| `{operation:"reregister"}` | 重新启用同一稳定 ID，目标被别的注册占用时拒绝 |
+| `{operation:"rollback",backup_id:"binding-…"}` | 预览恢复指定绑定备份；绑定已被后续操作修改时拒绝 |
 
-现有 replace_requirement 用新 CR ID 替代旧 CR，旧关联 State/Decision/CodePointer 不参与默认当前恢复。record_state.replaces 只替代指定旧 State，同需求的其他独立 State 不按“最新一个”全删。决策内容改变需退役旧 Decision 并以新 ID 记录新决策；现有同 ID 版本只允许 active 到 superseded/rejected 且保留正文。CodePointer 暂无独立退役/替代事件，需第二批设计，不能因为代码路径变化静默删除旧记录。
+应用同时持有注册锁和项目写锁，校验预览所绑定的注册表、绑定及 Memory 修订。先保存绑定备份再原子替换绑定；故障保留原绑定。绑定版本用新标识，避免改回同名后旧预览重新生效。
 
-已知问题处理状态（待修复/处理中/解决）与 verification_status、逐项 outcome 独立。实测失败已经能用 user_tested + failed 表达，inspection 也不是“只能通过”。是否新增问题模型由真实任务验证决定。
+自动寻址取最深的已注册祖先；显式 project 优先，显式 workspace 仍必须属于该项目。父/子项目可以分别注册，旁支不会匹配。同一路径多个活跃 ID 被拒绝。`list --include-unregistered` 可查暂停注册的项目。
+
+重绑定预览在工具内部统计当前 CodePointer 在新目录的缺失情况，只返回最多三个缺失 ID；历史 source_ref 保留，来源是否真实/可达显示未验证。换工作区不会静默改写 URI。稳定项目 ID 迁移、批量来源 URI 映射、删除 Memory 仍未提供，不能通过手工改目录伪装成改名。
+
+## 业务记录替代
+
+- Requirement：replace_requirement，新 CR ID，旧关联记录进入历史。
+- State：record_state.replaces 只替代指定 State，保持同一需求版本，其他独立进度保留。
+- Decision：原 active → superseded/rejected 退役语义保留；内容调整另建 ID。
+- CodePointer：0.2 的 record_code_pointer 可带 replaces，新 ID 替代同 Module 指针；retire_code_pointer 使用 pointer_id 独立退役。旧路径、符号及来源留在历史。
+
+问题处理状态与验证结果仍是独立维度；本轮没有新增问题追踪模型。user_tested + failed 可继续记录实测失败。
+
+## 降级限制
+
+旧产品不理解 Memory 0.2，也不理解新版的解除注册、展示名和自动政策语义。回滚升级只恢复业务数据修订，不回退之后的项目管理操作。不要在新格式或新版注册管理状态上直接运行旧 CLI；即使已回滚数据，旧 CLI 的容量限制和项目管理语义也仍需单独核对。

@@ -18,7 +18,7 @@ description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前需�
 
 项目 ID 和 Memory 目录仍由用户或已有有效配置明确指定，路径使用当前环境的实际绝对路径。Skill 不内置业务事实，不自动扫描 UE 工程或其他知识库，也不自动选择任意目录为 Memory。
 
-移动产品目录不等于迁移 Memory。已有 Memory 保存项目工作区绑定与原始来源路径；当前没有自动重绑定或路径改写。使用复制来的旧 Memory 前先核对项目身份、绑定与来源是否仍有效，不能假定换机后仍能恢复相同工程。新项目可在独立存储中正常注册。
+移动产品目录不等于迁移 Memory。已有 Memory 保存项目工作区绑定与原始来源路径；重绑定使用 project-plan/project-apply，历史来源不会自动改写。使用复制来的旧 Memory 前先核对项目身份、绑定与来源是否仍有效，不能假定换机后仍能恢复相同工程。新项目可在独立存储中正常注册。
 
 命令与 JSON 输入见 [references/cli.md](references/cli.md)。仅在需要输入格式或写入/历史流程时读取该参考。
 
@@ -26,7 +26,7 @@ description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前需�
 
 1. 将用户原始任务原样保存到 Query.raw_task。会话补充范围放 conversation_scope，并记录真实来源。不要用自己的摘要替换用户原话。
 2. task_type 和 requested_action 表达本轮任务，不把分析请求扩大为修改。明确项目放 project_hint；用户原话的 hint 标为 raw_task 并附 quote，推断的标为 inferred。推断不能创造命中依据。
-3. 调用 build。只将返回的 `context` 作为执行任务的上下文；Trace 留作诊断，不默认一起塞给后续 Agent。build 只读，不能为了方便让它保存缓存或 Memory。
+3. 每次任务入口先调用 ensure-ready；它只在已有有效自动升级政策时执行确定性迁移。没有政策时按返回信息继续兼容读取，需要新格式能力时先准备升级预览和授权请求。迁移后重新获取修订和候选，不能只刷新旧 selection。随后调用 build。只将返回的 `context` 作为执行任务的上下文；Trace 留作诊断，不默认一起塞给后续 Agent。build 只读，不能为了方便让它保存缓存或 Memory。
 4. 根据 context.status、candidates 与 gaps 决定下一步。需要更多候选时，用 Query 0.3 的 candidate_page.next_cursor 保持原查询翻页；用户明确选中后去掉游标，使用 selection 记录本轮选择、真实来源和候选修订，再 build。selection 不是 active_requirement_ref；失效或修订变化后先重新核对，不能自动更新引用掩盖变化。歧义不能靠猜测选中；无证据不伪造 Requirement；失效引用不能复活；冲突保留各方来源。可继续不依赖缺失信息的工作，必要时向用户集中澄清。
 5. CodePointer 只是线索，修改前核对当前代码。State 中的事实和验证结果须注意时间、适用版本及已知缺口。
 
@@ -57,6 +57,12 @@ Trace 用于核对路由、读取和裁剪：只对实际检查对象下结论�
 
 ## 产品升级与当前记录
 
-继续使用已明确绑定的旧 Memory；0.1 格式直接兼容，未知格式停止并报告，不自动重建 CR、猜测字段或更换存储。build/inspect 保持只读，本版本未提供格式迁移或工作区重绑定。
+继续使用原 store 和稳定 project_id。按 references/cli.md 执行 compatibility、upgrade-plan、upgrade 或一次设置 upgrade-policy。迁移授权与 write_memory 独立，真实授权有效时不重复询问。未知格式或规则版本停止并报告，不能让 LLM 猜测迁移。备份保留旧不可变修订，迁移后新增进度会阻止直接回滚。
+
+工程移动先 project-plan 预览缺失指针与绑定，按有效 manage_project 授权执行 project-apply。展示名修改不改 ID；解除注册保留 Memory，reregister 恢复。来源 URI 原样保留，可达性须另核对；不要另建存储或手改 binding.json。
+
+0.2 新事件用 recorded_at，Requirement 用 effective_at 与 effective_source_ref，State/Verification 用真实 observed_at，未知填 null。旧 at 不证明生效日期，迁移后出现未知日期/复核缺口时不能报告通过。有真实来源时用 record_requirement_time 补充旧 CR 的未知生效时间。详情见参考，不把日期改成当前时间通过校验。
 
 更新需求用新 CR ID 与 replace_requirement；更新某项进度用新 State ID 与 record_state.replaces，同需求其他独立 State 保留。实测失败可记录 user_tested + failed，验收方式 inspection 不禁止失败。已知问题的处理状态与 verification_status 分开，不能编造不存在的字段。
+
+CodePointer 路径变更时用新 ID 与 record_code_pointer.replaces；独立退役用 retire_code_pointer，不改写历史事件。

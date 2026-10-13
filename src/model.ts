@@ -6,11 +6,12 @@ export type Requirement = {
   id: string; feature_id: string; module_id: string; statement: string; acceptance: Criterion[];
   authority: { kind: 'user_confirmed' | 'approved_document'; source_ref: SourceRef };
   source_ref: SourceRef; concept_groups: string[][]; min_groups: number;
+  effective_at?: string | null; effective_source_ref?: SourceRef;
 };
-export type Verification = { criterion_id: string; outcome: 'passed' | 'failed' | 'not_run' | 'blocked'; source_ref: SourceRef; observed_at: string };
+export type Verification = { criterion_id: string; outcome: 'passed' | 'failed' | 'not_run' | 'blocked'; source_ref: SourceRef; observed_at: string | null };
 export type StateRecord = {
   id: string; feature_id: string; module_id: string; requirement_id: string | null;
-  fact: string; source_ref: SourceRef; observed_at: string; valid_until?: string;
+  fact: string; source_ref: SourceRef; observed_at: string | null; valid_until?: string;
   verification_status: 'user_tested' | 'code_verified' | 'implemented_unverified' | 'needs_recheck' | 'unknown';
   verification: Verification[]; conflicts_with?: string[];
 };
@@ -20,26 +21,28 @@ export type Decision = {
   body: string; source_ref: SourceRef;
 };
 export type CodePointer = { id: string; feature_id: string; module_id: string; requirement_ids: string[]; path: string; symbol: string; source_ref: SourceRef };
-export type Event = { id: string; at: string; source_ref: SourceRef } & (
+export type Event = { id: string; source_ref: SourceRef } & ({ at: string; recorded_at?: never } | { recorded_at: string; at?: never }) & (
   { type: 'define_catalog'; features: FeatureDefinition[] } |
   { type: 'record_requirement'; requirement: Requirement } |
   { type: 'replace_requirement'; replaces: string; requirement: Requirement } |
   { type: 'record_state'; state: StateRecord; replaces?: string } |
   { type: 'record_decision'; decision: Decision } |
-  { type: 'record_code_pointer'; pointer: CodePointer }
+  { type: 'record_code_pointer'; pointer: CodePointer; replaces?: string } |
+  { type: 'retire_code_pointer'; pointer_id: string } |
+  { type: 'record_requirement_time'; requirement_id: string; effective_at: string }
 );
-export type Stream = { schema_version: '0.1'; project_id: string; events: Event[] };
+export type Stream = { schema_version: '0.1' | '0.2'; projection_version?: string; project_id: string; events: Event[] };
 export type Authorization = { action: 'write_memory'; project_id: string; user_text: string; source_ref: SourceRef };
 export type WriteRequest = { base_revision: string | null; authorization: Authorization; stream: Stream };
 export type AppendRequest = { request_id: string; base_revision: string | null; authorization: Authorization; events: Event[] };
-export type Project = { id: string; workspace: string };
+export type Project = { id: string; workspace: string; display_name?: string; registered?: boolean; binding_revision?: string };
 export type HistoryReference = { id: string; type: string; lifecycle: string; source_ref: SourceRef; replaced_by?: string };
 export type ModuleMemory = {
   feature_id: string; module_id: string; requirements: Requirement[]; states: StateRecord[];
   decision_refs: Omit<Decision, 'body'>[]; code_pointers: CodePointer[]; history_refs: HistoryReference[];
 };
 export type Manifest = {
-  schema_version: '0.1'; project_id: string; features: FeatureDefinition[];
+  schema_version: '0.1' | '0.2'; projection_version?: string; project_id: string; features: FeatureDefinition[];
   active_requirements: { id: string; feature_id: string; module_id: string }[];
 };
 export type Compiled = { manifest: Manifest; modules: Record<string, ModuleMemory> };

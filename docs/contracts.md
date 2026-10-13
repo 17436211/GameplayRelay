@@ -26,7 +26,7 @@ Project ID、Feature ID、Module ID、Requirement ID 和事件 ID 是稳定标�
 
 可运行样例见 `examples/query-layout.json`、`query-drag.json`、`query-ambiguous.json` 和 `query-short-followup.json`。
 
-## 事件流 0.1 与写入请求
+## 兼容事件流 0.1 与写入请求
 
 Stream 是 `{schema_version: "0.1", project_id, events}`。每个事件包含 `id`、`at`、`source_ref` 及下列一种负载：
 
@@ -103,7 +103,7 @@ review 包含 schema_version、candidate_digest、user_text、source_ref、appro
 
 除 review-import 外，命令需通过 --store 或 GAMEPLAY_RELAY_HOME 指定存储。除 --help 的文本说明外，stdout 是 JSON；校验或执行失败返回非零退出码及 `{error: {code, message, details?}}`。error.code 保持实际返回的大小写，调用方不应擅自归一化。业务状态通过 context.status 与 gaps 判断，不能只看退出码。
 
-产品目录可以整体移动；Memory 目录与工程目录仍须显式设置且互不包含。既有 Memory 的 workspace 绑定和 source_ref 保留原值，移动目录或换机不会自动重映射。复用旧库前先核对项目身份和历史来源；本版本不提供自动重绑定或迁移。新工程可使用独立存储重新注册，不能把这一点当作已有 Memory 已完成迁移。
+产品目录可以整体移动；Memory 目录与工程目录仍须显式设置且互不包含。既有 Memory 的 workspace 绑定和 source_ref 保留原值，移动目录或换机不会自动重映射。复用旧库前先核对项目身份和历史来源；本版本支持有授权与预览的升级、重绑定；继续使用原 store 和稳定 ID，不另建库替代既有 Memory。
 
 CLI 输入需为普通 JSON 文件。单次 append/Query/候选/审核/inspect/history 请求文件上限 8 MiB；完整 write 文件上限 32 MiB + 64 KiB（包含授权与 JSON 排版）。累计事件流按 canonical JSON 限制 32 MiB、最多 50,000 事件；每个持久化 JSON 文件上限 32 MiB + 64 KiB（包含 envelope 与换行），读写使用相同约束。超限不切换 CURRENT；大存量可用小 append 继续追加到累计上限。JSON 空格仍计入请求文件容量，不计入 canonical 事件容量。review-import 不覆盖已有的两个输出文件；promote 的输出文件也必须不存在。promote 可加 --base-revision 校验当前修订，首次空存储对应字符串 null。build 可用 --workspace 定位已注册项目；同时给出 --project 时，workspace 必须处于其绑定目录内。命令不会扫描源码来推断项目事实。
 
@@ -114,7 +114,7 @@ build 不保存文件；若需保留诊断，由调用方将 stdout 保存到独
 
 ## 时间与来源说明
 
-当前 0.1 时间格式要求 UTC Z，可省略小数秒或使用 1～3 位；例如 2026-10-02T12:00:00Z、2026-10-02T12:00:00.1Z。Node 使用 new Date().toISOString()；PowerShell 使用 [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")。不要通过调整真实观察时间绕过需求版本校验。时间模型改进仅处于第二批设计。
+当前 0.1 时间格式要求 UTC Z，可省略小数秒或使用 1～3 位；例如 2026-10-02T12:00:00Z、2026-10-02T12:00:00.1Z。Node 使用 new Date().toISOString()；PowerShell 使用 [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")。不要通过调整真实观察时间绕过需求版本校验。第二批 Memory 0.2 的独立时间字段见后文。
 
 SourceRef 可用 `{uri:"conversation:codex/session-123",anchor:"message-17",quote:"用户原话"}` 或 `{uri:"conversation:claude/session-456",anchor:"message-8",quote:"用户原话"}`。会话标识/锚点必须来自实际可追溯记录；示例 URI 不表示真实性已校验。project_hint 是字符串或 null，feature_hints/module_hints/anchors 是对象数组。
 
@@ -137,7 +137,7 @@ PowerShell 单元素数组不会必然损坏。构造 events、verification 等�
 }
 ```
 
-以上为字段示意；实际 events 必须非空，负载与现有 write 相同。初次空库 base_revision=null；已注册项目内可追加 define_catalog、Requirement、State、Decision、CodePointer 事件。examples/append-progress.json 展示合成 State/Decision/CodePointer；使用真实数据时不能复制其 TEST ONLY 授权。新事件按真实记录时间生成 at，不能为通过校验改写观察时间或重新排序旧事件。
+以上为字段示意；实际 events 必须非空，负载与现有 write 相同。初次空库 base_revision=null；已注册项目内可追加 define_catalog、Requirement、State、Decision、CodePointer 事件。examples/append-progress.json 展示合成 State/Decision/CodePointer；使用真实数据时不能复制其 TEST ONLY 授权。0.1 新事件按真实记录时间生成 at；0.2 新事件使用 recorded_at，不能为通过校验改写观察时间或重新排序旧事件。
 
 工具在同一写锁内读取旧流、检查修订、追加、校验并发布，旧流不返回给调用方。旧 write 保留；前缀 canonical 内容不得变化。相同 request_id 与完全相同规范化请求（包括 base_revision 和授权）重试，返回 changed=false、当前 revision 和原 committed_revision；后续另有提交也能识别。相同 ID 的不同请求被拒绝。中断前准备的 audit 不等于已提交，程序核对当前事件前缀后才报告重试成功。
 
@@ -176,3 +176,69 @@ selection 与旧 active_requirement_ref 独立；本轮明确选择优先，旧�
 Query 0.3 ambiguous Context 带 candidate_page `{type,total,revision,next_cursor}`。每页最多三个候选，名称最多 160 Unicode 字符；排序只用于翻页，不打破同分。继续翻页时保持原 Query 所有字段，只新增/替换 candidate_cursor 为 next_cursor；预算仍作用于最终 Context。游标绑定查询、项目、阶段、作用域、修订，不是授权凭证。修订变化、查询变化、选中后继续带旧游标或游标无效，返回 invalid_cursor；从第一页重新查询。
 
 用户选择后移除 candidate_cursor，保留真实任务和选择来源，加入 selection 再 build。修改 revision 后不能默默沿用旧选择：先核对用户原选择是否仍适用于当前候选。范围冲突时集中澄清。单字/重叠词警告是诊断，实际命中与评分见独立 Trace，不能据此擅自排除候选或默认加载多个 Module 正文。
+
+## 第二批：Memory 0.2、升级与项目操作
+
+Stream 0.2 为 `{schema_version:"0.2", projection_version:"memory-0.2.0", project_id, events}`。旧事件数组原样保留；不要在普通 write 中改 schema/projection，须用 upgrade。新事件公共字段是 `{id,type,recorded_at,source_ref}`，不可同时有 at。0.1 事件的 at 继续按旧规则校验。
+
+新 record_requirement / replace_requirement 的 requirement 必需 `effective_at:string|null`；日期已知时必需 `effective_source_ref:SourceRef`。迁移旧 CR 的 effective_at 在当前视图为 null，不把 at 当作生效日期。State 与每项 Verification 的 observed_at 可为 null；未知日期或未知版本生效时间不能证明通过，返回 gaps。已知观察不得晚于记录时间，已知生效时间时不能早于该版本；数组位置是提交顺序，不重新按业务日期排序。
+
+新增/扩展事件（均使用 recorded_at）：
+
+| type | 负载 |
+|---|---|
+| record_requirement_time | requirement_id + effective_at；source_ref 说明该日期来源，仅补充当前 CR 未知日期 |
+| record_code_pointer | pointer + 可选 replaces；新指针 ID 替代同 Module 的旧指针 |
+| retire_code_pointer | pointer_id；保留指针历史，停止默认恢复 |
+
+State.replaces 要求同 Module、同 requirement_id。更新需求仍用新 CR ID；不要把旧测试重新关联新版本来制造通过。promote 在已升级 Memory 内生成 recorded_at 事件，未给定可靠日期的需求 effective_at 为 null。
+
+管理授权沿用 `{action,project_id,user_text,source_ref}`，source_ref.quote 必须等于 user_text，action 按操作分别指定。命令只核验结构，调用方必须保存真实用户授权。以下尖括号是待替换值，不是可直接复制的授权。
+
+```text
+compatibility --store <store> --project <id>
+upgrade-plan --store <store> --project <id>
+upgrade --store <store> --project <id> --input <upgrade.json>
+upgrade-policy --store <store> --project <id> --input <policy.json>
+ensure-ready --store <store> --project <id>
+rollback-upgrade --store <store> --project <id> --input <rollback.json>
+project-plan --store <store> --project <id> --input <change.json>
+project-apply --store <store> --project <id> --input <apply.json>
+list --store <store> --include-unregistered
+```
+
+每次任务先 ensure-ready，再 inspect/build；ensure-ready 在已授权 automatic 政策下独立升级，build 本身永远只读。没有自动政策时兼容旧版，并返回 upgrade_required；有新格式需求则准备预览与授权。直接只调用 build 不触发迁移。升级改变 revision 后重新查询候选和核对待写内容，不静默替换已有请求的 base_revision。
+
+| 文件 | 内容（authorization 必须附真实 source_ref） |
+|---|---|
+| upgrade.json | `{base_revision,plan_id,authorization:{action:"upgrade_memory",project_id,user_text,source_ref}}` |
+| policy.json | `{automatic:true,authorization:{action:"configure_upgrade",project_id,user_text,source_ref}}`；false 关闭 |
+| rollback.json | `{backup_id,base_revision,authorization:{action:"rollback_upgrade",project_id,user_text,source_ref}}` |
+| change.json | 下列任一 change |
+| apply.json | `{change,plan_id,authorization:{action:"manage_project",project_id,user_text,source_ref}}` |
+
+upgrade 的 base_revision/plan_id 取 upgrade-plan，project-apply 的 plan_id 取 project-plan。备份标识由成功操作返回。预览失效重新检查，禁止猜 hash 或手改 CURRENT。自动政策只适用于该项目的已知确定性转换，不授权业务事件；已有政策有效时不重复请求许可。
+
+change 支持：
+
+```json
+{"operation":"rename","display_name":"新的展示名称"}
+```
+```json
+{"operation":"rebind","workspace":"D:\\MovedUEProject"}
+```
+```json
+{"operation":"unregister"}
+```
+```json
+{"operation":"reregister"}
+```
+```json
+{"operation":"rollback","backup_id":"<binding backup ID>"}
+```
+
+重绑定前核对项目身份、目标目录、预览中缺失 CodePointer；程序不改写历史来源，也不宣称来源已验证。Memory 继续用原 store/ID。解除注册保留数据并暂停正常寻址/读写，使用 reregister 恢复；不能拿 register 创建同 ID 覆盖。ID 迁移、删除 Memory、来源批量映射未提供。
+
+自动项目解析选最深已注册祖先；显式 --project 优先，但同时给的 --workspace 必须在其范围内。同一工作区不可有多个活跃 ID。绑定回滚要求绑定仍是该备份的应用结果；后续改动会拦截旧备份。
+
+迁移备份引用保留的完整不可变旧修订，非异地副本。只有迁移后没有新业务写入才可 rollback-upgrade；有新写入返回 ROLLBACK_HAS_NEW_WRITES。回滚会暂停自动升级，显式重新升级或重新开启政策后恢复。升级过程损坏、未知格式、未知编译规则均拒绝覆盖。真正进程终止遗留的锁需确认进程退出后人工恢复，不自动抢锁。
