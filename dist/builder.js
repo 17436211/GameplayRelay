@@ -192,7 +192,7 @@ export function build(input) {
         return {
             context,
             trace: {
-                schema_version: '0.1', rules_version: 'router-0.2.0', revision: input.revision,
+                schema_version: '0.1', rules_version: 'router-0.2.1', revision: input.revision,
                 query_hash: createHash('sha256').update(stable(query)).digest('hex'), entries,
                 reads: [...(input.reads ?? [])], budget: { limit_bytes: limit, used_bytes: bytes(context), token_count: null },
             },
@@ -462,6 +462,18 @@ export function build(input) {
         }
         const observed = dateValue(state.observed_at);
         const expiry = state.valid_until === undefined ? null : dateValue(state.valid_until);
+        if (state.observed_at === null) {
+            context.current_state.push(state);
+            trace('state', state.id, 'included', 'Observation time unknown; fact retained without verification eligibility');
+            gap('unknown_observation_time', `State ${state.id} has an unknown observation date; preserve the fact but do not claim verified completion`, false, state.source_ref);
+            if (state.verification.some(v => v.outcome === 'failed'))
+                gap('verification_failed', `State ${state.id} records a failure with unknown observation time`, false, state.source_ref);
+            continue;
+        }
+        if (chosen?.effective_at && observed !== null && observed < Date.parse(chosen.effective_at)) {
+            gap('stale_state_evidence', `State ${state.id} predates the requirement effective date`, false, state.source_ref);
+            continue;
+        }
         if (observed === null || observed > now || (state.valid_until !== undefined && expiry === null)) {
             gap('invalid_state_evidence', `State ${state.id} has an invalid or future evidence timestamp`, false, state.source_ref);
             trace('state', state.id, 'excluded', 'Invalid or future evidence timestamp');
@@ -488,16 +500,28 @@ export function build(input) {
     }
     else {
         context.status = 'ready';
+        if (chosen.effective_at === null)
+            gap('unknown_requirement_effective_time', `Requirement ${chosen.id} has no sourced effective date; old dates were preserved without inferring when this version became effective`, false, chosen.source_ref);
         for (const criterion of chosen.acceptance) {
             const results = [];
             for (const state of usableStates)
                 for (const result of state.verification.filter(item => item.criterion_id === criterion.id)) {
                     const time = dateValue(result.observed_at);
+                    if (result.observed_at === null) {
+                        gap('unknown_verification_time', `Criterion ${criterion.id} has an unknown test date; completion needs recheck`, false, result.source_ref);
+                        if (result.outcome === 'failed')
+                            gap('verification_failed', `Criterion ${criterion.id} records a failure at an unknown date`, false, result.source_ref);
+                        continue;
+                    }
+                    if (chosen.effective_at && time !== null && time < Date.parse(chosen.effective_at)) {
+                        gap('stale_verification_evidence', `Criterion ${criterion.id} predates this requirement version`, false, result.source_ref);
+                        continue;
+                    }
                     if (time === null || time > now) {
                         gap('invalid_verification_evidence', `Criterion ${criterion.id} has an invalid or future verification timestamp`, false, result.source_ref);
                         continue;
                     }
-                    const reliable = !['needs_recheck', 'unknown', 'implemented_unverified'].includes(state.verification_status);
+                    const reliable = chosen.effective_at !== null && !['needs_recheck', 'unknown', 'implemented_unverified'].includes(state.verification_status);
                     results.push({ result, state, time, reliable });
                 }
             const latestTime = Math.max(-Infinity, ...results.map(row => row.time));
@@ -529,7 +553,7 @@ export function build(input) {
                 context.code_pointers.push(pointer);
         }
     }
-    for (const state of usableStates)
+    for (const state of context.current_state)
         if (state.conflicts_with?.length) {
             context.status = 'conflict';
             gap('current_state_conflict', `State ${state.id} reports unresolved conflicts with ${state.conflicts_with.join(', ')}`, true, state.source_ref);

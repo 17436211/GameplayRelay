@@ -23,7 +23,7 @@
 
 失败为非零退出码和 {error:{code,message}}；ambiguous/incomplete/conflict 是业务结果，不等于进程失败。不要忽略 gaps。
 
-完整目录复制到支持 SKILL.md、具备本地文件访问与命令执行能力的 Agent 技能目录后，Skill 仍使用同级 CLI 和运行时；不要只复制 Skill 文本。包内不带真实工程候选或 Memory，仅提供合成样例。Memory 与工程目录需分离，二者不能互相包含。旧 Memory 中的 workspace 绑定和 source_ref 可能仍指向旧机器路径；程序不会自动迁移或改写它们。先核对项目身份和来源可达性，再决定迁移；新环境的新项目可以使用独立存储注册。
+完整目录复制到支持 SKILL.md、具备本地文件访问与命令执行能力的 Agent 技能目录后，Skill 仍使用同级 CLI 和运行时；不要只复制 Skill 文本。包内不带真实工程候选或 Memory，仅提供合成样例。Memory 与工程目录需分离，二者不能互相包含。旧 Memory 中的 workspace 绑定和 source_ref 可能仍指向旧机器路径；使用 project-plan/project-apply 核对并重绑定工程；来源不会自动改写或验证。继续使用原 store 和项目 ID。
 
 ## Query
 
@@ -127,7 +127,7 @@ define_catalog 负载为 features: Feature[]；record_requirement / replace_requ
 }
 ```
 
-以上为字段示意；实际 events 必须非空，负载与现有 write 相同。初次空库 base_revision=null；已注册项目内可追加 define_catalog、Requirement、State、Decision、CodePointer 事件。examples/append-progress.json 展示合成 State/Decision/CodePointer；使用真实数据时不能复制其 TEST ONLY 授权。新事件按真实记录时间生成 at，不能为通过校验改写观察时间或重新排序旧事件。
+以上为字段示意；实际 events 必须非空，负载与现有 write 相同。初次空库 base_revision=null；已注册项目内可追加 define_catalog、Requirement、State、Decision、CodePointer 事件。examples/append-progress.json 展示合成 State/Decision/CodePointer；使用真实数据时不能复制其 TEST ONLY 授权。0.1 新事件按真实记录时间生成 at；0.2 新事件使用 recorded_at，不能为通过校验改写观察时间或重新排序旧事件。
 
 工具在同一写锁内读取旧流、检查修订、追加、校验并发布，旧流不返回给调用方。旧 write 保留；前缀 canonical 内容不得变化。相同 request_id 与完全相同规范化请求（包括 base_revision 和授权）重试，返回 changed=false、当前 revision 和原 committed_revision；后续另有提交也能识别。相同 ID 的不同请求被拒绝。中断前准备的 audit 不等于已提交，程序核对当前事件前缀后才报告重试成功。
 
@@ -174,3 +174,69 @@ Query 0.3 ambiguous Context 带 candidate_page `{type,total,revision,next_cursor
 0.1 时间为 UTC Z，可无小数秒或 1～3 位；Node 使用 new Date().toISOString()，PowerShell 使用 [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")。不会自动调整真实测试时间。
 
 跨 Agent 来源可表示为 conversation:codex/session-123 + message-17、conversation:claude/session-456 + message-8；必须使用真实记录，示例不证明来源。PowerShell 显式使用 @(...) 保存数组字段，再 ConvertTo-Json -InputObject $request -Depth 60，避免管道展开丢失数组层级。
+
+## 第二批：Memory 0.2、升级与项目操作
+
+Stream 0.2 为 `{schema_version:"0.2", projection_version:"memory-0.2.0", project_id, events}`。旧事件数组原样保留；不要在普通 write 中改 schema/projection，须用 upgrade。新事件公共字段是 `{id,type,recorded_at,source_ref}`，不可同时有 at。0.1 事件的 at 继续按旧规则校验。
+
+新 record_requirement / replace_requirement 的 requirement 必需 `effective_at:string|null`；日期已知时必需 `effective_source_ref:SourceRef`。迁移旧 CR 的 effective_at 在当前视图为 null，不把 at 当作生效日期。State 与每项 Verification 的 observed_at 可为 null；未知日期或未知版本生效时间不能证明通过，返回 gaps。已知观察不得晚于记录时间，已知生效时间时不能早于该版本；数组位置是提交顺序，不重新按业务日期排序。
+
+新增/扩展事件（均使用 recorded_at）：
+
+| type | 负载 |
+|---|---|
+| record_requirement_time | requirement_id + effective_at；source_ref 说明该日期来源，仅补充当前 CR 未知日期 |
+| record_code_pointer | pointer + 可选 replaces；新指针 ID 替代同 Module 的旧指针 |
+| retire_code_pointer | pointer_id；保留指针历史，停止默认恢复 |
+
+State.replaces 要求同 Module、同 requirement_id。更新需求仍用新 CR ID；不要把旧测试重新关联新版本来制造通过。promote 在已升级 Memory 内生成 recorded_at 事件，未给定可靠日期的需求 effective_at 为 null。
+
+管理授权沿用 `{action,project_id,user_text,source_ref}`，source_ref.quote 必须等于 user_text，action 按操作分别指定。命令只核验结构，调用方必须保存真实用户授权。以下尖括号是待替换值，不是可直接复制的授权。
+
+```text
+compatibility --store <store> --project <id>
+upgrade-plan --store <store> --project <id>
+upgrade --store <store> --project <id> --input <upgrade.json>
+upgrade-policy --store <store> --project <id> --input <policy.json>
+ensure-ready --store <store> --project <id>
+rollback-upgrade --store <store> --project <id> --input <rollback.json>
+project-plan --store <store> --project <id> --input <change.json>
+project-apply --store <store> --project <id> --input <apply.json>
+list --store <store> --include-unregistered
+```
+
+每次任务先 ensure-ready，再 inspect/build；ensure-ready 在已授权 automatic 政策下独立升级，build 本身永远只读。没有自动政策时兼容旧版，并返回 upgrade_required；有新格式需求则准备预览与授权。直接只调用 build 不触发迁移。升级改变 revision 后重新查询候选和核对待写内容，不静默替换已有请求的 base_revision。
+
+| 文件 | 内容（authorization 必须附真实 source_ref） |
+|---|---|
+| upgrade.json | `{base_revision,plan_id,authorization:{action:"upgrade_memory",project_id,user_text,source_ref}}` |
+| policy.json | `{automatic:true,authorization:{action:"configure_upgrade",project_id,user_text,source_ref}}`；false 关闭 |
+| rollback.json | `{backup_id,base_revision,authorization:{action:"rollback_upgrade",project_id,user_text,source_ref}}` |
+| change.json | 下列任一 change |
+| apply.json | `{change,plan_id,authorization:{action:"manage_project",project_id,user_text,source_ref}}` |
+
+upgrade 的 base_revision/plan_id 取 upgrade-plan，project-apply 的 plan_id 取 project-plan。备份标识由成功操作返回。预览失效重新检查，禁止猜 hash 或手改 CURRENT。自动政策只适用于该项目的已知确定性转换，不授权业务事件；已有政策有效时不重复请求许可。
+
+change 支持：
+
+```json
+{"operation":"rename","display_name":"新的展示名称"}
+```
+```json
+{"operation":"rebind","workspace":"D:\\MovedUEProject"}
+```
+```json
+{"operation":"unregister"}
+```
+```json
+{"operation":"reregister"}
+```
+```json
+{"operation":"rollback","backup_id":"<binding backup ID>"}
+```
+
+重绑定前核对项目身份、目标目录、预览中缺失 CodePointer；程序不改写历史来源，也不宣称来源已验证。Memory 继续用原 store/ID。解除注册保留数据并暂停正常寻址/读写，使用 reregister 恢复；不能拿 register 创建同 ID 覆盖。ID 迁移、删除 Memory、来源批量映射未提供。
+
+自动项目解析选最深已注册祖先；显式 --project 优先，但同时给的 --workspace 必须在其范围内。同一工作区不可有多个活跃 ID。绑定回滚要求绑定仍是该备份的应用结果；后续改动会拦截旧备份。
+
+迁移备份引用保留的完整不可变旧修订，非异地副本。只有迁移后没有新业务写入才可 rollback-upgrade；有新写入返回 ROLLBACK_HAS_NEW_WRITES。回滚会暂停自动升级，显式重新升级或重新开启政策后恢复。升级过程损坏、未知格式、未知编译规则均拒绝覆盖。真正进程终止遗留的锁需确认进程退出后人工恢复，不自动抢锁。

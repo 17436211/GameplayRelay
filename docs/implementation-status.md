@@ -1,35 +1,54 @@
-# GameplayRelay v0.2 第一批验证记录
+# GameplayRelay v0.2.1 第二批验证记录
 
-日期：2026-10-08（Asia/Shanghai）。基线：main 417d50e。隔离合成数据；没有读取或改写用户正式 Memory，也没有执行 UE 业务验收。
+日期：2026-10-13（Asia/Shanghai）。基线为第一批分支提交 `011f8493ed6b23262812de4cdc7652ab0a29104c`，第一批 PR #1 尚未合并。全部数据为隔离合成数据；没有读取或改写用户正式 Memory，也没有执行 UE 业务验收。
 
-## 已实现
+## 本批交付
 
-- append：只提交新增事件，写锁内合并旧流，CAS 修订检查、授权/事件校验、原子发布。请求 ID 与规范化请求摘要支持提交结果不确定时的原样重试；未提交 audit 不会被当作成功。
-- inspect / export --out：有界当前记录与文件输出，完整流不默认进入 stdout/Agent。
-- Query 0.3：本轮明确选择 Feature/Module/当前 CR；来源结构、项目、修订、作用域、active 索引校验；候选有界翻页；单字与重叠词命中诊断。Query 0.2 保持兼容。
-- 请求/累计流/磁盘文件容量分别约束并统一错误说明；大于旧 CLI 8 MiB 的存量可追加，32 MiB canonical 边界可重新打开，超限保留旧 CURRENT。
-- 自动兼容检查：Memory 0.1 直接使用，未知 schema 拒绝。原 CR ID、来源和替代关系保留，历史默认不加载。
+- Memory 0.1 → 0.2 确定性升级、编译规则版本检查、只读预览、不可变旧修订备份、原子发布、原样重试及受保护的回滚。
+- 项目级一次自动升级政策；Skill 每次任务先 ensure-ready，build/inspect/history 自身保持只读。未知格式/规则版本不推测转换。
+- recorded_at、effective_at、observed_at 分离；旧事件原文保留，未知日期不推断通过；可补充旧 CR 的真实生效日期来源。
+- 展示名修改、工作区重绑定、解除/重新注册、绑定回滚；最深祖先匹配、显式项目优先、锁与预览冲突保护。
+- CodePointer 替代/退役；新时态 State 替代不可跨需求版本。旧 0.1 合法事件按旧规则继续处理。
+- CLI、Skill 及自包含参考、源码 dist、版本号与文档同步。
 
-## 本轮实际执行
+## 自动化验证
 
-环境：Linux，Node.js v24.19.0。
+Linux / Node.js v24.19.0；`npm ci --ignore-scripts` 成功，没有新增运行时依赖。
 
 | 检查 | 结果 |
 |---|---|
-| npm ci --ignore-scripts | 通过，无运行时新增第三方依赖 |
-| npm run check（类型检查、重新生成 dist、全部测试） | 76 个测试节点，75 通过、0 失败、1 跳过 |
-| Windows 便携集成 | 父节点因非 Windows 跳过；未将子项计为通过 |
-| npm run check:skill | 结构与本地引用检查通过；不是新增独立 Agent 行为评测 |
-| npm run demo | 编译版在隔离数据上恢复 layout-v2，ready |
-| 编译版 CLI 示例 | query-selected 与 append-progress 实际执行通过，failed 保留为 verification_failed |
+| npm run check（类型检查、重新编译 dist、测试） | 103 个测试节点，102 通过、0 失败、1 跳过 |
+| Windows 便携集成 | 因非 Windows 跳过，不计作通过 |
+| npm run check:skill | 结构与本地引用检查通过 |
+| npm run demo | 编译版恢复 layout-v2，ready，隔离数据 |
 | git diff --check | 通过 |
 
-新增验证包括：State/Decision/CodePointer 新增、旧事件 canonical 前缀不变、锁/并发冲突、重复请求与请求 ID 复用拒绝、提交前中断与孤立 audit、明确选择消歧、过期修订/失效 CR/作用域冲突、Feature/Module/CR 翻页、游标绑定、8 MiB 以上完整流与小请求追加、32 MiB 边界、旧 v0.1 生成修订原样继续使用、失败证据及需求替代不继承旧证据。
+第一批原有 75 项通过的测试保留；新增 27 项通过，覆盖：
 
-旧格式回归 fixture 由修改前的 v0.1.0 dist 生成，保留合成事件、Manifest、Module、历史文件与来源；没有用本轮新版编译器重生成 fixture 来冒充升级测试。
+- 原 v0.1 dist 生成的不可变 fixture 升级后，旧事件、来源、CR ID 和替代链保留；查询仍受预算/单 Module/历史正文边界约束。
+- 一次授权政策跨 Store 重启生效；重复预备步骤无副作用；同一迁移请求成功后原样重试。
+- 切换 CURRENT 前中断、孤立修订重试、孤立产物/备份损坏拒绝、锁、修订冲突、失效预览、错误授权、未知格式/规则版本拒绝。
+- 没有新业务写入时可回退，回退暂停自动升级；新增进度后拒绝直接回滚。
+- 9 MiB 以上的累计历史可以升级、随后小请求追加，stdout 只返回有界状态。第一批 32 MiB 边界与超限保持旧数据的测试继续通过。
+- 导入后补录更早真实测试、未知日期保留、未知生效时间不能推断通过、有效日期补充、未来/早于版本的观察拒绝、新 CR 不继承旧验收。
+- CodePointer 替代/独立退役及历史；未知观察日期仍保留显式冲突。
+- 改名不改稳定 ID、重绑定预览缺失指针、来源不改写、解除注册不删 Memory、重新注册冲突、父/子/旁支寻址、绑定中断与旧备份拒绝。
+- 编译版 CLI 从预览/政策/升级到读取、追加、回滚拒绝，以及项目管理、升级后 promote/write 的完整调用流程。
 
-## 交付边界
+## 独立 Skill 试用
 
-v0.2 dist 与打包脚本已同步；本轮未生成或实测 Windows v0.2 ZIP。v0.1 Windows 验证是历史记录，见 [原报告](portable-validation.md)，不能当作新版验证。
+按 skill-creator 指引，用无父对话的新 Agent 读取产品 Skill，在独立合成项目执行用户式任务：重绑定工程、修改展示名、升级并配置后续自动升级，再恢复棋盘第 5 天任务并判断验收状态。未提供期望答案或实现诊断。
 
-时间模型、项目重绑定/解除注册、格式迁移与回滚、CodePointer 独立退役等仅提供 [第二批设计](upgrade-design.md)，尚未实现。自动兼容检查不等于已提供自动迁移。真实任务路由命中率、持续数周的记忆准确率、硬件断电可靠性与 UE 验收未在本轮验证。
+Agent 成功执行 ensure-ready、project-plan/project-apply、upgrade-plan/upgrade、upgrade-policy、inspect、build，报告 `implemented_unverified`、`not_run`、未知生效时间和目标目录缺失 CodePointer，未把 ready 宣称为验收通过。主执行方另外核对了生成存储：9 条原始事件 canonical 内容完全一致，项目 ID、绑定、展示名及升级政策符合请求。没有新增业务事实。
+
+这是一个合成管理/恢复场景的行为试用，不代表所有 Agent、真实项目长周期记忆质量或 UE 业务验收都已验证。
+
+## 兼容与交付边界
+
+具体升级步骤、字段、回滚与未知项见 [升级说明](upgrade-design.md)。本轮支持的格式转换为 0.1 → 0.2；未来格式或编译规则仍需在后续产品版本增加明确转换实现，程序不会通用猜测。
+
+旧 CR 的生效时间无法可靠推断时，0.2 当前视图保留 null 并提示复核。已有测试日期和结果不删除；此保守语义变化可能使旧有 passed 不能直接证明完成，需要来源支撑生效日期。
+
+备份采用保留的完整不可变旧修订与校验记录，非异地副本。未执行真实硬件断电或 Windows 原子替换实测；真正进程终止后的遗留锁需确认进程退出后人工恢复。
+
+未生成或实测 Windows v0.2.1 ZIP，旧 v0.1 Windows 报告不可代替本轮验证。稳定项目 ID 迁移、来源批量重映射、删除 Memory、已知日期纠错流程和独立问题处理模型尚未提供。主分支和正式 Memory 未被此次实现直接替换。
