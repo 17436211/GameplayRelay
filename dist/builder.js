@@ -42,8 +42,8 @@ const choice = (value, choices, label) => {
 export function validateQuery(value) {
     const object = record(value, 'query');
     shape(object, ['schema_version', 'raw_task', 'conversation_scope', 'task_type', 'requested_action', 'project_hint', 'feature_hints', 'module_hints', 'anchors', 'explicit_history_request'], ['active_requirement_ref', 'selection', 'candidate_cursor'], 'query');
-    if (!['0.2', '0.3'].includes(object.schema_version))
-        fail('query.schema_version must be 0.2 or 0.3');
+    if (!['0.2', '0.3', '0.4'].includes(object.schema_version))
+        fail('query.schema_version must be 0.2, 0.3 or 0.4');
     if (object.schema_version === '0.2' && ('selection' in object || 'candidate_cursor' in object))
         fail('selection and candidate_cursor require Query 0.3');
     const rawTask = string(object.raw_task, 'query.raw_task');
@@ -92,16 +92,18 @@ export function validateQuery(value) {
     let selection;
     if ('selection' in object) {
         const row = record(object.selection, 'query.selection');
-        shape(row, ['project_id', 'revision', 'source_ref'], ['feature_id', 'module_id', 'requirement_id'], 'query.selection');
+        shape(row, ['project_id', 'revision', 'source_ref'], ['feature_id', 'module_id', 'requirement_id', ...(object.schema_version === '0.4' ? ['requirement_key'] : [])], 'query.selection');
         const identity = (v, label) => { const id = string(v, label); if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(id))
             fail(`${label} must be a stable ID`); return id; };
         selection = { project_id: identity(row.project_id, 'selection.project_id'), revision: string(row.revision, 'selection.revision'), source_ref: source(row.source_ref, 'selection.source_ref') };
         if (!/^[a-f0-9]{64}$/.test(selection.revision))
             fail('selection.revision must be the actual revision SHA-256');
-        for (const key of ['feature_id', 'module_id', 'requirement_id'])
+        for (const key of ['feature_id', 'module_id', 'requirement_id', 'requirement_key'])
             if (key in row)
                 selection[key] = identity(row[key], `selection.${key}`);
-        if (!selection.feature_id && !selection.requirement_id)
+        if (selection.requirement_key && selection.requirement_id)
+            fail('Select either a logical key or a pinned version ID.');
+        if (!selection.feature_id && !selection.requirement_id && !selection.requirement_key)
             fail('selection needs feature_id or requirement_id; module_id alone is ambiguous');
         if (!selection.source_ref.quote || bytes(selection) > 2048)
             fail('selection needs a literal current selection quote and must fit 2048 UTF-8 bytes');
@@ -157,7 +159,7 @@ export function build(input) {
     const entries = [];
     let cursorUsed = false;
     const context = {
-        schema_version: '0.1', status: 'incomplete',
+        schema_version: query.schema_version === '0.4' ? '0.2' : '0.1', status: 'incomplete',
         scope: { project_id: input.project.id, feature_id: null, module_id: null },
         candidates: [], task_constraints: query.raw_task, current_requirements: [], current_state: [], decision_refs: [], code_pointers: [], gaps: [],
     };
@@ -177,6 +179,10 @@ export function build(input) {
             const removed = context.code_pointers.pop();
             trace('budget', removed.id, 'excluded', 'Optional code pointer removed to fit the byte budget');
         }
+        while (bytes(context) > limit && context.lifecycle?.items.length) {
+            context.lifecycle.items.pop();
+            context.lifecycle.shown = context.lifecycle.items.length;
+        }
         if (bytes(context) > limit) {
             const required = bytes(context);
             for (const item of [...context.current_requirements, ...context.current_state])
@@ -188,6 +194,7 @@ export function build(input) {
             context.code_pointers = [];
             context.candidates = [];
             delete context.candidate_page;
+            delete context.lifecycle;
             context.gaps = [{ code: 'budget_limit', message: `Essential context requires ${required} bytes; increase budget or narrow the task.`, blocking: true }];
             if (bytes(context) > limit)
                 throw new RelayError('budget_too_small', `Budget ${limit} cannot fit the minimal diagnostic context (${bytes(context)} bytes)`);
@@ -195,7 +202,7 @@ export function build(input) {
         return {
             context,
             trace: {
-                schema_version: '0.1', rules_version: 'router-0.2.2', revision: input.revision,
+                schema_version: '0.1', rules_version: 'router-0.3.0', revision: input.revision,
                 query_hash: createHash('sha256').update(stable(query)).digest('hex'), entries,
                 reads: [...(input.reads ?? [])], budget: { limit_bytes: limit, used_bytes: bytes(context), token_count: null },
             },
@@ -237,6 +244,13 @@ export function build(input) {
             selectedRequirement = manifest.active_requirements.find(r => r.id === selection.requirement_id);
             if (!selectedRequirement) {
                 gap('invalid_selected_requirement', 'Selected Requirement is absent or superseded', true, selection.source_ref);
+                return finish();
+            }
+        }
+        if (selection.requirement_key) {
+            selectedRequirement = manifest.active_requirements.find(r => r.requirement_key === selection.requirement_key);
+            if (!selectedRequirement) {
+                gap('invalid_selected_requirement', 'Logical requirement key is absent; upgrade old Memory before using keys', true, selection.source_ref);
                 return finish();
             }
         }
@@ -319,7 +333,7 @@ export function build(input) {
             cursorUsed = true;
         }
         context.candidates = rows.slice(offset, offset + 3).map(row => ({ type: kind, id: row.id, name: [...(row.name ?? row.statement ?? row.id)].slice(0, 160).join(''), reason }));
-        if (query.schema_version === '0.3')
+        if (query.schema_version !== '0.2')
             context.candidate_page = { type: kind, total: rows.length, revision: input.revision, next_cursor: offset + 3 < rows.length ? Buffer.from(JSON.stringify({ key, offset: offset + 3 })).toString('base64url') : null };
         gap(`ambiguous_${kind}`, `${rows.length} ${kind} candidates remain; ask the user to select the intended scope`);
     };
@@ -451,7 +465,23 @@ export function build(input) {
         trace('active_requirement_ref', chosen.id, 'included', 'Short continuation has no conflicting explicit route or competing Requirement evidence');
     }
     if (chosen) {
-        context.current_requirements.push(chosen);
+        if (query.schema_version === '0.4')
+            context.current_requirements.push(chosen);
+        else {
+            const { requirement_key: _key, version_number: _version, ...legacy } = chosen;
+            context.current_requirements.push(legacy);
+        }
+        const lifecycleItems = memory.lifecycle?.items.filter(item => item.target_version_id === chosen.id) ?? [];
+        if (lifecycleItems.length) {
+            const pending = lifecycleItems.filter(item => item.status === 'needs_review').length;
+            const previousVersion = manifest.requirement_versions?.find(v => v.id === chosen.id)?.replaces;
+            const visibleItems = lifecycleItems.filter(i => i.kind !== 'prior_work' || i.from_version_id === previousVersion).slice(0, 3);
+            if (query.schema_version === '0.4')
+                context.lifecycle = { items: visibleItems, total: lifecycleItems.length, shown: visibleItems.length, pending, query: { feature_id: feature.id, module_id: module.id, requirement_key: chosen.requirement_key } };
+            gap('lifecycle_review', `${lifecycleItems.length} lifecycle items (${pending} pending); run reviews for this Module. Prior work never establishes current verification.${query.schema_version === '0.4' ? '' : ' Use Query 0.4 for summaries.'}`, false);
+            if (lifecycleItems.some(i => i.kind === 'prior_work' && i.outcomes?.includes('failed')))
+                gap('prior_verification_failed', 'Prior versions recorded test failures; review their impact without treating them as current passing verification.', false);
+        }
         trace('requirement', chosen.id, 'included', 'Single current Requirement selected');
         if (active && active.id !== chosen.id)
             trace('active_requirement_ref', active.id, 'excluded', 'Current task concept evidence selects a different Requirement');

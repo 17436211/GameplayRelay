@@ -5,7 +5,8 @@ import { build } from '../src/builder.ts';
 import type { Requirement, Event } from '../src/model.ts';
 function replace(s:ReturnType<typeof fixture>, effective_at:string|null='2026-09-20T00:00:00Z') {
   const old=s.store.snapshot(s.id).readModule('newspaper','layout').requirements.find(r=>r.id==='layout-v2')!;
-  const requirement:Requirement={...old,id:'new-cr',effective_at,...(effective_at ? {effective_source_ref:source} : {})};
+  const {requirement_key:_key,version_number:_version,...writable}=old;
+  const requirement:Requirement={...writable,id:'new-cr',effective_at,...(effective_at ? {effective_source_ref:source} : {})};
   s.append([{id:'replace-v3',type:'replace_requirement',recorded_at:now,source_ref:source,replaces:old.id,requirement}]); return requirement;
 }
 test('backfilled real tests predate import but follow sourced requirement effective time; newer CR inherits no evidence',t=>{
@@ -49,11 +50,11 @@ test('unknown observation time retains explicit conflict rather than reporting r
   const s=fixture(t);s.upgrade();const record=state('undated-conflict');record.observed_at=null;record.verification=[];record.conflicts_with=['layout-state-v2'];
   s.append([{id:'undated-conflict-event',type:'record_state',recorded_at:now,source_ref:source,state:record}]);const r=build({...s.store.snapshot(s.id),query:s.query});assert.equal(r.context.status,'conflict');assert.ok(r.context.gaps.some(g=>g.code==='current_state_conflict'));assert.ok(r.trace.entries.some(e=>e.id===record.id&&e.decision==='included'));
 });
-test('new Memory can start in 0.2 while temporal events on a legacy store require an explicit upgrade',t=>{
+test('new Memory can start in 0.3 while temporal events on a legacy store require an explicit upgrade',t=>{
   const s=fixture(t);assert.throws(()=>s.append([{id:'needs-upgrade',type:'record_state',recorded_at:now,source_ref:source,state:state('needs-upgrade')}]),code('UPGRADE_REQUIRED'));
   const workspace=join(s.dir,'fresh');mkdirSync(workspace);s.store.register('fresh',workspace);const old=s.store.exportStream(s.id).stream!;const catalog=old.events.find(e=>e.type==='define_catalog')!;
   const events:Event[]=[{id:'fresh-catalog',recorded_at:now,type:'define_catalog',source_ref:source,features:catalog.features}];const authorization={...s.auth('write_memory'),project_id:'fresh'};
-  const result=s.store.append('fresh',{request_id:'fresh',base_revision:null,authorization,events});assert.equal(s.store.compatibility('fresh').memory_schema,'0.2');
+  const result=s.store.append('fresh',{request_id:'fresh',base_revision:null,authorization,events});assert.equal(s.store.compatibility('fresh').memory_schema,'0.3');
   assert.throws(()=>s.store.append('fresh',{request_id:'future-fresh',base_revision:result.revision,authorization,events:[{...events[0],id:'future-catalog',recorded_at:'3000-01-01T00:00:00Z'}]}),code('FUTURE_EVENT'));
 });
 import { mkdirSync } from 'node:fs';

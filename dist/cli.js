@@ -18,6 +18,9 @@ Usage: node dist/cli.js <command> [options]
   upgrade       --store DIR --project ID --input FILE
   upgrade-policy --store DIR --project ID --input FILE
   rollback-upgrade --store DIR --project ID --input FILE
+  change-plan   --store DIR --project ID --input FILE
+  change-prepare --store DIR --project ID --input FILE --out FILE
+  reviews       --store DIR --project ID --input FILE
   time-plan     --store DIR --project ID --input FILE
   time-prepare  --store DIR --project ID --input FILE --out FILE
   project-plan  --store DIR --project ID --input FILE
@@ -60,6 +63,7 @@ export function run(argv) {
         register: ['store', 'project', 'workspace'], list: ['store', 'include-unregistered'],
         compatibility: ['store', 'project'], 'ensure-ready': ['store', 'project'], 'upgrade-plan': ['store', 'project'],
         upgrade: ['store', 'project', 'input'], 'upgrade-policy': ['store', 'project', 'input'], 'rollback-upgrade': ['store', 'project', 'input'],
+        'change-plan': ['store', 'project', 'input'], 'change-prepare': ['store', 'project', 'input', 'out'], reviews: ['store', 'project', 'input'],
         'time-plan': ['store', 'project', 'input'], 'time-prepare': ['store', 'project', 'input', 'out'],
         'project-plan': ['store', 'project', 'input'], 'project-apply': ['store', 'project', 'input'],
         build: ['store', 'project', 'workspace', 'query', 'budget-bytes', 'context-only'],
@@ -144,6 +148,17 @@ export function run(argv) {
         return store.configureUpgrade(projectId, readJSON(required('input')));
     if (command === 'rollback-upgrade')
         return store.rollbackUpgrade(projectId, readJSON(required('input')));
+    if (command === 'change-plan')
+        return store.planChange(projectId, readJSON(required('input')));
+    if (command === 'reviews')
+        return store.reviews(projectId, readJSON(required('input')));
+    if (command === 'change-prepare') {
+        const request = store.prepareChange(projectId, readJSON(required('input'))), out = resolve(required('out')), contents = canonical(request) + '\n';
+        if (Buffer.byteLength(contents) > REQUEST_BYTES)
+            throw new RelayError('REQUEST_TOO_LARGE', 'Prepared change exceeds 8 MiB.');
+        writeFileSync(out, contents, { flag: 'wx' });
+        return { file: out, base_revision: request.base_revision, request_id: request.request_id, events: request.events.length, memory_written: false };
+    }
     if (command === 'time-plan')
         return store.planTimeChanges(projectId, readJSON(required('input')));
     if (command === 'time-prepare') {

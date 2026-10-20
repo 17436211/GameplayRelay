@@ -39,7 +39,7 @@ test('the unmodified v0.1 writer cannot silently downgrade a guarded migrated st
   assert.equal(old.snapshot(s.id).manifest.schema_version,'0.1');s.upgrade();const current=s.store.exportStream(s.id);assert.ok(current.stream!.events.some(e=>e.type==='compatibility_guard'));
   const before=fileDigest(s.store.root);assert.throws(()=>old.snapshot(s.id));
   const candidate={schema_version:'0.1',project_id:s.id,events:[...current.stream!.events,{id:'old-client-progress',at:now,type:'record_state',source_ref:source,state:state('old-client')} ]};
-  assert.throws(()=>old.write(s.id,{base_revision:current.revision,authorization:s.auth('write_memory'),stream:candidate}));assert.equal(fileDigest(s.store.root),before);assert.equal(s.store.compatibility(s.id).memory_schema,'0.2');
+  assert.throws(()=>old.write(s.id,{base_revision:current.revision,authorization:s.auth('write_memory'),stream:candidate}));assert.equal(fileDigest(s.store.root),before);assert.equal(s.store.compatibility(s.id).memory_schema,'0.3');
   assert.equal(s.store.snapshot(s.id).manifest!.minimum_cli_version,CLI_VERSION);
 });
 test('original v0.2.1 Memory remains readable with an upgrade gap and migrates without changing passed facts or dates',t=>{

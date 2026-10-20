@@ -3,6 +3,7 @@ export type ModuleDefinition = { id: string; name: string; terms: string[]; enti
 export type FeatureDefinition = { id: string; name: string; terms: string[]; modules: ModuleDefinition[]; source_ref: SourceRef };
 export type Criterion = { id: string; precondition: string; action: string; expected: string; method: 'automated' | 'manual' | 'inspection'; source_ref: SourceRef };
 export type Requirement = {
+  requirement_key?: string; version_number?: number;
   id: string; feature_id: string; module_id: string; statement: string; acceptance: Criterion[];
   authority: { kind: 'user_confirmed' | 'approved_document'; source_ref: SourceRef };
   source_ref: SourceRef; concept_groups: string[][]; min_groups: number;
@@ -24,7 +25,7 @@ export type CodePointer = { id: string; feature_id: string; module_id: string; r
 export type TimedEvent = { id: string; source_ref: SourceRef } & ({ at: string; recorded_at?: never } | { recorded_at: string; at?: never }) & (
   { type: 'define_catalog'; features: FeatureDefinition[] } |
   { type: 'record_requirement'; requirement: Requirement } |
-  { type: 'replace_requirement'; replaces: string; requirement: Requirement } |
+  { type: 'replace_requirement'; replaces: string; requirement: Requirement; change_reason?:string } |
   { type: 'record_state'; state: StateRecord; replaces?: string } |
   { type: 'record_decision'; decision: Decision } |
   { type: 'record_code_pointer'; pointer: CodePointer; replaces?: string } |
@@ -32,29 +33,31 @@ export type TimedEvent = { id: string; source_ref: SourceRef } & ({ at: string; 
   { type: 'record_requirement_time'; requirement_id: string; effective_at: string } |
   { type: 'correct_requirement_time'; requirement_id: string; replaces_time_event_id: string; expected_effective_at: string; effective_at: string | null; reason: string }
 );
-export type Event = TimedEvent | { id: string; type: 'compatibility_guard'; source_ref: SourceRef; minimum_cli_version: string; at?: never; recorded_at?: never };
+export type Event = TimedEvent | LifecycleEvent | { id: string; type: 'compatibility_guard'; source_ref: SourceRef; minimum_cli_version: string; at?: never; recorded_at?: never };
 export type EntryConfirmation = { cli_version: string; cli_path: string; source_ref: SourceRef };
-export type Stream = { schema_version: '0.1' | '0.2'; projection_version?: string; project_id: string; events: Event[] };
+export type Stream = { schema_version: '0.1' | '0.2' | '0.3'; projection_version?: string; project_id: string; events: Event[] };
 export type Authorization = { action: 'write_memory'; project_id: string; user_text: string; source_ref: SourceRef };
 export type WriteRequest = { base_revision: string | null; authorization: Authorization; stream: Stream };
 export type AppendRequest = { request_id: string; base_revision: string | null; authorization: Authorization; events: Event[] };
 export type Project = { id: string; workspace: string; display_name?: string; registered?: boolean; binding_revision?: string };
 export type HistoryReference = { id: string; type: string; lifecycle: string; source_ref: SourceRef; replaced_by?: string };
 export type ModuleMemory = {
+  lifecycle?: LifecycleView;
   feature_id: string; module_id: string; requirements: Requirement[]; states: StateRecord[];
   decision_refs: Omit<Decision, 'body'>[]; code_pointers: CodePointer[]; history_refs: HistoryReference[];
 };
 export type Manifest = {
-  schema_version: '0.1' | '0.2'; projection_version?: string; minimum_cli_version?: string; legacy_write_guard?: boolean; project_id: string; features: FeatureDefinition[];
-  active_requirements: { id: string; feature_id: string; module_id: string }[];
+  schema_version: '0.1' | '0.2' | '0.3'; projection_version?: string; minimum_cli_version?: string; legacy_write_guard?: boolean; project_id: string; features: FeatureDefinition[];
+  requirement_versions?: RequirementVersion[];
+  active_requirements: { id: string; feature_id: string; module_id: string; requirement_key?: string; version_number?: number }[];
 };
 export type Compiled = { manifest: Manifest; modules: Record<string, ModuleMemory> };
 export type QueryHint = { value: string; origin: 'inferred' | 'raw_task'; quote?: string };
 export type ExplicitSelection = {
-  project_id: string; revision: string; feature_id?: string; module_id?: string; requirement_id?: string; source_ref: SourceRef;
+  project_id: string; revision: string; feature_id?: string; module_id?: string; requirement_id?: string; requirement_key?: string; source_ref: SourceRef;
 };
 export type Query = {
-  schema_version: '0.2' | '0.3'; raw_task: string;
+  schema_version: '0.2' | '0.3' | '0.4'; raw_task: string;
   conversation_scope: { text: string; source_ref: SourceRef }[];
   task_type: 'bug' | 'continue_development' | 'new_requirement' | 'requirement_change' | 'design_adjustment' | 'unknown';
   requested_action: 'analyze' | 'propose' | 'edit' | 'verify' | 'unknown';
@@ -67,7 +70,7 @@ export type Query = {
 export type Gap = { code: string; message: string; blocking: boolean; source_ref?: SourceRef };
 export type Candidate = { type: 'feature' | 'module' | 'requirement'; id: string; name: string; reason: string };
 export type Context = {
-  schema_version: '0.1'; status: 'ready' | 'ambiguous' | 'incomplete' | 'conflict';
+  schema_version: '0.1' | '0.2'; lifecycle?: {items: ReviewItem[]; total: number; shown: number; pending: number; query: {feature_id:string;module_id:string;requirement_key:string}}; status: 'ready' | 'ambiguous' | 'incomplete' | 'conflict';
   scope: { project_id: string; feature_id: string | null; module_id: string | null };
   candidates: Candidate[]; task_constraints: string;
   current_requirements: Requirement[]; current_state: StateRecord[];
@@ -94,3 +97,23 @@ export class RelayError extends Error {
 export const moduleKey = (feature: string, module: string) => `${feature}/${module}`;
 export const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8');
 
+
+export type RequirementVersion = {id:string;requirement_key:string;version_number:number;feature_id:string;module_id:string;replaces?:string};
+export type RequirementRelation = {id:string;project_id:string;from_version_id:string;to_requirement_key:string;to_version_id:string;kind:'depends_on'|'related_to';source_ref:SourceRef};
+export type ReviewOutcome = 'confirmed_applicable'|'needs_changes'|'not_applicable';
+export type LifecycleEvent = {id:string;recorded_at:string;source_ref:SourceRef;at?:never} & (
+  {type:'amend_requirement_routing';requirement_id:string;expected_routing_digest:string;concept_groups:string[][];min_groups:number;reason:string} |
+  {type:'record_requirement_relation';relation:RequirementRelation} |
+  {type:'review_requirement_relation';relation_id:string;expected_from_version_id:string;expected_to_version_id:string;from_version_id:string;to_version_id:string;reason:string} |
+  {type:'retire_requirement_relation';relation_id:string;reason:string} |
+  {type:'review_prior_work';state_id:string;target_version_id:string;outcome:ReviewOutcome;reason:string} |
+  {type:'review_association';record_id:string;target_version_id:string;expected_requirement_ids:string[];outcome:ReviewOutcome;reason:string}
+);
+export type ReviewItem = {
+  id:string;kind:'prior_work'|'association'|'relation'|'text_reference';requirement_key:string;target_version_id:string;
+  status:'needs_review'|ReviewOutcome;source_ref:SourceRef;from_version_id?:string;record_id?:string;
+  excerpt?:string;excerpt_truncated?:boolean;record_type?:string;observed_at?:string|null;outcomes?:Verification['outcome'][];
+  original_requirement_ids?:string[];invalid_requirement_ids?:string[];current_target_version_id?:string;
+  relation_kind?:'depends_on'|'related_to';cycle?:boolean;review_event_id?:string;review_source_ref?:SourceRef;reason?:string;
+};
+export type LifecycleView = {items:ReviewItem[]};

@@ -95,6 +95,9 @@ ZIP 旁提供 `.sha256` 校验文件。解压后的文件可用包内 Node 检�
 - 长期 Gameplay 使用效果、UE 实际交互及打包验收仍需在项目中验证。
 
 
-## v0.2.2 升级前的入口核对
+## 当前版本升级前的入口核对
 
-先将常用 Agent/Skill 入口切换到本目录，用本目录的 relay.cmd --version 核对 0.2.2。upgrade-plan.required_entry 显示实际 CLI 路径；升级/开启政策要附有来源的 entry_confirmation。直接 build 会提示 upgrade_required，但不会自动写入。批量日期补录与纠错用 time-plan、time-prepare、append；格式与来源要求见 references/cli.md 和 docs/upgrade-design.md。不要继续混用旧安装目录。
+先将常用 Agent/Skill 入口切换到本目录，用本目录的 relay.cmd --version 核对 0.3.0。upgrade-plan.required_entry 显示实际 CLI 路径；升级/开启政策要附有来源的 entry_confirmation。直接 build 会提示 upgrade_required，但不会自动写入。批量日期补录与纠错用 time-plan、time-prepare、append；格式与来源要求见 references/cli.md 和 docs/upgrade-design.md。不要继续混用旧安装目录。
+
+
+v0.3 源码新增 change-plan、change-prepare 和 reviews，支持稳定需求 key、独立路由词修正及引用/实现复核。需要 Memory 0.3 和 Query 0.4；不继承旧验收。本轮只交付源码/dist，未发布新 ZIP；旧 ZIP 不包含这些命令。

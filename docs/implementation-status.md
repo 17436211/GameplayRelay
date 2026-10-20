@@ -1,3 +1,38 @@
+# GameplayRelay v0.3.0 第一批验证记录
+
+日期：2026-10-20，Linux / Node.js v24.19.0。基线为 PR #1 的 v0.2.2（3ef9a1458e2afc1c352ac176cb062156b17556ac），支线 feat/requirement-lifecycle-and-overview。本批覆盖原问题 3/4/5；待确认事项与跨 Module overview 留在第二批。没有修改正式 Memory，没有执行 UE 业务验收，也没有发布新版 ZIP。
+
+## 已完成
+
+- 保留 CR 版本 ID，以明确替代链派生 requirement_key / version_number。Query 0.4 / Context 0.2 支持稳定 key 选择和有界复核摘要，旧 Query 保持 0.1 输出并给出缺口。
+- 路由白名单修正不产生业务版本；正文/验收修订由工具生成新版本，保留稳定 key、旧事实与替代历史。change-plan → change-prepare --out → append 提供影响预览、过期计划保护、授权、CAS 与原请求幂等重试。
+- 结构化 CR 关系支持同项目跨 Module 引用、两端版本复核、退役与循环诊断；显式已知旧 ID 文本诊断不改正文。共同 Decision/Pointer 在一端替换后返回各目标的待复核摘要，确认绑定所有共同端点，退役不复活。
+- 旧 State 以 prior_work 摘要保留，并支持适用性复核；不进入新版本 current_state，也不继承旧 passed。旧 failed 保留并提示。reviews 按单 Module 分页，保持总数、预算和旧版本待处理项。
+- Memory 0.3 / memory-0.3.0 / CLI 0.3.0，旧业务事件前缀不变。旧格式继续读取，升级沿用原政策、预览、备份和受保护回滚。衍生索引额外限制 8 MiB，原 8 MiB 请求 / 32 MiB 累计事件限制不变。
+- CLI、Skill、自包含参考、示例、dist 与文档同步。
+
+## 自动化结果
+
+`npm run check`：125 项，124 通过，0 失败，1 项 Windows 原生集成跳过。新增 12 项生命周期测试；原有回归保留，仅将迁移目标断言更新为 0.3，旧版本固定 fixture 未重生成或替换。新增原版 0.2.2 fixture 与 0.2.1/0.2.2 冻结写入器，附来源提交与 SHA-256。
+
+覆盖：稳定身份/不可变前缀、路由白名单/过期摘要、连续替换/旧失败保留、不继承通过、共同记录确认失效/退役、双端关系/跨 Module/环/文本诊断、范围和版本错误、游标与 Context 预算、授权/原子失败/CAS/幂等、CLI 文件输出、固定 0.1/0.2.1/0.2.2 升级与旧 CLI 拒绝、损坏投影、2000 关系上限、衍生索引 8 MiB 边界、已有大于 8 MiB 数据追加与原累计 32 MiB 边界。迁移中断、回滚、时间纠错与项目管理回归仍通过。
+
+`npm run check:skill`、skill-creator 的 `quick_validate.py`、`npm run demo`、`git diff --check` 均通过。Windows 原生启动器/原子替换未在本环境运行；测试不能代替 UE 玩法验收。
+
+## Skill 独立操作
+
+按 skill-creator 流程，在无父对话的新线程，仅提供 Skill 与隔离 task.json。Agent 实际运行 20 条 CLI 命令：核对入口、升级旧库、路由修正、正文修订、定点恢复及 reviews。全部命令退出码为 0；修改前先预览，再生成增量文件并提交，没有更改产品源码。
+
+主执行方另行核对原版 0.2.2 fixture 的全部旧事件完全相同，仅新增 amend_requirement_routing 和 replace_requirement 两条事件。稳定 key 为 layout-v1，新业务版本号为 3，生效时间保留 null，验收项保留，current_state 未继承。五条原实现/共同关联保持待复核，Agent 明确报告没有新检查或测试，未把旧 passed 报告为新版本通过。原始任务、命令与结果保存在 [独立操作记录](validation/lifecycle-skill-run.json)。
+
+## 兼容边界
+
+旧 CR/State、来源、真实日期、验证结果及替代链保留。软件格式迁移不等于业务修订；迁移后可能新增此前不可见的待复核提示。只有明确替代链建立逻辑身份，不做语义合并。源码/dist 更新不代表用户本机入口已切换；升级仍需实际入口确认。新增业务写入后禁止直接回滚丢弃进度。
+
+文本引用诊断只识别已知的精确版本 ID。needs_changes 不等于已完成；pending 计数只表示 needs_review，不能推断整体完成率。来源结构校验不证明来源真实性。第一批不含 OpenQuestion、项目 overview、需求拆合或跨 Module 身份迁移。
+
+---
+
 # GameplayRelay v0.2.2 验证记录
 
 日期：2026-10-13（Asia/Shanghai）。本轮优先修复以 PR #1 的 `7ad43e3028a805647bf23ac8589340b75cf6b5dd`（v0.2.1，两批改进已汇合）为基线；PR #1 尚未合并到 main。全部数据为隔离合成数据；没有读取或改写用户正式 Memory，也没有执行 UE 业务验收。

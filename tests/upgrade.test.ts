@@ -11,7 +11,7 @@ test('upgrade preview is readonly, migration preserves raw events, CR/source/rep
   const s=fixture(t); const digest=fileDigest(s.store.root); const old=s.store.exportStream(s.id).stream!;
   const before=build({...s.store.snapshot(s.id),query:s.query});
   const plan=s.store.planUpgrade(s.id); assert.equal(plan.changed,true); assert.ok(plan.unknown_effective_dates>0); assert.equal(fileDigest(s.store.root),digest);
-  const result=s.upgrade(); assert.equal(result.changed,true); assert.ok(result.backup_id); assert.equal(s.store.exportStream(s.id).stream!.schema_version,'0.2');
+  const result=s.upgrade(); assert.equal(result.changed,true); assert.ok(result.backup_id); assert.equal(s.store.exportStream(s.id).stream!.schema_version,'0.3');
   assert.deepEqual(s.store.exportStream(s.id).stream!.events.slice(0,old.events.length),old.events);
   assert.equal(canonical(JSON.parse(readFileSync(join(s.projectDir,'revisions',s.meta.revision,'events.json'),'utf8'))),canonical(old));
   const built=build({...s.store.snapshot(s.id),query:s.query}); assert.deepEqual(built.context.current_state,before.context.current_state);

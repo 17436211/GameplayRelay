@@ -1,10 +1,10 @@
-# GameplayRelay v0.2.2（升级流程修正）
+# GameplayRelay v0.3.0（需求生命周期，第一批）
 
 为持续开发中的 Gameplay 任务恢复当前有效事实，生成有界 Task Context，并通过 Context Trace 解释信息选择。部署形式为 CLI + Skill。`ready` 表示资料足以开始当前任务；实际完成条件由 Requirement 的 Verification Contract 定义。
 
 ## Windows 便携安装
 
-v0.2.2 源码与 dist 已更新；预览包以对应 PR 提供的下载文件为准，Windows 启动器实测状态见包内报告。旧 v0.1 发布包不包含新命令。
+本支线源码与 dist 为 v0.3.0；本轮未发布新便携包。已有 v0.2.2 ZIP 不包含本轮能力，不能将支线完成理解为本机已升级。旧 v0.1 发布包不包含新命令。
 
 现有 v0.1 可从 [Releases](https://github.com/17436211/GameplayRelay/releases) 下载 `GameplayRelay-0.1.0-win-x64.zip` 并解压。Windows 10/11 x64 包自带 Node.js，无需安装 Node、npm 或 Python。
 
@@ -27,17 +27,21 @@ Memory 和工程工作区必须互不包含。以下路径仅为示例：
 .\relay.cmd build --store "D:\RelayMemory" --project my-game --query "D:\TaskInput\query.json"
 ```
 
-初次尚无记忆时返回 `incomplete / missing_memory`。Query 0.2 继续兼容；明确选择和翻页使用 Query 0.3。Query 参考 `examples/query-layout.json`，逐字保留当前用户任务。build 默认输出 `{context, trace}`，只将 context 注入任务；默认上限为 20000 UTF-8 bytes。
+初次尚无记忆时返回 `incomplete / missing_memory`。Query 0.2 继续兼容；明确选择和翻页支持 Query 0.3；稳定需求身份和复核摘要使用 Query 0.4 / Context 0.2。Query 参考 `examples/query-layout.json`，逐字保留当前用户任务。build 默认输出 `{context, trace}`，只将 context 注入任务；默认上限为 20000 UTF-8 bytes。
 
 命令包括 register、list、build、append、inspect、export、write、get-history、review-import、promote。优先用 append 提交新增事件；append/write 需要真实授权和版本检查。inspect 返回有界当前记录；export 必须输出到新文件，不打印完整历史。review-import 与 promote 不写正式 Memory。Skill/调用方负责核对当前会话的真实授权。详细字段见 [数据契约](docs/contracts.md) 和 [Skill](skills/gameplay-relay/SKILL.md)。
 
 ## 已有 Memory 升级
 
-先切换 Agent/Skill 常用入口并核对版本 0.2.2，再确认升级入口。支持旧 0.1 及旧 0.2 投影继续读取，并在 build 中明确提示待升级；使用新时间模型时迁移为 0.2，旧 CR ID、原事件、来源和替代关系保留。`upgrade-plan` 提供预览；可一次授权 `upgrade-policy`，由 Skill 每次先 `ensure-ready` 自动处理已知升级。build 本身仍只读。迁移后有新业务写入时禁止直接回退丢失进度。
+先切换 Agent/Skill 常用入口并核对版本 0.3.0，再确认升级入口。支持旧 0.1 及旧 0.2 投影继续读取，并在 build 中明确提示待升级；使用本轮能力时迁移为 0.3，旧 CR ID、原事件、来源和替代关系保留。`upgrade-plan` 提供预览；可一次授权 `upgrade-policy`，由 Skill 每次先 `ensure-ready` 自动处理已知升级。build 本身仍只读。迁移后有新业务写入时禁止直接回退丢失进度。
 
 `time-plan / time-prepare` 提供有界批量日期预览与新请求文件；通过 append 原子补录或纠错，不换 CR ID、不改实测结果。
 
 `project-plan / project-apply` 支持展示名修改、工作区重绑定、解除/重新注册及绑定回滚。自动项目定位采用最深已注册祖先。详情与请求格式见 [升级说明](docs/upgrade-design.md)。
+
+## 需求持续修订
+
+稳定 requirement_key 跟踪同一逻辑需求，原 CR id 保留为版本 ID。change-plan → change-prepare --out → append 支持路由词修正、业务修订、结构化引用及实现/关联复核；reviews 返回一个 Module 的有界摘要。旧实现和失败记录保留，新版不自动继承旧验收。待确认事项与跨 Module overview 留在第二批。详见 [契约](docs/contracts.md) 与 [实施方案](docs/requirement-lifecycle-plan.md)。
 
 ## 开发与检查
 

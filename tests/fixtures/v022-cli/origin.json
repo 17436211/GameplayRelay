@@ -1,0 +1,10 @@
+{
+  "source_commit": "3ef9a1458e2afc1c352ac176cb062156b17556ac",
+  "sha256": {
+    "store.js": "7f56619334c5125b9266e66e30aeb50b80c3462a26eaa5e23624e3efe98dc535",
+    "model.js": "74ccf9761949b4e89f14c88bf5f0cd7d61a1e0483ec7756a1ece6ccdbb17e745",
+    "version.js": "5a076a75048d5320e298d7a6535d2a35dda04b9e88ddb89e79c26517434c3916",
+    "limits.js": "e0e9ca1d6daa530375bbe4ca3fe40dec17e110546a5f3bd44dc01364860c4716"
+  },
+  "synthetic_only": true
+}

@@ -27,7 +27,7 @@ description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前需�
 1. 将用户原始任务原样保存到 Query.raw_task。会话补充范围放 conversation_scope，并记录真实来源。不要用自己的摘要替换用户原话。
 2. task_type 和 requested_action 表达本轮任务，不把分析请求扩大为修改。明确项目放 project_hint；用户原话的 hint 标为 raw_task 并附 quote，推断的标为 inferred。推断不能创造命中依据。
 3. 每次任务入口先调用 ensure-ready；它只在已有有效自动升级政策时执行确定性迁移。没有政策时按返回信息继续兼容读取，需要新格式能力时先准备升级预览和授权请求。迁移后重新获取修订和候选，不能只刷新旧 selection。随后调用 build。只将返回的 `context` 作为执行任务的上下文；Trace 留作诊断，不默认一起塞给后续 Agent。build 只读，不能为了方便让它保存缓存或 Memory。
-4. 根据 context.status、candidates 与 gaps 决定下一步。需要更多候选时，用 Query 0.3 的 candidate_page.next_cursor 保持原查询翻页；用户明确选中后去掉游标，使用 selection 记录本轮选择、真实来源和候选修订，再 build。selection 不是 active_requirement_ref；失效或修订变化后先重新核对，不能自动更新引用掩盖变化。歧义不能靠猜测选中；无证据不伪造 Requirement；失效引用不能复活；冲突保留各方来源。可继续不依赖缺失信息的工作，必要时向用户集中澄清。
+4. 根据 context.status、candidates 与 gaps 决定下一步。需要更多候选时，用 Query 0.4 的 candidate_page.next_cursor 保持原查询翻页；用户明确选中后去掉游标，使用 selection 记录本轮选择、真实来源和候选修订，再 build。selection 不是 active_requirement_ref；失效或修订变化后先重新核对，不能自动更新引用掩盖变化。歧义不能靠猜测选中；无证据不伪造 Requirement；失效引用不能复活；冲突保留各方来源。可继续不依赖缺失信息的工作，必要时向用户集中澄清。
 5. CodePointer 只是线索，修改前核对当前代码。State 中的事实和验证结果须注意时间、适用版本及已知缺口。
 
 一次 build 最多展开一个 Module。跨模块任务分解为用户范围内的独立子任务或先澄清，不通过遍历所有 Module 拼接一份巨型 Context 绕过约束。
@@ -66,3 +66,16 @@ Trace 用于核对路由、读取和裁剪：只对实际检查对象下结论�
 更新需求用新 CR ID 与 replace_requirement；更新某项进度用新 State ID 与 record_state.replaces，同需求其他独立 State 保留。实测失败可记录 user_tested + failed，验收方式 inspection 不禁止失败。已知问题的处理状态与 verification_status 分开，不能编造不存在的字段。
 
 CodePointer 路径变更时用新 ID 与 record_code_pointer.replaces；独立退役用 retire_code_pointer，不改写历史事件。
+
+
+## 持续修订需求（第一批 v0.3）
+
+使用 Query 0.4。对外追踪 requirement_key，精确历史版本仍用原 id；用户选稳定 key 时放 selection.requirement_key，选精确当前版本时放 requirement_id，不能互换或同时填。先读取当前修订和范围，失效版本不得自动解析成最新版本。inspect 得到的 requirement_key/version_number 是派生只读字段，不回交到旧 record_requirement 负载。
+
+修改路由词用 change-plan 的 amend_routing；正文、验收和行为变化用 revise_requirement。不要为修路由词替换业务版本，也不要借路由修正修改业务内容。准备稳定 key、expected_version_id、patch、原因和真实来源，先 change-plan 查看全部影响数量与分页；有既有授权时继续 change-prepare --out，再 append。业务版本由工具分配，调用方不手工发明 ID；有效时间未知保留 null。
+
+Context.lifecycle 是既有实现、共同关联和引用的复核摘要。total 大于 shown 时，使用其中 query 给出的范围调用 reviews，必要时带 next_cursor 翻页；不要打开全量事件流。只按当前任务需要恢复有界页，不能把所有页拼成巨型上下文。更早版本待处理项保留在 reviews；没有内联显示不等于没有旧实现。
+
+旧 State 不写进新版本 current_state。review_prior_work 的 confirmed_applicable 仅表示检查后实现仍适用，新测试必须实际执行再记录；旧 failed、needs_changes 和验证缺口不能因复核通过而隐藏。共同 Decision/Pointer 的 needs_review 表示联合适用性尚未确认。复核、关系登记/退役均需当前版本、原因或规定字段、真实来源与本项目 write_memory 授权；具体操作负载见 references/cli.md。只在实际检查后确认，不能批量默认批准。
+
+关系摘要可跨 Module，但不自动展开另一 Module。文本旧 ID 提示是有限诊断，不会捕捉所有自然语言依赖。本批没有 OpenQuestion 或 overview；不要声称能够做结构化待确认管理或项目整体盘点。持续修订操作和产品格式升级分别报告，不能把格式迁移说成需求版本变化。
