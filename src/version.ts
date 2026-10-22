@@ -1,7 +1,7 @@
-export const CLI_VERSION = '0.3.0';
-export const PROJECTION_MIN_CLI_VERSION = '0.3.0';
-export const PROJECTION_VERSION = 'memory-0.3.0';
-export const READABLE_PROJECTIONS = ['memory-0.2.0', 'memory-0.2.1', PROJECTION_VERSION];
+export const CLI_VERSION = '0.3.1';
+export const PROJECTION_MIN_CLI_VERSION = '0.3.1';
+export const PROJECTION_VERSION = 'memory-0.3.1';
+export const READABLE_PROJECTIONS = ['memory-0.2.0', 'memory-0.2.1', 'memory-0.3.0', PROJECTION_VERSION];
 
 export function compareVersions(a: string, b: string): number {
   const left = a.split('.').map(Number); const right = b.split('.').map(Number);

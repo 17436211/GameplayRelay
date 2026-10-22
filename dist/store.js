@@ -1,3 +1,5 @@
+import { Questions, questionSummary, relevantQuestion } from "./questions.js";
+import { overviewIndex, queryOverview, boundedPage } from "./overview.js";
 import { canonical, hash } from "./data.js";
 import { Lifecycle, routingDigest } from "./lifecycle.js";
 import * as fs from 'node:fs';
@@ -213,19 +215,20 @@ function compile(value) {
     if (!['0.1', '0.2', '0.3'].includes(raw.schema_version))
         fail('INVALID_SCHEMA', 'Stream schema_version must be 0.1, 0.2 or 0.3.');
     const lifecycleStream = raw.schema_version === '0.3';
+    const questionStream = lifecycleStream && raw.projection_version === PROJECTION_VERSION;
     const modernStream = raw.schema_version !== '0.1';
-    if (lifecycleStream !== (raw.projection_version === PROJECTION_VERSION))
-        fail('INVALID_SCHEMA', 'Memory 0.3 and memory-0.3.0 must be used together.');
+    if (lifecycleStream !== ['memory-0.3.0', PROJECTION_VERSION].includes(raw.projection_version))
+        fail('INVALID_SCHEMA', 'Memory 0.3 requires a supported memory-0.3.x projection.');
     if (modernStream && !READABLE_PROJECTIONS.includes(raw.projection_version))
         fail('UNSUPPORTED_PROJECTION', 'Upgrade the projection with a supported conversion before writing.');
     if (!modernStream && 'projection_version' in raw)
         fail('INVALID_SCHEMA', 'Legacy streams cannot declare projection_version.');
     const projectId = validId(raw.project_id, 'stream.project_id');
     const events = arr(raw.events, 'stream.events', 50000);
-    const currentRules = modernStream && ['memory-0.2.1', PROJECTION_VERSION].includes(raw.projection_version);
+    const currentRules = modernStream && ['memory-0.2.1', 'memory-0.3.0', PROJECTION_VERSION].includes(raw.projection_version);
     const timeEvidence = new Map();
     let guarded = false;
-    let minimumVersion = lifecycleStream ? PROJECTION_MIN_CLI_VERSION : '0.2.2';
+    let minimumVersion = questionStream ? PROJECTION_MIN_CLI_VERSION : lifecycleStream ? '0.3.0' : '0.2.2';
     const eventIds = new Set();
     const recordCaseIds = new Map();
     const records = new Map();
@@ -235,6 +238,7 @@ function compile(value) {
     const currentPointer = new Set();
     const history = new Map();
     const lifecycle = new Lifecycle(projectId, { records, recordTypes, currentReq, currentState, currentPointer, history });
+    const questions = new Questions(lifecycle);
     let features = [];
     let scopes = new Set();
     let hasCatalog = false;
@@ -294,6 +298,8 @@ function compile(value) {
         }
         if (!hasCatalog)
             fail('MISSING_CATALOG', 'The stream must define its catalog before recording facts.');
+        if (questionStream && questions.handle(e, features))
+            continue;
         if (lifecycleStream && lifecycle.handle(e))
             continue;
         let record;
@@ -517,7 +523,12 @@ function compile(value) {
     if (lifecycleStream)
         lifecycle.project(modules);
     const manifest = { schema_version: raw.schema_version, ...(modernStream ? { projection_version: raw.projection_version, ...(currentRules ? { minimum_cli_version: minimumVersion, legacy_write_guard: guarded || events.some(e => 'recorded_at' in e) } : {}) } : {}), project_id: projectId, features, ...(lifecycleStream ? { requirement_versions: [...lifecycle.versions.values()] } : {}), active_requirements: [...currentReq].map(id => { const r = records.get(id); return { id, feature_id: r.feature_id, module_id: r.module_id, ...(lifecycleStream ? { requirement_key: lifecycle.versions.get(id).requirement_key, version_number: lifecycle.versions.get(id).version_number } : {}) }; }) };
-    return { stream: raw, compiled: { manifest, modules }, history, time_evidence: timeEvidence };
+    const compiled = { manifest, modules };
+    if (questionStream) {
+        compiled.questions = questions.project(manifest, modules);
+        compiled.overview = overviewIndex(compiled);
+    }
+    return { stream: raw, compiled, history, time_evidence: timeEvidence };
 }
 export function compileStream(stream) { return compile(stream).compiled; }
 function safePath(target) {
@@ -885,6 +896,9 @@ export class Store {
             fs.mkdirSync(staging);
             writeJSON(path.join(staging, 'events.json'), compiled.stream);
             writeJSON(path.join(staging, 'manifest.json'), envelope(compiled.compiled.manifest));
+            for (const name of ['questions', 'overview'])
+                if (compiled.compiled[name] !== undefined)
+                    writeJSON(path.join(staging, `${name}.json`), envelope(compiled.compiled[name]));
             const modulesDir = path.join(staging, 'modules');
             fs.mkdirSync(modulesDir);
             for (const memory of Object.values(compiled.compiled.modules)) {
@@ -905,6 +919,9 @@ export class Store {
                 const existing = readJSON(path.join(finalDir, 'events.json'));
                 if (hash(existing) !== revision || canonical(readEnvelope(path.join(finalDir, 'manifest.json'))) !== canonical(compiled.compiled.manifest))
                     fail('CORRUPT_STORE', 'An existing revision differs from its canonical stream or compiled manifest.');
+                for (const name of ['questions', 'overview'])
+                    if (compiled.compiled[name] !== undefined && canonical(readEnvelope(path.join(finalDir, `${name}.json`))) !== canonical(compiled.compiled[name]))
+                        fail('CORRUPT_STORE', 'Derived query index differs from events.');
                 for (const memory of Object.values(compiled.compiled.modules))
                     if (canonical(readEnvelope(path.join(finalDir, 'modules', memory.feature_id, `${memory.module_id}.json`))) !== canonical(memory))
                         fail('CORRUPT_STORE', 'An existing revision has a different compiled Module.');
@@ -1002,6 +1019,9 @@ export class Store {
         const dir = path.join(this.projectDir(projectId), 'revisions', revision);
         if (canonical(readEnvelope(path.join(dir, 'manifest.json'))) !== canonical(compiled.compiled.manifest))
             fail('CORRUPT_STORE', 'Stored manifest differs from the event-derived view.');
+        for (const name of ['questions', 'overview'])
+            if (compiled.compiled[name] !== undefined && canonical(readEnvelope(path.join(dir, `${name}.json`))) !== canonical(compiled.compiled[name]))
+                fail('CORRUPT_STORE', 'Derived query index differs from events.');
         for (const m of Object.values(compiled.compiled.modules))
             if (canonical(readEnvelope(path.join(dir, 'modules', m.feature_id, `${m.module_id}.json`))) !== canonical(m))
                 fail('CORRUPT_STORE', 'Stored Module differs from the event-derived view.');
@@ -1235,7 +1255,7 @@ export class Store {
             }
         }
         else {
-            const allowed = ['record_requirement_relation', 'review_requirement_relation', 'retire_requirement_relation', 'review_prior_work', 'review_association'];
+            const allowed = ['record_requirement_relation', 'review_requirement_relation', 'retire_requirement_relation', 'review_prior_work', 'review_association', 'record_question', 'transition_question'];
             if (!allowed.includes(operation))
                 fail('INVALID_EVENT', 'Unsupported change operation.');
             for (const field of ['id', 'type', 'recorded_at', 'at'])
@@ -1252,8 +1272,10 @@ export class Store {
         const afterItems = Object.values(after.compiled.modules).flatMap(m => m.lifecycle?.items ?? []);
         const impacts = afterItems.filter(i => oldItems.get(i.id) !== canonical(i));
         const afterIds = new Set(afterItems.map(i => i.id)), removed = [...oldItems.keys()].filter(id => !afterIds.has(id));
+        const oldQuestions = new Map((before.compiled.questions ?? []).map(q => [q.id, canonical(q)]));
+        const questionImpacts = (after.compiled.questions ?? []).filter(q => oldQuestions.get(q.id) !== canonical(q)).map(q => ({ id: q.id, status: q.status, version_changed: q.version_changed, current_version_id: q.current_version_id }));
         const planId = hash({ projectId, revision: current.revision, change: c });
-        const result = this.lifecyclePage(impacts, { project_id: projectId, base_revision: current.revision, plan_id: planId, operation, change_summary: { requirement_key: c.requirement_key ?? null, expected_version_id: c.expected_version_id ?? null, record_id: c.record_id ?? c.state_id ?? c.relation_id ?? null, changed_fields: c.patch ? Object.keys(obj(c.patch, 'patch')) : [], source_ref: { uri: c.source_ref.uri, anchor: c.source_ref.anchor } }, removed_items: { total: removed.length, sample: removed.slice(0, 3) }, new_version_id: event.type === 'replace_requirement' ? event.requirement.id : null, default_policy: 'needs_review', verification_inherited: false, memory_written: false }, input, planId);
+        const result = this.lifecyclePage(impacts, { project_id: projectId, base_revision: current.revision, plan_id: planId, operation, question_impacts: { total: questionImpacts.length, sample: questionImpacts.slice(0, 3) }, change_summary: { requirement_key: c.requirement_key ?? null, expected_version_id: c.expected_version_id ?? null, record_id: c.record_id ?? c.state_id ?? c.relation_id ?? null, changed_fields: c.patch ? Object.keys(obj(c.patch, 'patch')) : [], source_ref: { uri: c.source_ref.uri, anchor: c.source_ref.anchor } }, removed_items: { total: removed.length, sample: removed.slice(0, 3) }, new_version_id: event.type === 'replace_requirement' ? event.requirement.id : null, default_policy: 'needs_review', verification_inherited: false, memory_written: false }, input, planId);
         return { plan: result, event, current, planId };
     }
     planChange(projectId, request) { return this.changeData(projectId, request).plan; }
@@ -1313,6 +1335,50 @@ export class Store {
         const memory = snapshot.readModule(feature, module), items = (memory.lifecycle?.items ?? []).filter(i => (!input.kind || i.kind === input.kind) && (!input.requirement_key || i.requirement_key === input.requirement_key));
         const key = hash({ projectId, revision: snapshot.revision, feature, module, kind: input.kind ?? null, requirement_key: input.requirement_key ?? null });
         return this.lifecyclePage(items, { project_id: projectId, revision: snapshot.revision, feature_id: feature, module_id: module, reads: snapshot.reads }, input, key);
+    }
+    queryIndex(projectId, name) {
+        const snapshot = this.snapshot(projectId);
+        if (snapshot.manifest?.projection_version !== PROJECTION_VERSION)
+            fail('UPGRADE_REQUIRED', 'Upgrade to the current projection before questions/overview.');
+        const file = path.join(this.projectDir(projectId), 'revisions', snapshot.revision, `${name}.json`);
+        snapshot.reads.push(file);
+        return { snapshot, data: readEnvelope(file) };
+    }
+    questions(projectId, request) {
+        const input = obj(request, 'questions');
+        fields(input, ['feature_id', 'module_id', 'requirement_key', 'status', 'cursor', 'max_bytes'], [], 'questions');
+        for (const k of ['feature_id', 'module_id', 'requirement_key'])
+            if (k in input)
+                validId(input[k], k);
+        const status = input.status ?? 'open';
+        member(status, ['open', 'resolved', 'dismissed', 'all', 'attention'], 'status');
+        const { snapshot, data } = this.queryIndex(projectId, 'questions'), manifest = snapshot.manifest;
+        if (!Array.isArray(data) || data.some(q => !q || q.project_id !== projectId))
+            fail('CORRUPT_STORE', 'Question index project mismatch.');
+        if (input.module_id && !input.feature_id)
+            fail('INVALID_SCOPE', 'Module requires Feature.');
+        if (input.feature_id && !manifest.features.some(f => f.id === input.feature_id && (!input.module_id || f.modules.some(m => m.id === input.module_id))))
+            fail('INVALID_SCOPE', 'Unknown question query scope.');
+        if (input.requirement_key && !manifest.active_requirements.some(r => r.requirement_key === input.requirement_key && (!input.feature_id || r.feature_id === input.feature_id) && (!input.module_id || r.module_id === input.module_id)))
+            fail('INVALID_REFERENCE', 'Key is outside query scope.');
+        const selected = input.requirement_key ? manifest.active_requirements.find(r => r.requirement_key === input.requirement_key) : undefined;
+        const rows = data.filter(q => (!input.feature_id || q.feature_id === null || q.feature_id === input.feature_id) && (!input.module_id || q.module_id === null || q.module_id === input.module_id) &&
+            (!selected || relevantQuestion(q, selected.feature_id, selected.module_id, selected.requirement_key)) &&
+            (status === 'all' || (status === 'attention' ? (q.status === 'open' || q.version_changed) : q.status === status))).map(questionSummary);
+        const key = hash({ projectId, revision: snapshot.revision, feature: input.feature_id ?? null, module: input.module_id ?? null, key: input.requirement_key ?? null, status });
+        return boundedPage(rows, { project_id: projectId, revision: snapshot.revision, status, reads: snapshot.reads }, input, key);
+    }
+    overview(projectId, request) {
+        const input = obj(request, 'overview');
+        fields(input, ['feature_id', 'module_id', 'as_of', 'cursor', 'max_bytes'], [], 'overview');
+        for (const k of ['feature_id', 'module_id'])
+            if (k in input)
+                validId(input[k], k);
+        const { snapshot, data } = this.queryIndex(projectId, 'overview');
+        const index = data;
+        if (index.project_id !== projectId || index.schema_version !== '0.1')
+            fail('CORRUPT_STORE', 'Overview project or schema mismatch.');
+        return queryOverview(index, snapshot.revision, input, snapshot.reads);
     }
     timePlanData(projectId, request) {
         this.project(projectId);

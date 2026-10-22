@@ -1,6 +1,6 @@
 ---
 name: gameplay-relay
-description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前需求、状态与最小上下文，诊断路由缺口，或整理经审核授权的 Memory 变更。适用于已指定 Relay 项目与存储的任务，不代替代码搜索、UE 验证或一般笔记管理。
+description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前需求、状态与最小上下文，进行玩法进度盘点、追踪待确认事项、诊断路由缺口，或整理经审核授权的 Memory 变更。适用于已指定 Relay 项目与存储的任务，不代替代码搜索、UE 验证或一般笔记管理。
 ---
 
 # GameplayRelay
@@ -26,8 +26,8 @@ description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前需�
 
 1. 将用户原始任务原样保存到 Query.raw_task。会话补充范围放 conversation_scope，并记录真实来源。不要用自己的摘要替换用户原话。
 2. task_type 和 requested_action 表达本轮任务，不把分析请求扩大为修改。明确项目放 project_hint；用户原话的 hint 标为 raw_task 并附 quote，推断的标为 inferred。推断不能创造命中依据。
-3. 每次任务入口先调用 ensure-ready；它只在已有有效自动升级政策时执行确定性迁移。没有政策时按返回信息继续兼容读取，需要新格式能力时先准备升级预览和授权请求。迁移后重新获取修订和候选，不能只刷新旧 selection。随后调用 build。只将返回的 `context` 作为执行任务的上下文；Trace 留作诊断，不默认一起塞给后续 Agent。build 只读，不能为了方便让它保存缓存或 Memory。
-4. 根据 context.status、candidates 与 gaps 决定下一步。需要更多候选时，用 Query 0.4 的 candidate_page.next_cursor 保持原查询翻页；用户明确选中后去掉游标，使用 selection 记录本轮选择、真实来源和候选修订，再 build。selection 不是 active_requirement_ref；失效或修订变化后先重新核对，不能自动更新引用掩盖变化。歧义不能靠猜测选中；无证据不伪造 Requirement；失效引用不能复活；冲突保留各方来源。可继续不依赖缺失信息的工作，必要时向用户集中澄清。
+3. 每次任务入口先调用 ensure-ready；它只在已有有效自动升级政策时执行确定性迁移。没有政策时按返回信息继续兼容读取，需要新格式能力时先准备升级预览和授权请求。迁移后重新获取修订和候选，不能只刷新旧 selection。整体进度或交接任务先调用 overview，从项目/Feature 摘要定位本轮范围；具体开发任务随后调用 build。只将返回的 `context` 作为执行任务的上下文；Trace 留作诊断，不默认一起塞给后续 Agent。build 只读，不能为了方便让它保存缓存或 Memory。
+4. 根据 context.status、candidates 与 gaps 决定下一步。需要更多候选时，用 Query 0.5 的 candidate_page.next_cursor 保持原查询翻页；用户明确选中后去掉游标，使用 selection 记录本轮选择、真实来源和候选修订，再 build。selection 不是 active_requirement_ref；失效或修订变化后先重新核对，不能自动更新引用掩盖变化。歧义不能靠猜测选中；无证据不伪造 Requirement；失效引用不能复活；冲突保留各方来源。可继续不依赖缺失信息的工作，必要时向用户集中澄清。
 5. CodePointer 只是线索，修改前核对当前代码。State 中的事实和验证结果须注意时间、适用版本及已知缺口。
 
 一次 build 最多展开一个 Module。跨模块任务分解为用户范围内的独立子任务或先澄清，不通过遍历所有 Module 拼接一份巨型 Context 绕过约束。
@@ -63,14 +63,14 @@ Trace 用于核对路由、读取和裁剪：只对实际检查对象下结论�
 
 0.2 新事件用 recorded_at，Requirement 用 effective_at 与 effective_source_ref，State/Verification 用真实 observed_at，未知填 null。旧 at 不证明生效日期，迁移后出现未知日期/复核缺口时不能报告通过。有真实来源时用 record_requirement_time 补充旧 CR 的未知生效时间。批量补录/纠错使用 time-plan 预览真实日期及证据影响，再 time-prepare 输出新的增量请求，经有效写入授权 append。已知日期纠错要有来源和原因，不换 CR ID、不改 observed_at 或 outcome；结果未知时原生成文件重试。详情见参考，不把日期改成当前时间通过校验。
 
-更新需求用新 CR ID 与 replace_requirement；更新某项进度用新 State ID 与 record_state.replaces，同需求其他独立 State 保留。实测失败可记录 user_tested + failed，验收方式 inspection 不禁止失败。已知问题的处理状态与 verification_status 分开，不能编造不存在的字段。
+更新需求优先使用下节的 change-plan / revise_requirement，由工具生成内部版本；底层 replace_requirement 仍保留兼容。更新某项进度用新 State ID 与 record_state.replaces，同需求其他独立 State 保留。实测失败可记录 user_tested + failed，验收方式 inspection 不禁止失败。已知问题的处理状态与 verification_status 分开，不能编造不存在的字段。
 
 CodePointer 路径变更时用新 ID 与 record_code_pointer.replaces；独立退役用 retire_code_pointer，不改写历史事件。
 
 
 ## 持续修订需求（第一批 v0.3）
 
-使用 Query 0.4。对外追踪 requirement_key，精确历史版本仍用原 id；用户选稳定 key 时放 selection.requirement_key，选精确当前版本时放 requirement_id，不能互换或同时填。先读取当前修订和范围，失效版本不得自动解析成最新版本。inspect 得到的 requirement_key/version_number 是派生只读字段，不回交到旧 record_requirement 负载。
+使用 Query 0.5（包含 0.4 的身份与复核能力）。对外追踪 requirement_key，精确历史版本仍用原 id；用户选稳定 key 时放 selection.requirement_key，选精确当前版本时放 requirement_id，不能互换或同时填。先读取当前修订和范围，失效版本不得自动解析成最新版本。inspect 得到的 requirement_key/version_number 是派生只读字段，不回交到旧 record_requirement 负载。
 
 修改路由词用 change-plan 的 amend_routing；正文、验收和行为变化用 revise_requirement。不要为修路由词替换业务版本，也不要借路由修正修改业务内容。准备稳定 key、expected_version_id、patch、原因和真实来源，先 change-plan 查看全部影响数量与分页；有既有授权时继续 change-prepare --out，再 append。业务版本由工具分配，调用方不手工发明 ID；有效时间未知保留 null。
 
@@ -78,4 +78,17 @@ Context.lifecycle 是既有实现、共同关联和引用的复核摘要。total
 
 旧 State 不写进新版本 current_state。review_prior_work 的 confirmed_applicable 仅表示检查后实现仍适用，新测试必须实际执行再记录；旧 failed、needs_changes 和验证缺口不能因复核通过而隐藏。共同 Decision/Pointer 的 needs_review 表示联合适用性尚未确认。复核、关系登记/退役均需当前版本、原因或规定字段、真实来源与本项目 write_memory 授权；具体操作负载见 references/cli.md。只在实际检查后确认，不能批量默认批准。
 
-关系摘要可跨 Module，但不自动展开另一 Module。文本旧 ID 提示是有限诊断，不会捕捉所有自然语言依赖。本批没有 OpenQuestion 或 overview；不要声称能够做结构化待确认管理或项目整体盘点。持续修订操作和产品格式升级分别报告，不能把格式迁移说成需求版本变化。
+关系摘要可跨 Module，但不自动展开另一 Module。文本旧 ID 提示是有限诊断，不会捕捉所有自然语言依赖。整体盘点和结构化事项见下一节。持续修订操作和产品格式升级分别报告，不能把格式迁移说成需求版本变化。
+
+
+## 整体进度与待确认事项（v0.3.1）
+
+用户问“继续整个玩法”“进度到哪了”“交接”时，先 ensure-ready，再 overview；明确玩法时带 feature，项目级可先查看 Feature 摘要。按问题需要查看一个有界页，再沿 query 下钻。不要直接解析 revisions、拼全部 Module 正文，或创建假的模块/需求存进度快照。盘点只汇总已记录证据，不能代替核对代码，不能把 with_current_state 或 user_tested 当作完成。
+
+从 overview 的需求行继续任务时，selection 还需真实本轮选择来源。已有用户明确范围可继续；机器返回的候选本身不代表用户选中。查询修订变化后重新核对，不能只刷新旧选择。Context 仍最多展开一个 Module。
+
+待确认口径使用独立事项，不混入 verification_status 或冒充验收结论。用 questions 查看相关 open / attention 摘要及来源，Context.questions 提供总数、阻塞数和续查 query。总数大于 shown 时按本轮需要分页；不得因内联未展示而忽略阻塞。仅相关 open 事项阻塞明确的 edit/verify，分析或方案可继续；事项换版后需复核，不能自动关单。
+
+有本项目此类写入授权时，经 change-plan、change-prepare --out、append 新增事项或关闭/撤回/重开；字段与完整例子见 references/cli.md 的“v0.3.1 第二批”。系统填写 recorded_at，提出来源、解决依据必须真实。关闭本身不改变需求、不产生 passed；若口径改变需求，走 revise_requirement，保留事项提出时版本并核对 current_version_id。旧 State 正文里的不确定项只能经审阅转为事项，不自动推断已解决。
+
+盘点返回 as_of 和修订号；验证过期按该时间解释。翻页沿用返回游标，写入后重新开始查询。各计数会重叠，上级事项会作用于子范围；不要相加生成虚假的完成百分比。字段、预算、兼容升级和定点历史读取见同一参考。

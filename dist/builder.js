@@ -1,3 +1,5 @@
+import { dateValue, stateEligibility, assessCriterion } from "./evidence.js";
+import { relevantQuestion } from "./questions.js";
 import { createHash } from 'node:crypto';
 import { RelayError, bytes } from "./model.js";
 import { PROJECTION_VERSION } from "./version.js";
@@ -42,8 +44,8 @@ const choice = (value, choices, label) => {
 export function validateQuery(value) {
     const object = record(value, 'query');
     shape(object, ['schema_version', 'raw_task', 'conversation_scope', 'task_type', 'requested_action', 'project_hint', 'feature_hints', 'module_hints', 'anchors', 'explicit_history_request'], ['active_requirement_ref', 'selection', 'candidate_cursor'], 'query');
-    if (!['0.2', '0.3', '0.4'].includes(object.schema_version))
-        fail('query.schema_version must be 0.2, 0.3 or 0.4');
+    if (!['0.2', '0.3', '0.4', '0.5'].includes(object.schema_version))
+        fail('query.schema_version must be 0.2, 0.3, 0.4 or 0.5');
     if (object.schema_version === '0.2' && ('selection' in object || 'candidate_cursor' in object))
         fail('selection and candidate_cursor require Query 0.3');
     const rawTask = string(object.raw_task, 'query.raw_task');
@@ -92,7 +94,7 @@ export function validateQuery(value) {
     let selection;
     if ('selection' in object) {
         const row = record(object.selection, 'query.selection');
-        shape(row, ['project_id', 'revision', 'source_ref'], ['feature_id', 'module_id', 'requirement_id', ...(object.schema_version === '0.4' ? ['requirement_key'] : [])], 'query.selection');
+        shape(row, ['project_id', 'revision', 'source_ref'], ['feature_id', 'module_id', 'requirement_id', ...(['0.4', '0.5'].includes(object.schema_version) ? ['requirement_key'] : [])], 'query.selection');
         const identity = (v, label) => { const id = string(v, label); if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(id))
             fail(`${label} must be a stable ID`); return id; };
         selection = { project_id: identity(row.project_id, 'selection.project_id'), revision: string(row.revision, 'selection.revision'), source_ref: source(row.source_ref, 'selection.source_ref') };
@@ -142,12 +144,6 @@ const matches = (text, terms) => [...new Set(terms.filter(term => mentions(text,
 const labelTerms = (item) => [item.id, item.name, ...item.terms];
 const shortContinuation = (text) => [...text].length <= 80 && /继续|接着|上述|刚才|之前那个|这个|那个|上面|\b(?:continue|that|this|it)\b/iu.test(text);
 const sortId = (rows) => [...rows].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-const dateValue = (value) => {
-    if (!value || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(value))
-        return null;
-    const time = Date.parse(value);
-    return Number.isFinite(time) && new Date(time).toISOString().slice(0, 19) === value.slice(0, 19) ? time : null;
-};
 export function build(input) {
     const query = validateQuery(input.query);
     const limit = input.budgetBytes ?? 20_000;
@@ -159,7 +155,7 @@ export function build(input) {
     const entries = [];
     let cursorUsed = false;
     const context = {
-        schema_version: query.schema_version === '0.4' ? '0.2' : '0.1', status: 'incomplete',
+        schema_version: query.schema_version === '0.5' ? '0.3' : query.schema_version === '0.4' ? '0.2' : '0.1', status: 'incomplete',
         scope: { project_id: input.project.id, feature_id: null, module_id: null },
         candidates: [], task_constraints: query.raw_task, current_requirements: [], current_state: [], decision_refs: [], code_pointers: [], gaps: [],
     };
@@ -179,6 +175,10 @@ export function build(input) {
             const removed = context.code_pointers.pop();
             trace('budget', removed.id, 'excluded', 'Optional code pointer removed to fit the byte budget');
         }
+        while (bytes(context) > limit && context.questions?.items.length) {
+            context.questions.items.pop();
+            context.questions.shown = context.questions.items.length;
+        }
         while (bytes(context) > limit && context.lifecycle?.items.length) {
             context.lifecycle.items.pop();
             context.lifecycle.shown = context.lifecycle.items.length;
@@ -195,6 +195,7 @@ export function build(input) {
             context.candidates = [];
             delete context.candidate_page;
             delete context.lifecycle;
+            delete context.questions;
             context.gaps = [{ code: 'budget_limit', message: `Essential context requires ${required} bytes; increase budget or narrow the task.`, blocking: true }];
             if (bytes(context) > limit)
                 throw new RelayError('budget_too_small', `Budget ${limit} cannot fit the minimal diagnostic context (${bytes(context)} bytes)`);
@@ -202,7 +203,7 @@ export function build(input) {
         return {
             context,
             trace: {
-                schema_version: '0.1', rules_version: 'router-0.3.0', revision: input.revision,
+                schema_version: '0.1', rules_version: 'router-0.3.1', revision: input.revision,
                 query_hash: createHash('sha256').update(stable(query)).digest('hex'), entries,
                 reads: [...(input.reads ?? [])], budget: { limit_bytes: limit, used_bytes: bytes(context), token_count: null },
             },
@@ -404,7 +405,7 @@ export function build(input) {
     }
     const module = modules[0];
     if (!module) {
-        gap('missing_module', 'No unambiguous Module evidence; shared entities or inferred hints are insufficient');
+        gap('missing_module', 'No unambiguous Module evidence; use overview for Feature progress, or select a Module explicitly');
         return finish();
     }
     context.scope.module_id = module.id;
@@ -465,7 +466,7 @@ export function build(input) {
         trace('active_requirement_ref', chosen.id, 'included', 'Short continuation has no conflicting explicit route or competing Requirement evidence');
     }
     if (chosen) {
-        if (query.schema_version === '0.4')
+        if (['0.4', '0.5'].includes(query.schema_version))
             context.current_requirements.push(chosen);
         else {
             const { requirement_key: _key, version_number: _version, ...legacy } = chosen;
@@ -476,9 +477,9 @@ export function build(input) {
             const pending = lifecycleItems.filter(item => item.status === 'needs_review').length;
             const previousVersion = manifest.requirement_versions?.find(v => v.id === chosen.id)?.replaces;
             const visibleItems = lifecycleItems.filter(i => i.kind !== 'prior_work' || i.from_version_id === previousVersion).slice(0, 3);
-            if (query.schema_version === '0.4')
+            if (['0.4', '0.5'].includes(query.schema_version))
                 context.lifecycle = { items: visibleItems, total: lifecycleItems.length, shown: visibleItems.length, pending, query: { feature_id: feature.id, module_id: module.id, requirement_key: chosen.requirement_key } };
-            gap('lifecycle_review', `${lifecycleItems.length} lifecycle items (${pending} pending); run reviews for this Module. Prior work never establishes current verification.${query.schema_version === '0.4' ? '' : ' Use Query 0.4 for summaries.'}`, false);
+            gap('lifecycle_review', `${lifecycleItems.length} lifecycle items (${pending} pending); run reviews for this Module. Prior work never establishes current verification.${['0.4', '0.5'].includes(query.schema_version) ? '' : ' Use Query 0.4 for summaries.'}`, false);
             if (lifecycleItems.some(i => i.kind === 'prior_work' && i.outcomes?.includes('failed')))
                 gap('prior_verification_failed', 'Prior versions recorded test failures; review their impact without treating them as current passing verification.', false);
         }
@@ -493,9 +494,8 @@ export function build(input) {
             trace('state', state.id, 'excluded', 'State does not belong to the selected Requirement (or a Module-level bug fallback)');
             continue;
         }
-        const observed = dateValue(state.observed_at);
-        const expiry = state.valid_until === undefined ? null : dateValue(state.valid_until);
-        if (state.observed_at === null) {
+        const eligibility = stateEligibility(state, chosen, now);
+        if (eligibility === 'unknown') {
             context.current_state.push(state);
             trace('state', state.id, 'included', 'Observation time unknown; fact retained without verification eligibility');
             gap('unknown_observation_time', `State ${state.id} has an unknown observation date; preserve the fact but do not claim verified completion`, false, state.source_ref);
@@ -503,16 +503,16 @@ export function build(input) {
                 gap('verification_failed', `State ${state.id} records a failure with unknown observation time`, false, state.source_ref);
             continue;
         }
-        if (chosen?.effective_at && observed !== null && observed < Date.parse(chosen.effective_at)) {
+        if (eligibility === 'stale') {
             gap('stale_state_evidence', `State ${state.id} predates the requirement effective date`, false, state.source_ref);
             continue;
         }
-        if (observed === null || observed > now || (state.valid_until !== undefined && expiry === null)) {
+        if (eligibility === 'invalid') {
             gap('invalid_state_evidence', `State ${state.id} has an invalid or future evidence timestamp`, false, state.source_ref);
             trace('state', state.id, 'excluded', 'Invalid or future evidence timestamp');
             continue;
         }
-        if (expiry !== null && expiry <= now) {
+        if (eligibility === 'expired') {
             gap('expired_state_evidence', `State ${state.id} expired and cannot establish current facts or passing verification`, false, state.source_ref);
             trace('state', state.id, 'excluded', 'State evidence expired');
             continue;
@@ -536,42 +536,10 @@ export function build(input) {
         if (chosen.effective_at === null)
             gap('unknown_requirement_effective_time', `Requirement ${chosen.id} has no sourced effective date; old dates were preserved without inferring when this version became effective`, false, chosen.source_ref);
         for (const criterion of chosen.acceptance) {
-            const results = [];
-            for (const state of usableStates)
-                for (const result of state.verification.filter(item => item.criterion_id === criterion.id)) {
-                    const time = dateValue(result.observed_at);
-                    if (result.observed_at === null) {
-                        gap('unknown_verification_time', `Criterion ${criterion.id} has an unknown test date; completion needs recheck`, false, result.source_ref);
-                        if (result.outcome === 'failed')
-                            gap('verification_failed', `Criterion ${criterion.id} records a failure at an unknown date`, false, result.source_ref);
-                        continue;
-                    }
-                    if (chosen.effective_at && time !== null && time < Date.parse(chosen.effective_at)) {
-                        gap('stale_verification_evidence', `Criterion ${criterion.id} predates this requirement version`, false, result.source_ref);
-                        continue;
-                    }
-                    if (time === null || time > now) {
-                        gap('invalid_verification_evidence', `Criterion ${criterion.id} has an invalid or future verification timestamp`, false, result.source_ref);
-                        continue;
-                    }
-                    const reliable = chosen.effective_at !== null && !['needs_recheck', 'unknown', 'implemented_unverified'].includes(state.verification_status);
-                    results.push({ result, state, time, reliable });
-                }
-            const latestTime = Math.max(-Infinity, ...results.map(row => row.time));
-            const latest = results.filter(row => row.time === latestTime);
-            if (!latest.length)
-                gap('verification_not_run', `Criterion ${criterion.id} has no current valid verification result; do not claim completion`, false, criterion.source_ref);
-            else if (new Set(latest.map(row => row.result.outcome)).size > 1) {
+            const result = assessCriterion(criterion, chosen, usableStates, now);
+            context.gaps.push(...result.gaps);
+            if (result.conflict)
                 context.status = 'conflict';
-                gap('verification_conflict', `Criterion ${criterion.id} has contradictory equally recent verification results`, true, criterion.source_ref);
-            }
-            else if (latest.some(row => !row.reliable) && latest[0].result.outcome === 'passed') {
-                gap('verification_needs_recheck', `Criterion ${criterion.id} has a recent pass in unverified or stale state; recheck it and do not claim completion`, false, latest[0].result.source_ref);
-                gap('verification_not_run', `Criterion ${criterion.id} has no current reliable passing verification; older passes cannot override the latest state`, false, criterion.source_ref);
-            }
-            else if (latest[0].result.outcome !== 'passed') {
-                gap(`verification_${latest[0].result.outcome}`, `Criterion ${criterion.id} is ${latest[0].result.outcome}; do not claim completion`, false, latest[0].result.source_ref);
-            }
         }
         for (const decision of sortId(memory.decision_refs)) {
             const related = decision.lifecycle === 'active' && decision.requirement_ids.includes(chosen.id);
@@ -585,6 +553,17 @@ export function build(input) {
             if (related)
                 context.code_pointers.push(pointer);
         }
+    }
+    const relatedQuestions = [...(manifest.scope_questions ?? []), ...(memory.questions ?? [])].filter(q => (q.status === 'open' || q.version_changed) && relevantQuestion(q, feature.id, module.id, chosen?.requirement_key));
+    if (relatedQuestions.length) {
+        const blocking = relatedQuestions.filter(q => q.status === 'open' && q.blocks_actions.some(a => a === query.requested_action)).length;
+        if (query.schema_version === '0.5')
+            context.questions = { items: relatedQuestions.slice(0, 3), total: relatedQuestions.length, shown: Math.min(3, relatedQuestions.length), blocking, query: { feature_id: feature.id, module_id: module.id, ...(chosen?.requirement_key ? { requirement_key: chosen.requirement_key } : {}), status: 'attention' } };
+        gap('pending_questions', `${relatedQuestions.length} relevant questions; ${blocking} block ${query.requested_action}. Use questions with the selected scope${query.schema_version === '0.5' ? '' : '; Query 0.5 returns summaries'}.`, blocking > 0);
+        if (relatedQuestions.some(q => q.version_changed))
+            gap('question_version_changed', 'Linked requirements changed after questions were last reviewed; retained questions and conclusions need recheck.', false);
+        if (blocking && context.status !== 'conflict')
+            context.status = 'incomplete';
     }
     for (const state of context.current_state)
         if (state.conflicts_with?.length) {

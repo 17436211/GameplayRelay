@@ -22,6 +22,8 @@ Usage: node dist/cli.js <command> [options]
   change-plan   --store DIR --project ID --input FILE
   change-prepare --store DIR --project ID --input FILE --out FILE
   reviews       --store DIR --project ID --input FILE
+  questions     --store DIR --project ID [--input FILE]
+  overview      --store DIR --project ID [--input FILE | --feature ID --module ID --as-of UTC --cursor CURSOR --max-bytes N]
   time-plan     --store DIR --project ID --input FILE
   time-prepare  --store DIR --project ID --input FILE --out FILE
   project-plan  --store DIR --project ID --input FILE
@@ -58,6 +60,7 @@ export function run(argv: string[]): unknown {
     register: ['store','project','workspace'], list: ['store','include-unregistered'],
     compatibility: ['store','project'], 'ensure-ready': ['store','project'], 'upgrade-plan': ['store','project'],
     upgrade: ['store','project','input'], 'upgrade-policy': ['store','project','input'], 'rollback-upgrade': ['store','project','input'],
+    questions:['store','project','input'],overview:['store','project','input','feature','module','as-of','cursor','max-bytes'],
     'change-plan':['store','project','input'], 'change-prepare':['store','project','input','out'], reviews:['store','project','input'],
     'time-plan': ['store','project','input'], 'time-prepare': ['store','project','input','out'],
     'project-plan': ['store','project','input'], 'project-apply': ['store','project','input'],
@@ -110,6 +113,12 @@ export function run(argv: string[]): unknown {
   if (command === 'upgrade') return store.upgrade(projectId, readJSON(required('input')));
   if (command === 'upgrade-policy') return store.configureUpgrade(projectId, readJSON(required('input')));
   if (command === 'rollback-upgrade') return store.rollbackUpgrade(projectId, readJSON(required('input')));
+  if(command==='questions')return store.questions(projectId,flags.input?readJSON(flags.input):{});
+  if(command==='overview'){
+    const aliases={'feature':'feature_id','module':'module_id','as-of':'as_of','cursor':'cursor','max-bytes':'max_bytes'};
+    if(flags.input&&Object.keys(aliases).some(k=>flags[k]))throw new RelayError('invalid_arguments','Use either an input file or overview flags.');
+    const request=flags.input?readJSON(flags.input):Object.fromEntries(Object.entries(aliases).filter(([k])=>flags[k]).map(([k,v])=>[v,k==='max-bytes'?Number(flags[k]):flags[k]]));return store.overview(projectId,request);
+  }
   if(command==='change-plan') return store.planChange(projectId,readJSON(required('input')));
   if(command==='reviews') return store.reviews(projectId,readJSON(required('input')));
   if(command==='change-prepare'){

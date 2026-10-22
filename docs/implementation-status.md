@@ -1,4 +1,29 @@
-# GameplayRelay v0.3.0 第一批验证记录
+# GameplayRelay v0.3.1 第二批验证记录
+
+日期：2026-10-22，Linux / Node.js v24.19.0。基于 PR #3 第一批源码（远端 357d02883c645b93c18f8bff5dc61eb135dffb1a，树 5a6362269cdec4ac47387da528be261c892b0058）。本批补齐正式待确认事项与跨模块概览。没有修改正式 Memory，没有执行 UE 业务验收，没有合并 PR #1 或发布 ZIP。
+
+## 本批交付
+
+- 独立事项支持项目、Feature、Module、稳定需求范围；提出、解决、撤回和重开均追加有来源的事件。需求替换后事项保留，关闭结论也会标记版本变化待复核。关闭不修改 CR 或生成验证通过。
+- questions 返回有界摘要和分页；Query 0.5 / Context 0.3 内联最多 3 条相关事项，同时保留完整数量、阻塞数及续查入口。仅 open 且明确阻塞本轮 edit/verify 的事项影响可执行状态；分析仍可进行。旧查询也收到阻塞 gap。
+- overview 按项目 → Feature → Module → 当前需求分层查询，默认 16 KiB / 最多 20 行，不读 Module 文件及历史正文。独立列出当前 State、验证失败/未验证、复核和待确认数量，不输出完成百分比。祖先事项作用于子范围，不能把子范围计数相加。
+- Builder 与 overview 共用证据和时间判定；游标固定 revision、scope、as_of，写入后失效。as_of 只评估当前修订证据，不重建过去的 Memory。
+- CLI 0.3.1 / memory-0.3.1；从原版 0.1、0.2.1、0.2.2、0.3.0 升级，保留原业务事件、ID、来源与日期。新增两份校验索引，沿用写锁、原子发布、备份、旧 CLI 拒绝和新写入后回滚保护。
+- CLI、Skill、引用文档、dist 和升级说明已同步。用户一周使用反馈另存 usage-feedback-022.md；Decision 作用域、路由消歧、代码变更提示、通用写入助手、gap 降噪仍为后续范围。
+
+## 自动化验证
+
+`npm run check`：137 项，136 通过、0 失败、1 项 Windows 原生集成跳过。新增 12 项覆盖事项生命周期、原子失败、身份冲突、跨范围/越权拒绝、关闭结论换版复核、内联之外的阻塞、旧查询兼容、祖先事项计数、8 模块及 80 条新增合成 CR、分页预算、证据过期/冲突/失败、原版 0.3.0 升级与回滚、旧 CLI 拒绝、索引损坏/容量拒绝、编译 CLI 的 plan/prepare/append 流程。
+
+`npm run check:skill`、skill-creator `quick_validate.py`、`npm run demo` 和 `git diff --check` 通过。固定旧版本 fixture 保留来源提交和 SHA-256；不把 Windows 跳过计作通过。
+
+## 本批 Skill 独立操作
+
+按 skill-creator 指引，仅给新 Agent 产品 Skill 与隔离 task.json。实际执行 20 次 CLI 操作，全部退出码 0，完成升级、玩法概览、提出事项、解决、重开及验证上下文恢复。最终 verify 为 incomplete，保留待确认阻塞、未知生效时间、旧实现复核和当前验收缺口，没有把 CLI 成功当作业务通过。
+
+主执行方另行核对原 9 条事件 canonical 内容完全未变，仅追加系统兼容护栏及 3 条事项事件；未新增 State/验收结果。原始日志：docs/validation/questions-overview-skill-run.json。此合成演练不代替正式 Memory 副本试用或 Windows / UE 验收。
+
+## 先前 v0.3.0 第一批验证记录
 
 日期：2026-10-20，Linux / Node.js v24.19.0。基线为 PR #1 的 v0.2.2（3ef9a1458e2afc1c352ac176cb062156b17556ac），支线 feat/requirement-lifecycle-and-overview。本批覆盖原问题 3/4/5；待确认事项与跨 Module overview 留在第二批。没有修改正式 Memory，没有执行 UE 业务验收，也没有发布新版 ZIP。
 
