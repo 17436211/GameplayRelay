@@ -210,13 +210,15 @@ test('Windows portable product survives relocation without installed Node, npm o
       const plan = invoke('upgrade-plan');
       assert.equal(plan.base_revision, written.revision);
       assert.equal(plan.required_entry.cli_version, version);
-      assert.equal(resolve(plan.required_entry.cli_path), resolve(cli));
+      assert.equal(realpathSync.native(plan.required_entry.cli_path), realpathSync.native(cli));
+      const bundledPlan = successJSON(launchers[0].invoke(['upgrade-plan', ...projectArgs]));
+      assert.equal(plan.plan_id, bundledPlan.plan_id, 'Launchers for the same CLI must produce the same migration plan.');
       assert.equal(snapshotFiles(memory), before);
       const authorization = writeRequest.authorization;
       const upgraded = invoke('upgrade', '--input', input('升级 请求', {
         base_revision: plan.base_revision, plan_id: plan.plan_id,
         authorization: { ...authorization, action: 'upgrade_memory' },
-        entry_confirmation: { ...plan.required_entry, source_ref: authorization.source_ref },
+        entry_confirmation: { ...plan.required_entry, cli_path: cli, source_ref: authorization.source_ref },
       }));
       assert.equal(upgraded.revision, plan.target_revision);
       assert.ok(upgraded.backup_id);

@@ -620,7 +620,8 @@ export class Store {
     for (const [id, versions] of compiled.history) if (canonical(readEnvelope(path.join(dir,'history',`${id}.json`))) !== canonical(versions)) fail('CORRUPT_STORE', 'Stored history differs from the event-derived view.');
   }
   cliEntry() {
-    return {cli_version:CLI_VERSION, cli_path:fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './cli.ts' : './cli.js', import.meta.url))};
+    const entry = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './cli.ts' : './cli.js', import.meta.url));
+    return {cli_version:CLI_VERSION, cli_path:comparablePath(entry)};
   }
   private confirmEntry(value: unknown, savedPolicy = false): EntryConfirmation {
     const expected = this.cliEntry();
@@ -628,9 +629,11 @@ export class Store {
     const entry = obj(value,'entry_confirmation'); fields(entry,['cli_version','cli_path','source_ref'],['cli_version','cli_path','source_ref'],'entry_confirmation');
     source(entry.source_ref,'entry_confirmation.source_ref'); str((entry.source_ref as SourceRef).quote,'entry confirmation quote',20000);
     const version = str(entry.cli_version,'cli_version',40); const location = str(entry.cli_path,'cli_path',4000);
-    const samePath = process.platform === 'win32' ? location.toLowerCase() === expected.cli_path.toLowerCase() : location === expected.cli_path;
+    const samePath = path.isAbsolute(location) && (process.platform === 'win32'
+      ? comparablePath(safePath(location)).toLowerCase() === expected.cli_path.toLowerCase()
+      : location === expected.cli_path);
     const versionOK = /^\d+\.\d+\.\d+$/.test(version) && (savedPolicy ? compareVersions(version, '0.2.2') >= 0 && compareVersions(version,CLI_VERSION) <= 0 : version === CLI_VERSION);
-    if (!path.isAbsolute(location) || !samePath || !versionOK) throw new RelayError('ENTRY_NOT_CONFIRMED','Confirmation does not match this CLI installation. Switch the usual Agent/Skill entry and verify again.',{required_entry:expected});
+    if (!samePath || !versionOK) throw new RelayError('ENTRY_NOT_CONFIRMED','Confirmation does not match this CLI installation. Switch the usual Agent/Skill entry and verify again.',{required_entry:expected});
     return entry as EntryConfirmation;
   }
   compatibility(projectId: string) {
