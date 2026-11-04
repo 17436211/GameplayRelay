@@ -1,3 +1,4 @@
+import { planSessionReview, prepareReviewChange, prepareReviewWithdrawal } from './session-review.ts';
 import {discover as discoverMemory, candidate} from './discovery.ts';
 import {resume as resumeMemory} from './resume.ts';
 import {fileHash} from './code-baseline.ts';
@@ -861,6 +862,16 @@ export class Store {
     const {snapshot,index,read}=this.memoryReader(projectId);const missing=selected.filter(id=>!index.rows.some(r=>r.id===id));
     const rows=selected.filter(id=>!missing.includes(id)).map(read);
     return boundedPage(rows,{schema_version:'0.1',project_id:projectId,revision:snapshot.revision,missing,reads:snapshot.reads}, {...input,max_bytes:input.max_bytes??20000},hash({revision:snapshot.revision,ids:selected}));
+  }
+  sessionReview(projectId: string, input: unknown) {
+    const { snapshot, index } = this.memoryReader(projectId);
+    return planSessionReview(snapshot.project, { revision: snapshot.revision!, rows: index.rows }, input);
+  }
+  prepareSessionReview(projectId: string, input: unknown, withdraw = false) {
+    const { snapshot, index } = this.memoryReader(projectId);
+    const memory = { revision: snapshot.revision!, rows: index.rows };
+    const request = withdraw ? prepareReviewWithdrawal(memory, input) : prepareReviewChange(snapshot.project, memory, input);
+    return this.prepare(projectId, request);
   }
   tasks(projectId:string,request:unknown){
     const input=obj(request,'tasks');fields(input,['status','cursor','max_bytes'],[],'tasks');if(input.status!==undefined)member(input.status,['active','paused','completed','all'],'status');

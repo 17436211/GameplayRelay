@@ -23,4 +23,6 @@
 
 本地位置和消息约定参考 [Anthropic 的 Claude Code 会话读取示例](https://platform.claude.com/cookbook/claude-agent-sdk-05-building-a-session-browser)。当前测试使用合成 JSONL，覆盖 CRLF、中文路径和文本、角色隔离、增量续读、缺失和异常来源、会话/项目错配；尚未在用户本机验证 VS Code 插件的实际保留范围或格式。
 
-下一步用有意漏记、后续纠正和互相冲突的样本实现手动回顾：对照来源与当前记录，输出带出处的候选，不把 Agent 建议写成已确认决定。随后验收重复回顾不重复补录，以及保留历史、追溯和撤回。后台调度、个人偏好和 Skill 自修改不在第二批范围内。
+手动回顾使用 `session-review`、`session-review-prepare` 和 `session-review-withdraw`，调用见 [参考](../skills/gameplay-relay/references/session-review.md)。回顾从源文件开头读取有界快照，跨页核对，不以首屏结果批准写入；来源内容或 Memory 修订变化会使批准的计划失效。按主题和文本比较，异义、同义以及隐含更正仍需人工核对。补录沿用既有决定、待确认、授权和原子 append，撤回保存追加事件，不迁移数据格式。
+
+后台调度、个人偏好和 Skill 自修改不在第二批范围内。

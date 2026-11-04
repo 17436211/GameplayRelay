@@ -1,3 +1,4 @@
+import { planSessionReview, prepareReviewChange, prepareReviewWithdrawal } from "./session-review.js";
 import { discover as discoverMemory, candidate } from "./discovery.js";
 import { resume as resumeMemory } from "./resume.js";
 import { fileHash } from "./code-baseline.js";
@@ -1450,6 +1451,16 @@ export class Store {
         const missing = selected.filter(id => !index.rows.some(r => r.id === id));
         const rows = selected.filter(id => !missing.includes(id)).map(read);
         return boundedPage(rows, { schema_version: '0.1', project_id: projectId, revision: snapshot.revision, missing, reads: snapshot.reads }, { ...input, max_bytes: input.max_bytes ?? 20000 }, hash({ revision: snapshot.revision, ids: selected }));
+    }
+    sessionReview(projectId, input) {
+        const { snapshot, index } = this.memoryReader(projectId);
+        return planSessionReview(snapshot.project, { revision: snapshot.revision, rows: index.rows }, input);
+    }
+    prepareSessionReview(projectId, input, withdraw = false) {
+        const { snapshot, index } = this.memoryReader(projectId);
+        const memory = { revision: snapshot.revision, rows: index.rows };
+        const request = withdraw ? prepareReviewWithdrawal(memory, input) : prepareReviewChange(snapshot.project, memory, input);
+        return this.prepare(projectId, request);
     }
     tasks(projectId, request) {
         const input = obj(request, 'tasks');

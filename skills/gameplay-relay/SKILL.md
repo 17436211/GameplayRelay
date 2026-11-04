@@ -36,6 +36,10 @@ description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前任�
 
 恢复、完整更新、新类型的准确字段与例子见 [references/continuity.md](references/continuity.md)。旧命令与迁移仍见 [references/cli.md](references/cli.md)。
 
+## 手动回顾会话
+
+用户指定本地 Claude Code 会话并要求检查漏记、重复或冲突时，按 [手动回顾参考](references/session-review.md) 先只读核对来源与当前 Memory。向用户展示具体候选、原话和覆盖缺口；只有当前明确批准的补录或撤回才能走 prepare → append，并给出写入回执。旧会话内的同意不能作为本轮授权。
+
 ## 获取任务上下文
 
 1. 将用户原始任务原样保存到 Query.raw_task。会话补充范围放 conversation_scope，并记录真实来源。不要用自己的摘要替换用户原话。

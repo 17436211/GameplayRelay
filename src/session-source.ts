@@ -32,7 +32,7 @@ type Actor = 'user' | 'assistant' | 'tool';
 type Evidence = {
   actor: Actor; message_id: string; parent_message_id: string | null; at: string | null;
   byte_start: number; byte_end: number; record_sha256: string; content_sha256: string;
-  source_ref: { uri: string; anchor: string }; excerpt: string; excerpt_truncated: boolean;
+  source_ref: { uri: string; anchor: string }; excerpt: string; excerpt_truncated: boolean; partial_content: boolean;
 };
 const reservedText = /<(?:local-command-[\w-]+|command-(?:name|message|args)|system-reminder)(?:\s|>)/iu;
 
@@ -68,7 +68,7 @@ export function readClaudeSession(project: Project, request: unknown) {
   try { stat = lstatSync(target, { bigint: true }); }
   catch (error) {
     if (!['ENOENT', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-    return { ...result, status: 'unavailable', coverage, evidence, checkpoint: cursor, gap: 'source_unavailable' };
+    return { ...result, status: 'unavailable', coverage, evidence, checkpoint: cursor, page_sha256: null, gap: 'source_unavailable' };
   }
   if (!stat.isFile()) return fail('INVALID_SESSION_SOURCE', 'Source must be a regular file, with no symlink at the file.');
   const fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
@@ -129,7 +129,8 @@ export function readClaudeSession(project: Project, request: unknown) {
       const toolResults = blocks.filter(b => b?.type === 'tool_result');
       const toolEnvelope = toolResults.length > 0 || row.toolUseResult !== undefined || row.sourceToolAssistantUUID !== undefined;
       const text = blocks.flatMap(b => b?.type === 'text' && typeof b.text === 'string' && !reservedText.test(b.text) ? [b.text] : []);
-      if (blocks.some(b => !b || b.type !== 'text' || typeof b.text !== 'string' || reservedText.test(b.text))) coverage.partial_content_lines++;
+      const partial_content = blocks.some(b => !b || b.type !== 'text' || typeof b.text !== 'string' || reservedText.test(b.text));
+      if (partial_content) coverage.partial_content_lines++;
       const recordSha = digest(bytes);
       const add = (actor: Actor, value: string) => {
         const preview = [...value].slice(0, 400).join('');
@@ -137,7 +138,7 @@ export function readClaudeSession(project: Project, request: unknown) {
           actor, message_id: messageId, parent_message_id: typeof row.parentUuid === 'string' && ID.test(row.parentUuid) ? row.parentUuid : null,
           at: typeof row.timestamp === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(row.timestamp) && row.timestamp.length <= 40 ? row.timestamp : null,
           byte_start: lineStart, byte_end: start + index, record_sha256: recordSha, content_sha256: digest(value),
-          source_ref: { uri: sourceRef, anchor: `${messageId}:${actor}` }, excerpt: preview, excerpt_truncated: preview.length < value.length,
+          source_ref: { uri: sourceRef, anchor: `${messageId}:${actor}` }, excerpt: preview, excerpt_truncated: preview.length < value.length, partial_content,
         });
       };
       // Tool results often travel inside "user" envelopes. Never treat mixed user text as a human confirmation.
@@ -154,6 +155,6 @@ export function readClaudeSession(project: Project, request: unknown) {
     if (after.size < opened.size || (after.size === opened.size && after.mtimeNs !== opened.mtimeNs))
       return fail('SESSION_SOURCE_CHANGED', 'The source changed while being read; retry the same checkpoint.');
     const status = gap ? 'incomplete' : coverage.byte_end < size ? 'more' : 'end_of_snapshot';
-    return { ...result, status, coverage, evidence, checkpoint, gap };
+    return { ...result, status, coverage, evidence, checkpoint, page_sha256: digest(page.subarray(0, index)), gap };
   } finally { closeSync(fd); }
 }

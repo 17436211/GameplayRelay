@@ -278,6 +278,28 @@ test('Windows portable product survives relocation without installed Node, npm o
         invoke, input, output: name => join(inputs, `${name}.json`), query: rawQuery,
         authorization, revision: appended.revision, selectedTask: task.id,
       });
+      // The relocated runtime also reads and reviews a selected session without a network or SDK.
+      const session_id = 'portable-review-fixture', file = join(inputs, `${session_id}.jsonl`);
+      const quote = '确认：便携回顾：保留实际原话作为补录证据';
+      writeFileSync(file, JSON.stringify({
+        type: 'user', uuid: 'portable-user', sessionId: session_id, cwd: workspace,
+        message: { role: 'user', content: quote },
+      }) + '\r\n', { flag: 'wx' });
+      const selectedSource = { file, session_id };
+      const unchanged = snapshotFiles(memory);
+      const review = invoke('session-review', '--input', input('会话回顾 输入', selectedSource));
+      const candidate = review.candidates[0];
+      assert.equal(candidate.status, 'missing');
+      assert.equal(candidate.source_ref.quote, quote);
+      const out = join(inputs, '回顾补录 输出.json');
+      invoke('session-review-prepare', '--input', input('确认补录 输入', {
+        source: selectedSource, review_id: review.review_id, candidate_id: candidate.id,
+        request_id: 'portable-review', authorization,
+      }), '--out', out);
+      assert.equal(snapshotFiles(memory), unchanged);
+      assert.equal(invoke('append', '--input', out).changed, true);
+      assert.equal(invoke('append', '--input', out).changed, false);
+      assert.ok(invoke('resume').required_records.some((r: { id: string }) => r.id === candidate.record_id));
     });
   }
 
