@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -171,6 +171,17 @@ test('Windows portable product survives relocation without installed Node, npm o
       assert.equal(result.context.status, 'ready');
       assert.equal(result.context.task_constraints, rawQuery.raw_task, 'Native launchers must preserve Unicode JSON output.');
       assert.equal(result.context.current_requirements.length, 1);
+      const canonicalNested = realpathSync.native(nested);
+      const sameWorkspace = successJSON(launcher.invoke(['build', '--store', memory, '--workspace', canonicalNested, '--query', queryInput]));
+      assert.equal(sameWorkspace.context.scope.project_id, projectId, 'Long and short paths must resolve to the same project.');
+      if (canonicalNested.toLowerCase() !== nested.toLowerCase()) {
+        const duplicate = launcher.invoke(['register', '--store', memory, '--project', 'duplicate-binding', '--workspace', realpathSync.native(workspace)]);
+        assert.equal(duplicate.status, 1);
+        assert.equal(JSON.parse(duplicate.stdout).error.code, 'PROJECT_ALREADY_BOUND');
+        const overlap = launcher.invoke(['register', '--store', join(nested, 'uncreated-memory'), '--project', 'overlap', '--workspace', realpathSync.native(workspace)]);
+        assert.equal(overlap.status, 1);
+        assert.equal(JSON.parse(overlap.stdout).error.code, 'STORE_OVERLAPS_WORKSPACE');
+      }
       assert.equal(result.trace.budget.used_bytes, Buffer.byteLength(JSON.stringify(result.context), 'utf8'));
       assert.ok(result.trace.reads.filter((target: string) => target.includes(`${sep}modules${sep}`)).length <= 1);
       assert.ok(result.trace.reads.every((target: string) => !target.includes(`${sep}history${sep}`) && !target.endsWith('events.json')));

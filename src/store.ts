@@ -329,8 +329,25 @@ function safePath(target: string): string {
   }
   return absolute;
 }
+// Call after safePath has rejected links. Windows hosts can spell the same
+// directory with a short name or its long name, including in a missing path's parent.
+function comparablePath(target: string): string {
+  if (process.platform !== 'win32') return target;
+  let cursor = target; const suffix: string[] = [];
+  for (;;) {
+    try { return path.join(fs.realpathSync.native(cursor), ...suffix.reverse()); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return target;
+    suffix.push(path.basename(cursor)); cursor = parent;
+  }
+}
 function within(a: string, b: string): boolean {
-  const relative = path.relative(a, b); return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+  const relative = path.relative(comparablePath(a), comparablePath(b));
+  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+}
+function sameWorkspace(a: string, b: string): boolean {
+  return comparablePath(a).toLowerCase() === comparablePath(b).toLowerCase();
 }
 function readJSON(target: string): unknown {
   safePath(target);
@@ -398,10 +415,10 @@ export class Store {
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') fail('REGISTRY_LOCKED', 'Project registry is locked by another operation. Existing locks are never stolen.'); throw error; }
     const temporary = path.join(dir, `.binding-${token}.json`);
     try {
-      const registered = this.list(true); const existing = registered.find(p => p.registered !== false && p.workspace.toLowerCase() === location.toLowerCase());
+      const registered = this.list(true); const existing = registered.find(p => p.registered !== false && sameWorkspace(p.workspace, location));
       if (existing && existing.id !== id) fail('PROJECT_ALREADY_BOUND', `Workspace is already bound to ${existing.id}.`);
       if (registered.some(p => p.id !== id && p.id.toLowerCase() === id.toLowerCase())) fail('PROJECT_ALREADY_BOUND', 'Project identifiers may not differ only in case.');
-      if (fs.existsSync(path.join(dir, 'binding.json'))) { const p = this.project(id); if (p.workspace.toLowerCase() !== location.toLowerCase()) fail('PROJECT_ALREADY_BOUND', `Project ${id} is already bound to another workspace.`); return p; }
+      if (fs.existsSync(path.join(dir, 'binding.json'))) { const p = this.project(id); if (!sameWorkspace(p.workspace, location)) fail('PROJECT_ALREADY_BOUND', `Project ${id} is already bound to another workspace.`); return p; }
       fs.mkdirSync(dir, { recursive: true }); const project = { id, workspace: location };
       writeJSON(temporary, project); fs.renameSync(temporary, path.join(dir, 'binding.json')); flushDir(dir); flushDir(path.dirname(dir));
       return project;
@@ -424,8 +441,9 @@ export class Store {
       const location = safePath(workspace); const matches = this.list().filter(p => within(p.workspace, location));
       if (matches.length === 1) return matches[0];
       if (matches.length > 1) {
-        matches.sort((a,b) => b.workspace.length - a.workspace.length);
-        if (matches[0].workspace.length === matches[1].workspace.length) fail('AMBIGUOUS_PROJECT', 'Equally specific workspace bindings need an explicit ID.');
+        const specificity = (p: Project) => comparablePath(p.workspace).length;
+        matches.sort((a,b) => specificity(b) - specificity(a));
+        if (specificity(matches[0]) === specificity(matches[1])) fail('AMBIGUOUS_PROJECT', 'Equally specific workspace bindings need an explicit ID.');
         return matches[0];
       }
       fail('PROJECT_NOT_FOUND', 'No registered project matches this workspace.');
@@ -950,7 +968,7 @@ export class Store {
     if ((r.operation === 'rebind' || r.operation === 'reregister' || r.operation === 'rollback') && (!fs.existsSync(after.workspace) || !fs.statSync(safePath(after.workspace)).isDirectory())) fail('INVALID_WORKSPACE', 'Target workspace must be an existing directory.');
     if (within(after.workspace, this.root) || within(this.root, after.workspace)) fail('STORE_OVERLAPS_WORKSPACE', 'Workspace must remain separate from Memory storage.');
     const registry = this.list(true);
-    if (after.registered !== false && registry.some(p => p.id !== projectId && p.registered !== false && p.workspace.toLowerCase() === after.workspace.toLowerCase())) fail('PROJECT_ALREADY_BOUND', 'Target workspace is registered to another ID.');
+    if (after.registered !== false && registry.some(p => p.id !== projectId && p.registered !== false && sameWorkspace(p.workspace, after.workspace))) fail('PROJECT_ALREADY_BOUND', 'Target workspace is registered to another ID.');
     const revision = this.current(projectId); let checked = 0; const missing: string[] = [];
     if (revision && after.workspace !== before.workspace) {
       const {stream} = this.loadRevision(projectId, revision);
