@@ -1,0 +1,84 @@
+{
+  "node": "v24.22.1",
+  "platform": "linux",
+  "build": "final dist/cli.js",
+  "scenes": [
+    {
+      "scenario": "continue",
+      "run": 1,
+      "revision": "f418212d73c8dbb5195a6fe1c09f434788f1e79133a61584660dbfac825c5484",
+      "task_version": 3,
+      "restored": 24,
+      "bytes": 19913,
+      "tests": "✔ layout changes on day five (0.702699ms)\n✔ consume input once (0.146981ms)\nℹ tests 2\nℹ suites 0\nℹ pass 2\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 81.892273\n"
+    },
+    {
+      "scenario": "changed",
+      "run": 1,
+      "status": "needs_review",
+      "restored": 23,
+      "bytes": 19447,
+      "revision": "add5c10832f76bc7d2e03995a753d736a6fe7b74fabc92141ca8c013448a9985"
+    },
+    {
+      "scenario": "reuse",
+      "run": 1,
+      "revision": "3f355073acc5614119642b6bfca1e150bd83a384e0ed089d3a3827fb6180bdbc",
+      "status": "task_selection_required",
+      "tests": "✔ input consumed once (0.885104ms)\n✔ input consumed by the board is ignored by the panel (0.146171ms)\n✔ input consumed by the panel is ignored by the board (0.140161ms)\n✔ distinct input events each invoke the panel action (0.110817ms)\nℹ tests 4\nℹ suites 0\nℹ pass 4\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 87.155009\n"
+    },
+    {
+      "scenario": "boundary",
+      "run": 1,
+      "revision": "3f355073acc5614119642b6bfca1e150bd83a384e0ed089d3a3827fb6180bdbc",
+      "status": "task_selection_required"
+    },
+    {
+      "scenario": "selection",
+      "run": 1,
+      "revision": "3f355073acc5614119642b6bfca1e150bd83a384e0ed089d3a3827fb6180bdbc",
+      "status": "task_selection_required"
+    },
+    {
+      "scenario": "continue",
+      "run": 2,
+      "revision": "caca61d20df9d9742e577074fd0b85ab1bfb64f0d08bb08d3ff43624a5f59c05",
+      "task_version": 2,
+      "restored": 24,
+      "bytes": 19209,
+      "tests": "✔ layout changes on day five (0.71539ms)\n✔ consume input once (0.161113ms)\nℹ tests 2\nℹ suites 0\nℹ pass 2\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 84.422872\n"
+    },
+    {
+      "scenario": "changed",
+      "run": 2,
+      "status": "needs_review",
+      "restored": 23,
+      "bytes": 19447,
+      "revision": "add5c10832f76bc7d2e03995a753d736a6fe7b74fabc92141ca8c013448a9985"
+    },
+    {
+      "scenario": "reuse",
+      "run": 2,
+      "revision": "3f355073acc5614119642b6bfca1e150bd83a384e0ed089d3a3827fb6180bdbc",
+      "status": "task_selection_required",
+      "tests": "✔ input consumed once (0.742511ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 82.943857\n"
+    },
+    {
+      "scenario": "boundary",
+      "run": 2,
+      "revision": "3f355073acc5614119642b6bfca1e150bd83a384e0ed089d3a3827fb6180bdbc",
+      "status": "task_selection_required"
+    },
+    {
+      "scenario": "selection",
+      "run": 2,
+      "revision": "3f355073acc5614119642b6bfca1e150bd83a384e0ed089d3a3827fb6180bdbc",
+      "status": "task_selection_required"
+    }
+  ],
+  "session_c": {
+    "restored": 24,
+    "bytes": 19760,
+    "tests": "✔ panel input once (1.941772ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 195.905105\n"
+  }
+}

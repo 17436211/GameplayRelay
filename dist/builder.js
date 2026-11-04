@@ -169,11 +169,16 @@ export function build(input) {
         // All pruning is visible in the trace; complete facts are never substring-truncated.
         while (bytes(context) > limit && context.decision_refs.length) {
             const removed = context.decision_refs.pop();
-            trace('budget', removed.id, 'excluded', 'Optional decision reference removed to fit the byte budget');
+            trace('budget', removed.id, 'excluded', 'Required decision reference omitted by byte budget');
+            context.status = 'incomplete';
+            if (!context.gaps.some(g => g.code === 'decision_context_omitted'))
+                gap('decision_context_omitted', 'Required decision constraints were omitted by budget; increase the budget before executing.', true);
         }
         while (bytes(context) > limit && context.code_pointers.length) {
             const removed = context.code_pointers.pop();
             trace('budget', removed.id, 'excluded', 'Optional code pointer removed to fit the byte budget');
+            if (!context.gaps.some(g => g.code === 'code_pointer_omitted'))
+                gap('code_pointer_omitted', 'Some code pointers were omitted by budget.', false);
         }
         while (bytes(context) > limit && context.questions?.items.length) {
             context.questions.items.pop();

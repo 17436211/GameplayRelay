@@ -232,13 +232,14 @@ test('malformed current Requirement authority is rejected at the build boundary'
   expectError(() => fixture(query(), {}, (memory) => { memory.requirements[0].authority.source_ref.anchor = ''; }), 'invalid_snapshot');
 });
 
-test('serialized byte budgets prune optional refs, never truncate essential facts, and tiny envelopes fail explicitly', () => {
+test('serialized byte budgets expose omitted decision constraints, never truncate essential facts, and tiny envelopes fail explicitly', () => {
   const full = fixture().result;
   const limit = bytes(full.context) + 30;
   const trimmed = fixture(query(), { budgetBytes: limit }, (memory) => {
     memory.decision_refs.push({ id: 'large-optional', feature_id: 'news', module_id: 'board', requirement_ids: ['r-move'], lifecycle: 'active', recorded_status: 'accepted', summary: '决策'.repeat(500), source_ref: ref() });
   }).result;
-  assert.equal(trimmed.context.status, 'ready');
+  assert.equal(trimmed.context.status, 'incomplete');
+  assert.ok(trimmed.context.gaps.some(g => g.blocking && ['decision_context_omitted','budget_limit'].includes(g.code)));
   assert.equal(trimmed.context.decision_refs.length, 0);
   assert.ok(trimmed.trace.budget.used_bytes <= limit);
   assert.ok(trimmed.trace.entries.some(row => row.stage === 'budget' && row.id === 'large-optional'));

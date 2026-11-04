@@ -1,3 +1,15 @@
+# GameplayRelay v0.4.0：第一批实现与验收完成
+
+2026-11-04。开发分支 `feat/continuity-knowledge`，基于 PR #3 的 v0.3.1。第一批代码、CLI、存储及产品 Skill 已完成；详细结论见 [验收结果](continuity-acceptance-results.md)。没有修改正式 Memory 或用户安装入口。
+
+已经实现：项目知识、独立决定与替代、任务交接及显式选择、项目级候选发现、定点当前正文、固定恢复、原子批次准备、代码变化复核和必要上下文预算保护。旧投影迁移保留原事件；旧入口拒绝向新投影写入。新检索不要求用户给内部 ID，候选不决定执行范围。
+
+Linux 自动化 151 通过、0 失败、1 项 Windows 跳过；30 条自然表达全部 top-5，10 条反例逐条核对。5 类接续场景各跑 2 次，另有 A→B→C 与 GameplayRelay 自身讨论恢复。独立测试发现两轮预算增长问题，保留失败并添加真实输入回归。两类任务包分别在默认预算下恢复全部 23 条和 24 条必要记录，明确记录可选省略与剩余风险。
+
+D01 已通过 [Windows x64 原生验收](https://github.com/17436211/GameplayRelay/actions/runs/41775646435)。全量回归 151 通过、0 失败；实际便携包的 10 项集成检查全部通过。包内 Node、CMD、PowerShell 5.1 均完成升级、写入、检索和恢复。源码及验收记录已推到 [草稿 PR #4](https://github.com/17436211/GameplayRelay/pull/4)，[便携包](https://github.com/17436211/GameplayRelay/actions/runs/41775646435/artifacts/13296976664) 可用于隔离试用。后续会话回顾补漏暂未实施。
+
+以下保留 v0.3.1 当时结果，不将它们混入 v0.4 新能力验收。
+
 # GameplayRelay v0.3.1 第二批验证记录
 
 日期：2026-10-22，Linux / Node.js v24.19.0。基于 PR #3 第一批源码（远端 357d02883c645b93c18f8bff5dc61eb135dffb1a，树 5a6362269cdec4ac47387da528be261c892b0058）。本批补齐正式待确认事项与跨模块概览。没有修改正式 Memory，没有执行 UE 业务验收，没有合并 PR #1 或发布 ZIP。

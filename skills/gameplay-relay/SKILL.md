@@ -1,6 +1,6 @@
 ---
 name: gameplay-relay
-description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前需求、状态与最小上下文，进行玩法进度盘点、追踪待确认事项、诊断路由缺口，或整理经审核授权的 Memory 变更。适用于已指定 Relay 项目与存储的任务，不代替代码搜索、UE 验证或一般笔记管理。
+description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前任务、项目知识、决策和需求状态，进行玩法进度盘点、追踪待确认事项、诊断路由缺口，或整理经审核授权的 Memory 变更。适用于已指定 Relay 项目与存储的任务，不代替代码搜索、UE 验证或一般笔记管理。
 ---
 
 # GameplayRelay
@@ -22,11 +22,25 @@ description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前需�
 
 命令与 JSON 输入见 [references/cli.md](references/cli.md)。仅在需要输入格式或写入/历史流程时读取该参考。
 
+## 跨会话接续与完整更新（v0.4）
+
+先执行 ensure-ready。用户说“继续”“上次做到哪”或交接后恢复时，先 `resume`，不要从 overview 猜当前任务。恢复包包含任务目标、上一步、下一步、已确认决定及理由、关联知识正文、未决问题和代码基线变化。无当前任务时用 `tasks` 给出短选项；明确指向已有任务时可用 resume.task_id 只读恢复。切换持久当前任务用 select_task，不能让普通 State 或另一个任务的更新覆盖它。
+
+新问题或跨模块复用先 `discover`，用用户的自然描述直接找项目候选，不要求先写 Feature/Module。候选需要正文时用 `records` 定点读取；完整当前决策正文无需历史授权。不要先反复改写提示词试命中，也不要为命中补造用户说过的关键词。发现失败如实记录查询及候选，进入检索缺陷处理。候选分数、推断范围、机器提供的 ID 都不构成修改授权；原有 build 仍用于用户确认范围内的单模块需求执行。
+
+执行前阅读知识的 applies_when/not_for/evidence、决定的 status/lifecycle、gap 和 omitted。假设不作为事实。requirement_changed / record_changed / code_changed / code_unavailable 等须核对并更新真实关联，不能只刷新版本号。基线未记录表示未知，哈希相同只证明文件内容相同。status=incomplete 或必要上下文遗漏时不得直接执行；先按 recovery 补齐。无关候选不进入必需依赖。
+
+用户说“更新 Relay 记忆”且已有本项目授权时，对当前会话完成一次完整交接：逐项检查需求、状态、决定及否定方向、问题/反馈、项目知识、代码入口六类，把影响下一步的事实分别保存，再更新任务位置、下一步、前置条件及 record_refs。不能只写 Requirement/State 或把整个会话塞进一条摘要。每类 capture 明确 changed / unchanged / not_applicable / incomplete 及原因，未解决反馈存成 question。任务的 record_refs 显式关联此次交接必须保留的知识、决策、问题与指针；项目级已接受决定会自动按范围恢复。
+
+优先用通用 `prepare --out` 生成一次完整 append 请求，再 append 原文件；prepare 自动填写事件 ID 和 recorded_at，可读取指定代码文件生成真实基线，不填造业务生效/观察/验证时间。一批内先保存被引用记录再存 task，第一次选择任务单独附 select_task。更新任务与知识要带从 records 得到的 expected_version。用户不需要手写事件。写入回执汇报各类新增/更新、未完整项与当前任务；不把“已写入”表述成“所有未来问法都能命中”。仅在明确授权范围内写真实 Memory。
+
+恢复、完整更新、新类型的准确字段与例子见 [references/continuity.md](references/continuity.md)。旧命令与迁移仍见 [references/cli.md](references/cli.md)。
+
 ## 获取任务上下文
 
 1. 将用户原始任务原样保存到 Query.raw_task。会话补充范围放 conversation_scope，并记录真实来源。不要用自己的摘要替换用户原话。
 2. task_type 和 requested_action 表达本轮任务，不把分析请求扩大为修改。明确项目放 project_hint；用户原话的 hint 标为 raw_task 并附 quote，推断的标为 inferred。推断不能创造命中依据。
-3. 每次任务入口先调用 ensure-ready；它只在已有有效自动升级政策时执行确定性迁移。没有政策时按返回信息继续兼容读取，需要新格式能力时先准备升级预览和授权请求。迁移后重新获取修订和候选，不能只刷新旧 selection。整体进度或交接任务先调用 overview，从项目/Feature 摘要定位本轮范围；具体开发任务随后调用 build。只将返回的 `context` 作为执行任务的上下文；Trace 留作诊断，不默认一起塞给后续 Agent。build 只读，不能为了方便让它保存缓存或 Memory。
+3. 每次任务入口先调用 ensure-ready；它只在已有有效自动升级政策时执行确定性迁移。没有政策时按返回信息继续兼容读取，需要新格式能力时先准备升级预览和授权请求。迁移后重新获取修订和候选，不能只刷新旧 selection。整体进度盘点先调用 overview；交接后继续先调用 resume，从项目/Feature 摘要定位本轮范围；具体开发任务随后调用 build。执行同时保留 resume 的必要决定、知识、阻塞与缺口，并使用 build.context 确定需求范围；不要丢弃恢复包；Trace 留作诊断，不默认一起塞给后续 Agent。build 只读，不能为了方便让它保存缓存或 Memory。
 4. 根据 context.status、candidates 与 gaps 决定下一步。需要更多候选时，用 Query 0.5 的 candidate_page.next_cursor 保持原查询翻页；用户明确选中后去掉游标，使用 selection 记录本轮选择、真实来源和候选修订，再 build。selection 不是 active_requirement_ref；失效或修订变化后先重新核对，不能自动更新引用掩盖变化。歧义不能靠猜测选中；无证据不伪造 Requirement；失效引用不能复活；冲突保留各方来源。可继续不依赖缺失信息的工作，必要时向用户集中澄清。
 5. CodePointer 只是线索，修改前核对当前代码。State 中的事实和验证结果须注意时间、适用版本及已知缺口。
 
@@ -42,7 +56,7 @@ Trace 用于核对路由、读取和裁剪：只对实际检查对象下结论�
 
 ## 历史与 Memory 写入
 
-只有用户明确请求具体历史范围时，才用 get-history 定点读取。build 中带历史意图不等于已经读取历史；不要默默加载所有旧需求或完整决策正文。
+只有用户明确请求具体历史范围时，才用 get-history 定点读取。build 中带历史意图不等于已经读取历史；不要默默加载所有旧需求；当前决定正文用 records，旧版本正文才属于 get-history。
 
 整理材料先输出待审候选。Requirement、建议、背景、冲突分别分类；保留来源、作用域、边界和未知项。文档写着“已完成”不能自动生成 passed，已有旧授权也不能扩大到新项目。
 
@@ -83,7 +97,7 @@ Context.lifecycle 是既有实现、共同关联和引用的复核摘要。total
 
 ## 整体进度与待确认事项（v0.3.1）
 
-用户问“继续整个玩法”“进度到哪了”“交接”时，先 ensure-ready，再 overview；明确玩法时带 feature，项目级可先查看 Feature 摘要。按问题需要查看一个有界页，再沿 query 下钻。不要直接解析 revisions、拼全部 Module 正文，或创建假的模块/需求存进度快照。盘点只汇总已记录证据，不能代替核对代码，不能把 with_current_state 或 user_tested 当作完成。
+用户问整体玩法盘点时，先 ensure-ready，再 overview；继续具体工作或交接后恢复先 resume；明确玩法时带 feature，项目级可先查看 Feature 摘要。按问题需要查看一个有界页，再沿 query 下钻。不要直接解析 revisions、拼全部 Module 正文，或创建假的模块/需求存进度快照。盘点只汇总已记录证据，不能代替核对代码，不能把 with_current_state 或 user_tested 当作完成。
 
 从 overview 的需求行继续任务时，selection 还需真实本轮选择来源。已有用户明确范围可继续；机器返回的候选本身不代表用户选中。查询修订变化后重新核对，不能只刷新旧选择。Context 仍最多展开一个 Module。
 
