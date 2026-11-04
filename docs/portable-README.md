@@ -6,6 +6,8 @@
 
 ## 开始使用
 
+从实际开发中用过的旧版本升级时，先按 [真实项目试用手册](docs/trial-runbook.md) 用隔离副本验收。手册包含升级前后对账和新会话接续步骤。
+
 在解压目录中打开终端：
 
 ```powershell
@@ -95,13 +97,8 @@ ZIP 旁提供 `.sha256` 校验文件。解压后的文件可用包内 Node 检�
 - 长期 Gameplay 使用效果、UE 实际交互及打包验收仍需在项目中验证。
 
 
-## 当前版本升级前的入口核对
+## 试用新版入口前的核对
 
-先将常用 Agent/Skill 入口切换到本目录，用本目录的 relay.cmd --version 核对 0.4.0。upgrade-plan.required_entry 显示实际 CLI 路径；升级/开启政策要附有来源的 entry_confirmation。直接 build 会提示 upgrade_required，但不会自动写入。批量日期补录与纠错用 time-plan、time-prepare、append；格式与来源要求见 references/cli.md 和 docs/upgrade-design.md。不要继续混用旧安装目录。
+在试用会话中显式使用本目录的 CLI 与 Skill，用本目录的 relay.cmd --version 核对 0.4.0。upgrade-plan.required_entry 显示实际 CLI 路径；升级或开启自动政策要附有来源的 entry_confirmation。直接 build 会提示 upgrade_required，但不会自动写入。批量日期补录与纠错用 time-plan、time-prepare、append；格式与来源要求见 references/cli.md 和 docs/upgrade-design.md。
 
-
-v0.3 源码新增 change-plan、change-prepare 和 reviews，支持稳定需求 key、独立路由词修正及引用/实现复核。需要 Memory 0.3 和 Query 0.4；不继承旧验收。本轮只交付源码/dist，未发布新 ZIP；旧 ZIP 不包含这些命令。
-
-当前源码 v0.3.1 另提供 questions 和 overview（Query 0.5 / Context 0.3），需要 memory-0.3.1 投影；参见 references/cli.md。没有更新已发布的旧 ZIP。
-
-跨会话继续使用 resume；项目知识候选用 discover，当前正文用 records，完整更新用 prepare/append。字段与边界见 references/continuity.md。
+本试用包包含稳定需求 key、需求修订与复核、待确认事项和跨模块概览。跨会话继续用 resume；项目知识候选用 discover，当前正文用 records，完整更新用 prepare/append。指定 Claude Code 会话的手动回顾见 references/session-review.md。

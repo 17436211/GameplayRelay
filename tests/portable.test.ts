@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkQuestionResume } from './question-resume-scenario.ts';
+import { runTrialUpgrade } from './trial-upgrade-scenario.ts';
 
 const repository = fileURLToPath(new URL('../', import.meta.url));
 const release = join(repository, 'release', 'gameplay-relay');
@@ -300,6 +301,34 @@ test('Windows portable product survives relocation without installed Node, npm o
       assert.equal(invoke('append', '--input', out).changed, true);
       assert.equal(invoke('append', '--input', out).changed, false);
       assert.ok(invoke('resume').required_records.some((r: { id: string }) => r.id === candidate.record_id));
+    });
+  }
+
+  for (const oldVersion of ['v021', 'v022'] as const) {
+    await t.test(`CMD and bundled audit: ${oldVersion} upgrades into a fresh A → B → C handoff`, () => {
+      const root = join(temporary, `${oldVersion} 试用验收`);
+      mkdirSync(root);
+      const memory = join(root, '隔离 Memory');
+      const auditScript = join(product, 'scripts', 'audit-trial-upgrade.mjs');
+      assert.ok(existsSync(join(product, 'docs', 'trial-runbook.md')));
+      const report = runTrialUpgrade({
+        oldVersion, root, memory, workspace: join(root, '合成 工作区'),
+        snapshot: () => snapshotFiles(memory),
+        invoke(command, args, expectedError) {
+          const child = launchers[1].invoke([command, ...args]);
+          if (!expectedError) return successJSON(child);
+          assert.equal(child.status, 1, child.stdout + child.stderr);
+          const result = JSON.parse(child.stdout.replace(/^\uFEFF/u, ''));
+          assert.equal(result.error.code, expectedError);
+          return result;
+        },
+        audit(before, after, plan, shouldFail) {
+          const child = execute(runtime, [auditScript, before, after, plan]);
+          assert.equal(child.status, shouldFail ? 1 : 0, child.stdout + child.stderr);
+          return JSON.parse(child.stdout);
+        },
+      });
+      t.diagnostic(JSON.stringify(report));
     });
   }
 

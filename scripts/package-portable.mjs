@@ -79,7 +79,7 @@ function main() {
     requireValue(distEntries.some(entry => entry.name === 'cli.js'), 'The compiled CLI is missing.');
     for (const entry of distEntries) { requireValue(entry.isFile(), `Unexpected dist entry: ${entry.name}`); copyFile(`dist/${entry.name}`, `dist/${entry.name}`, root); }
     writeJSON(path.join(root, 'package.json'), { name: 'gameplay-relay', version: packageInfo.version, type: 'module', engines: { node: '>=24.0.0' } });
-    for (const input of ['relay.ps1', 'relay.cmd', 'docs/contracts.md', 'docs/design.md', 'docs/upgrade-design.md', 'src/model.ts', 'src/continuity-model.ts', 'scripts/verify-package.mjs', 'examples/synthetic-write.json', 'examples/synthetic-history.json', 'examples/append-progress.json']) copyFile(input, input, root);
+    for (const input of ['relay.ps1', 'relay.cmd', 'docs/contracts.md', 'docs/design.md', 'docs/upgrade-design.md', 'docs/trial-runbook.md', 'src/model.ts', 'src/continuity-model.ts', 'scripts/verify-package.mjs', 'scripts/audit-trial-upgrade.mjs', 'examples/synthetic-write.json', 'examples/synthetic-history.json', 'examples/append-progress.json']) copyFile(input, input, root);
     copyFile('skills/gameplay-relay/SKILL.md', 'SKILL.md', root); copyReferenceTree('skills/gameplay-relay/references', 'references', root); copyFile('docs/portable-README.md', 'README.md', root);
     const queries = fs.readdirSync(assertNoLinks(path.join(workspace, 'examples'))).filter(filename => /^query[A-Za-z0-9_.-]*\.json$/.test(filename)); requireValue(queries.length > 0, 'At least one synthetic query example is required.');
     for (const filename of queries) copyFile(`examples/${filename}`, `examples/${filename}`, root);
