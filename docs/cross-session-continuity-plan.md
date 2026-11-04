@@ -1,6 +1,6 @@
 # GameplayRelay：跨会话连续性、项目知识与检索改进
 
-更新：2026-11-04（Asia/Shanghai）。状态：用户已授权开始实施，第一批 v0.4.0 已实现并完成本地验收，Windows 交付入口待验。下文保留设计依据；实际完成与证据以 implementation-status.md 为准。
+更新：2026-11-04（Asia/Shanghai）。状态：用户已授权开始实施，第一批 v0.4.0 已实现并完成本地与 Windows x64 便携入口验收。下文保留设计依据；实际完成与证据以 implementation-status.md 为准。
 
 ## 1. 下一位 Agent 从这里恢复
 
@@ -8,7 +8,7 @@
 - 用户明确要求项目级知识，与任务交接一起进入首个可用版本；包括已有能力、架构约定、已验证方案及适用边界。
 - 用户观察到 Claude 写入后反复测试命中范围和问法，意图是质疑索引质量，并非要求把逐条调提示词变成正常工作流程。
 - 用户明确验收分工：改动实现完成后由执行 Agent 先验收、修复并复验，通过后再交给用户使用。实现后按详细方案执行；不能把旧版检查算成新增能力验收。
-- 当前工作位置：第一批接口和存储已实现，已完成独立新会话行为检查，等待 Windows 交付平台检查。已用新会话发现并复验默认预算不足；失败、修复和剩余限制见 [验收结果](continuity-acceptance-results.md)。
+- 当前工作位置：第一批接口和存储已实现，已完成独立新会话行为检查和 [Windows x64 便携验收](https://github.com/17436211/GameplayRelay/actions/runs/41775646435)，改动在 [草稿 PR #4](https://github.com/17436211/GameplayRelay/pull/4)。已用新会话发现并复验默认预算不足；失败、修复和剩余限制见 [验收结果](continuity-acceptance-results.md)。
 - 实施起点为 0.3.1，本地开发版本现为 0.4.0。PR #3（feat/requirement-lifecycle-and-overview）在本次检查时仍是 draft/open，目标分支 feat/incremental-write-and-query-selection；未合入主线。代码基线远端提交 58b11e0e583d4c6814d9e5f21d4914d2b80064bd，树 0cfad8b1edb7fb9335f6af82c9f791e838fd59ac。
 - 已完成的需求生命周期、Question、overview 及旧验证结果见 [implementation-status.md](implementation-status.md)。这些基础能力不能证明跨会话连续性已经成立。
 - 本文是项目开发交接文档，不是已经写入用户正式 Relay Memory 的记录。

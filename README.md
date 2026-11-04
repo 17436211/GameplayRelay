@@ -84,4 +84,4 @@ v0.3.0 Memory 需要显式迁移投影到 memory-0.3.1，保留原数据，旧 C
 
 新增项目知识与独立决定、任务交接、项目级候选发现和通用原子写入准备。`resume` 恢复当前任务，`discover` 查候选，`records` 取当前正文，`tasks` 列出任务，`prepare` 自动生成事件元数据后交给 `append`。详见 [接口与例子](skills/gameplay-relay/references/continuity.md)。
 
-本地验收结果见 [验收报告](docs/continuity-acceptance-results.md)。Windows 便携入口尚待验收。
+v0.4.0 验收结果见 [验收报告](docs/continuity-acceptance-results.md)。Windows x64 便携包可从 [通过验收的 Actions 产物](https://github.com/17436211/GameplayRelay/actions/runs/41775646435/artifacts/13296976664) 下载。

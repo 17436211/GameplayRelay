@@ -1,6 +1,6 @@
 # GameplayRelay 跨会话连续性：交付验收执行方案
 
-日期：2026-11-04（Asia/Shanghai）。状态：用户已授权实施，已按本方案完成本地验收，Windows 入口待验证。结果见 [验收结果](continuity-acceptance-results.md)。本文中的测试数量、步骤和通过标准是交付要求，不是已完成结果。
+日期：2026-11-04（Asia/Shanghai）。状态：用户已授权实施，已按本方案完成本地和 Windows x64 便携入口验收。结果见 [验收结果](continuity-acceptance-results.md)。本文中的测试数量、步骤和通过标准是交付要求，不是已完成结果。
 
 ## 1. 验收责任与适用范围
 
