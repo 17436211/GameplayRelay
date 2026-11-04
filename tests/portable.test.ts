@@ -6,6 +6,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkQuestionResume } from './question-resume-scenario.ts';
 
 const repository = fileURLToPath(new URL('../', import.meta.url));
 const release = join(repository, 'release', 'gameplay-relay');
@@ -273,6 +274,10 @@ test('Windows portable product survives relocation without installed Node, npm o
       assert.ok(resumed.required_records.some((row: any) => row.id === knowledge.id && row.data.body === knowledge.body));
       assert.ok(Buffer.byteLength(JSON.stringify(resumed), 'utf8') <= 20_000);
       assert.equal(snapshotFiles(memory), afterAppend, 'discover, records and resume must be readonly.');
+      checkQuestionResume({
+        invoke, input, output: name => join(inputs, `${name}.json`), query: rawQuery,
+        authorization, revision: appended.revision, selectedTask: task.id,
+      });
     });
   }
 

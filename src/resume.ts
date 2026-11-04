@@ -83,7 +83,8 @@ export function resume(inputValue:unknown,ctx:{project_id:string;revision:string
   const baselineResults:{record_id:string;baseline:ReturnType<typeof checkBaseline>}[]=[];
   const seenBaselines=new Map<string,ReturnType<typeof checkBaseline>>();
   for(const r of loaded){
-    for(const ref of r.requirement_refs)if(current.get(ref.key)?.id!==ref.version_id)gap('association_stale',`${r.id} refers to ${ref.version_id}; do not treat it as applicable to ${current.get(ref.key)?.id??'missing'}.`);
+    // A question's requirement reference is its immutable origin. Its review is tracked separately by version_changed.
+    if(r.kind!=='question')for(const ref of r.requirement_refs)if(current.get(ref.key)?.id!==ref.version_id)gap('association_stale',`${r.id} refers to ${ref.version_id}; do not treat it as applicable to ${current.get(ref.key)?.id??'missing'}.`);
     for(const baseline of (r.data.code_refs??[]) as CodeBaseline[]){const key=JSON.stringify(baseline);let checked=seenBaselines.get(key);if(!checked){checked=checkBaseline(ctx.workspace,baseline);seenBaselines.set(key,checked);}baselineResults.push({record_id:r.id,baseline:checked});if(checked.status!=='unchanged')gap(`code_${checked.status}`,`${r.id}: ${baseline.path} baseline is ${checked.status}; inspect code and rerun affected verification.`);}
     if(r.kind==='knowledge'&&(r.data.evidence as {kind:string}).kind==='hypothesis')gap('knowledge_unconfirmed',`${r.id} is a hypothesis; it is not a confirmed implementation fact.`);
     if(r.kind==='question'){

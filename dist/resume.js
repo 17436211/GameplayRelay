@@ -149,9 +149,11 @@ export function resume(inputValue, ctx) {
     const baselineResults = [];
     const seenBaselines = new Map();
     for (const r of loaded) {
-        for (const ref of r.requirement_refs)
-            if (current.get(ref.key)?.id !== ref.version_id)
-                gap('association_stale', `${r.id} refers to ${ref.version_id}; do not treat it as applicable to ${current.get(ref.key)?.id ?? 'missing'}.`);
+        // A question's requirement reference is its immutable origin. Its review is tracked separately by version_changed.
+        if (r.kind !== 'question')
+            for (const ref of r.requirement_refs)
+                if (current.get(ref.key)?.id !== ref.version_id)
+                    gap('association_stale', `${r.id} refers to ${ref.version_id}; do not treat it as applicable to ${current.get(ref.key)?.id ?? 'missing'}.`);
         for (const baseline of (r.data.code_refs ?? [])) {
             const key = JSON.stringify(baseline);
             let checked = seenBaselines.get(key);
