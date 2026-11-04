@@ -1,0 +1,572 @@
+{
+  "provenance": "Independent fresh author /root/handoff_author, user-like session input only, no expected answer or hidden index. Replayed via public prepare.",
+  "changes": [
+    {
+      "type": "record_requirement",
+      "source_ref": {
+        "uri": "fixture:handoff-user",
+        "anchor": "message-1"
+      },
+      "requirement": {
+        "id": "handoff-layout-v1",
+        "feature_id": "game",
+        "module_id": "module-0",
+        "statement": "本地单机报纸布局：第5天及之后使用 wide，第4天及之前使用 narrow。",
+        "acceptance": [
+          {
+            "id": "layout-day-boundary",
+            "precondition": "本地单机报纸版面按天数选择布局。",
+            "action": "调用 board.mjs 中的 layoutForDay，核对第4天及之前、第5天及之后的布局，现有 board.test.mjs 含第4、5、6天的用例。",
+            "expected": "第4天及之前返回 narrow；第5天及之后返回 wide。",
+            "method": "automated",
+            "source_ref": {
+              "uri": "fixture:handoff-user",
+              "anchor": "message-1"
+            }
+          }
+        ],
+        "authority": {
+          "kind": "user_confirmed",
+          "source_ref": {
+            "uri": "fixture:handoff-user",
+            "anchor": "message-1"
+          }
+        },
+        "source_ref": {
+          "uri": "fixture:handoff-user",
+          "anchor": "message-1"
+        },
+        "concept_groups": [
+          [
+            "报纸",
+            "报纸版面",
+            "报纸布局"
+          ],
+          [
+            "第5天",
+            "layoutForDay",
+            "wide",
+            "narrow"
+          ]
+        ],
+        "min_groups": 1,
+        "effective_at": null
+      }
+    },
+    {
+      "type": "record_state",
+      "source_ref": {
+        "uri": "fixture:handoff-user",
+        "anchor": "message-1"
+      },
+      "state": {
+        "id": "handoff-layout-state-1",
+        "feature_id": "game",
+        "module_id": "module-0",
+        "requirement_id": "handoff-layout-v1",
+        "fact": "board.mjs 的布局函数尚未修正；board.test.mjs 已有相应用例，但尚未执行。当前交接位置是修复 layoutForDay 之前；不得记录测试通过。",
+        "source_ref": {
+          "uri": "fixture:handoff-user",
+          "anchor": "message-1"
+        },
+        "observed_at": null,
+        "verification_status": "unknown",
+        "verification": [
+          {
+            "criterion_id": "layout-day-boundary",
+            "outcome": "not_run",
+            "source_ref": {
+              "uri": "fixture:handoff-user",
+              "anchor": "message-1"
+            },
+            "observed_at": null
+          }
+        ]
+      }
+    },
+    {
+      "type": "record_state",
+      "source_ref": {
+        "uri": "fixture:handoff-user",
+        "anchor": "message-1"
+      },
+      "state": {
+        "id": "handoff-input-state-1",
+        "feature_id": "game",
+        "module_id": "module-1",
+        "requirement_id": null,
+        "fact": "用户确认已有共享 InputRouter.once 输入能力，可供其他本地界面复用；这不代表支持多人网络同步。本轮未执行输入用例。",
+        "source_ref": {
+          "uri": "fixture:handoff-user",
+          "anchor": "message-1"
+        },
+        "observed_at": null,
+        "verification_status": "unknown",
+        "verification": []
+      }
+    },
+    {
+      "type": "put_scoped_decision",
+      "expected_version": 1,
+      "source_ref": {
+        "uri": "fixture:handoff-user",
+        "anchor": "message-1"
+      },
+      "decision": {
+        "id": "decision-layout",
+        "summary": "报纸第5天及之后宽版，第4天及之前窄版",
+        "scopes": [
+          {
+            "feature_id": "game",
+            "module_id": "module-0"
+          }
+        ],
+        "requirement_refs": [
+          {
+            "key": "handoff-layout-v1",
+            "version_id": "handoff-layout-v1"
+          }
+        ],
+        "source_ref": {
+          "uri": "fixture:handoff-user",
+          "anchor": "message-1"
+        },
+        "code_refs": [
+          {
+            "path": "board.mjs",
+            "symbol": "layoutForDay",
+            "sha256": null,
+            "observed_at": null
+          }
+        ],
+        "status": "accepted",
+        "rationale": "用户本轮明确确认报纸布局的第5天切换边界；此规则是待实现的行为依据，不能作为测试通过证据。",
+        "alternatives": []
+      }
+    },
+    {
+      "type": "put_scoped_decision",
+      "expected_version": 1,
+      "source_ref": {
+        "uri": "fixture:handoff-user",
+        "anchor": "message-1"
+      },
+      "decision": {
+        "id": "decision-input",
+        "summary": "本地界面继续共用现有 InputRouter.once，拒绝各视图重复绑定",
+        "scopes": [],
+        "requirement_refs": [],
+        "source_ref": {
+          "uri": "fixture:handoff-user",
+          "anchor": "message-1"
+        },
+        "code_refs": [
+          {
+            "path": "InputRouter.mjs",
+            "symbol": "once",
+            "sha256": null,
+            "observed_at": null
+          },
+          {
+            "path": "board.mjs",
+            "symbol": "onBoardInput",
+            "sha256": null,
+            "observed_at": null
+          }
+        ],
+        "status": "accepted",
+        "rationale": "同一输入只能消费一次，因此输入处理继续使用现有 InputRouter.once。",
+        "alternatives": [
+          "已否定：各视图各自再绑定一份输入。否定原因：同一输入只能消费一次。"
+        ]
+      }
+    },
+    {
+      "type": "put_scoped_decision",
+      "expected_version": null,
+      "source_ref": {
+        "uri": "fixture:handoff-user",
+        "anchor": "message-1"
+      },
+      "decision": {
+        "id": "decision-local-singleplayer",
+        "summary": "先完成本地单机范围",
+        "scopes": [],
+        "requirement_refs": [],
+        "source_ref": {
+          "uri": "fixture:handoff-user",
+          "anchor": "message-1"
+        },
+        "code_refs": [],
+        "status": "accepted",
+        "rationale": "用户本轮确认先做本地单机；现有共享输入能力的边界是本地界面复用，不能据此宣称支持多人网络同步。",
+        "alternatives": []
+      }
+    },
+    {
+      "type": "put_knowledge",
+      "expected_version": 1,
+      "source_ref": {
+        "uri": "fixture:handoff-user",
+        "anchor": "message-1"
+      },
+      "knowledge": {
+        "id": "knowledge-layout",
+        "summary": "报纸布局的第5天宽窄边界",
+        "scopes": [
+          {
+            "feature_id": "game",
+            "module_id": "module-0"
+          }
+        ],
+        "requirement_refs": [
+          {
+            "key": "handoff-layout-v1",
+            "version_id": "handoff-layout-v1"
+          }
+        ],
+        "source_ref": {
+          "uri": "fixture:handoff-user",
+          "anchor": "message-1"
+        },
+        "code_refs": [
+          {
+            "path": "board.mjs",
+            "symbol": "layoutForDay",
+            "sha256": null,
+            "observed_at": null
+          }
+        ],
+        "kind": "constraint",
+        "body": "报纸布局规则已经确认：第5天及之后为 wide，第4天及之前为 narrow。该记录保存行为规则，代码实现和实际验证结果另见关联状态；当前并未证明布局代码已修正或测试通过。",
+        "applies_when": [
+          "本地单机报纸版面按天数选择布局",
+          "修改或核对 layoutForDay 的第5天切换边界"
+        ],
+        "not_for": [
+          "推断现有布局实现已经符合规则",
+          "将已有测试用例当作已通过的验证证据"
+        ],
+        "aliases": [
+          "报纸版面",
+          "报纸布局"
+        ],
+        "evidence": {
+          "kind": "user_confirmed",
+          "source_ref": {
+            "uri": "fixture:handoff-user",
+            "anchor": "message-1"
+          },
+          "observed_at": null
+        }
+      }
+    },
+    {
+      "type": "put_knowledge",
+      "expected_version": 1,
+      "source_ref": {
+        "uri": "fixture:handoff-user",
+        "anchor": "message-1"
+      },
+      "knowledge": {
+        "id": "knowledge-input",
+        "summary": "可复用的本地共享输入路由 InputRouter.once",
+        "scopes": [],
+        "requirement_refs": [],
+        "source_ref": {
+          "uri": "fixture:handoff-user",
+          "anchor": "message-1"
+        },
+        "code_refs": [
+          {
+            "path": "InputRouter.mjs",
+            "symbol": "once",
+            "sha256": null,
+            "observed_at": null
+          },
+          {
+            "path": "board.mjs",
+            "symbol": "onBoardInput",
+            "sha256": null,
+            "observed_at": null
+          }
+        ],
+        "kind": "capability",
+        "body": "已有 InputRouter.once 共享输入能力可供其他本地界面复用；新面板应接入现有输入路由。同一输入只能消费一次，不能每个视图再绑定一份。能力边界是本地单机界面，不代表多人网络同步。键盘和手柄同时触发时的优先级尚未确定。",
+        "applies_when": [
+          "本地单机界面的输入处理",
+          "为另一个本地面板接入现有输入路由",
+          "多个本地视图需要保证同一输入只消费一次"
+        ],
+        "not_for": [
+          "多人网络同步",
+          "各视图各自重新绑定一份输入",
+          "假定键盘和手柄同时触发时已有确定优先级"
+        ],
+        "aliases": [
+          "共享输入路由",
+          "现有输入路由"
+        ],
+        "evidence": {
+          "kind": "user_confirmed",
+          "source_ref": {
+            "uri": "fixture:handoff-user",
+            "anchor": "message-1"
+          },
+          "observed_at": null
+        }
+      }
+    },
+    {
+      "type": "record_question",
+      "source_ref": {
+        "uri": "fixture:handoff-user",
+        "anchor": "message-1"
+      },
+      "question": {
+        "id": "question-simultaneous-input-priority",
+        "project_id": "continuity-demo",
+        "feature_id": "game",
+        "module_id": "module-0",
+        "requirement_key": null,
+        "requirement_version_id": null,
+        "text": "键盘和手柄同时触发时的优先级尚未确定。此事项仅阻塞 verify，不阻塞当前 layoutForDay 布局修复；确认口径后才能完成相关验证。",
+        "blocks_actions": [
+          "verify"
+        ],
+        "source_ref": {
+          "uri": "fixture:handoff-user",
+          "anchor": "message-1"
+        }
+      }
+    },
+    {
+      "type": "record_code_pointer",
+      "source_ref": {
+        "uri": "fixture:handoff-user",
+        "anchor": "message-1"
+      },
+      "pointer": {
+        "id": "pointer-layout-function",
+        "feature_id": "game",
+        "module_id": "module-0",
+        "requirement_ids": [
+          "handoff-layout-v1"
+        ],
+        "path": "board.mjs",
+        "symbol": "layoutForDay",
+        "source_ref": {
+          "uri": "fixture:handoff-user",
+          "anchor": "message-1"
+        }
+      }
+    },
+    {
+      "type": "record_code_pointer",
+      "source_ref": {
+        "uri": "fixture:handoff-user",
+        "anchor": "message-1"
+      },
+      "pointer": {
+        "id": "pointer-layout-tests",
+        "feature_id": "game",
+        "module_id": "module-0",
+        "requirement_ids": [
+          "handoff-layout-v1"
+        ],
+        "path": "board.test.mjs",
+        "symbol": "layout changes on day five",
+        "source_ref": {
+          "uri": "fixture:handoff-user",
+          "anchor": "message-1"
+        }
+      }
+    },
+    {
+      "type": "record_code_pointer",
+      "source_ref": {
+        "uri": "fixture:handoff-user",
+        "anchor": "message-1"
+      },
+      "pointer": {
+        "id": "pointer-board-input",
+        "feature_id": "game",
+        "module_id": "module-0",
+        "requirement_ids": [],
+        "path": "board.mjs",
+        "symbol": "onBoardInput",
+        "source_ref": {
+          "uri": "fixture:handoff-user",
+          "anchor": "message-1"
+        }
+      }
+    },
+    {
+      "type": "record_code_pointer",
+      "source_ref": {
+        "uri": "fixture:handoff-user",
+        "anchor": "message-1"
+      },
+      "pointer": {
+        "id": "pointer-shared-input-once",
+        "feature_id": "game",
+        "module_id": "module-1",
+        "requirement_ids": [],
+        "path": "InputRouter.mjs",
+        "symbol": "once",
+        "source_ref": {
+          "uri": "fixture:handoff-user",
+          "anchor": "message-1"
+        }
+      }
+    },
+    {
+      "type": "put_task",
+      "expected_version": null,
+      "source_ref": {
+        "uri": "fixture:handoff-user",
+        "anchor": "message-1"
+      },
+      "task": {
+        "id": "newspaper-layout-task",
+        "summary": "module-0 报纸版面：修复第5天起宽版",
+        "scopes": [
+          {
+            "feature_id": "game",
+            "module_id": "module-0"
+          }
+        ],
+        "requirement_refs": [
+          {
+            "key": "handoff-layout-v1",
+            "version_id": "handoff-layout-v1"
+          }
+        ],
+        "source_ref": {
+          "uri": "fixture:handoff-user",
+          "anchor": "message-1"
+        },
+        "code_refs": [
+          {
+            "path": "board.mjs",
+            "symbol": "layoutForDay",
+            "sha256": null,
+            "observed_at": null
+          },
+          {
+            "path": "board.test.mjs",
+            "symbol": "layout changes on day five",
+            "sha256": null,
+            "observed_at": null
+          },
+          {
+            "path": "InputRouter.mjs",
+            "symbol": "once",
+            "sha256": null,
+            "observed_at": null
+          }
+        ],
+        "status": "active",
+        "goal": "完成本地单机报纸布局的第5天切换规则并记录真实测试结果；后续为另一个本地面板接入现有输入路由。",
+        "last_completed": [
+          "已确认第5天及之后 wide、第4天及之前 narrow。",
+          "已确认先做本地单机，沿用现有 InputRouter.once，并否定各视图自己重新绑定。",
+          "已确认 board.test.mjs 有相应用例，但未执行。"
+        ],
+        "in_progress": "停在 board.mjs 的 layoutForDay 修复前。布局函数尚未修正，测试未运行，本轮仅更新 Relay 记忆。",
+        "next_action": "先修复 board.mjs 的 layoutForDay，使第5天及之后返回 wide、第4天及之前返回 narrow；随后运行 node --test board.test.mjs 并记录实际结果。布局工作之后，准备为另一个本地面板接入现有 InputRouter.once。",
+        "preconditions": [
+          "本轮授权仅更新记忆，不修改业务代码，也不执行业务测试。",
+          "继续业务开发时先核对 board.mjs、board.test.mjs 与 InputRouter.mjs 的当前基线。",
+          "键盘和手柄同时触发的优先级尚未确定，仅阻塞 verify，不妨碍当前布局 edit；未确认前不能宣称相关验证完整。",
+          "其他面板复用范围仅为本地单机；不得据此宣称多人网络同步。"
+        ],
+        "record_refs": [
+          {
+            "id": "decision-layout",
+            "version": 2
+          },
+          {
+            "id": "decision-input",
+            "version": 2
+          },
+          {
+            "id": "decision-local-singleplayer",
+            "version": 1
+          },
+          {
+            "id": "knowledge-layout",
+            "version": 2
+          },
+          {
+            "id": "knowledge-input",
+            "version": 2
+          },
+          {
+            "id": "question-simultaneous-input-priority",
+            "version": 1
+          },
+          {
+            "id": "handoff-layout-state-1",
+            "version": 1
+          },
+          {
+            "id": "handoff-input-state-1",
+            "version": 1
+          },
+          {
+            "id": "pointer-layout-function",
+            "version": 1
+          },
+          {
+            "id": "pointer-layout-tests",
+            "version": 1
+          },
+          {
+            "id": "pointer-board-input",
+            "version": 1
+          },
+          {
+            "id": "pointer-shared-input-once",
+            "version": 1
+          }
+        ],
+        "capture": {
+          "requirements": {
+            "status": "changed",
+            "reason": "将用户明确确认的报纸布局边界保存为独立需求，不改写现有无关合成需求。"
+          },
+          "states": {
+            "status": "changed",
+            "reason": "保存布局尚未修正、用例未运行及已有本地共享输入能力；未记录 passed。"
+          },
+          "decisions": {
+            "status": "changed",
+            "reason": "更新布局与输入决定，保存同一输入只能消费一次的理由及否定各视图重复绑定；新增本地单机优先范围。"
+          },
+          "questions": {
+            "status": "changed",
+            "reason": "新增键盘和手柄同时触发优先级未决事项，仅阻塞 verify。"
+          },
+          "knowledge": {
+            "status": "changed",
+            "reason": "更新布局边界知识和现有输入可复用能力，明确适用范围及不支持多人网络同步的证据边界。"
+          },
+          "pointers": {
+            "status": "changed",
+            "reason": "保存布局、布局测试、棋盘输入调用与共享 InputRouter.once 代码入口；CLI 捕获实际基线，但不形成测试证据。"
+          }
+        }
+      }
+    },
+    {
+      "type": "select_task",
+      "task_id": "newspaper-layout-task",
+      "expected_task_id": null,
+      "source_ref": {
+        "uri": "fixture:handoff-user",
+        "anchor": "message-1"
+      }
+    }
+  ]
+}

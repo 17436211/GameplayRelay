@@ -1,0 +1,28 @@
+name: Continuity acceptance
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run check:skill
+      - run: npm run package:portable
+      - run: npm run test:portable
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: continuity-windows-acceptance
+          path: |
+            release/GameplayRelay-*.zip
+            release/GameplayRelay-*.sha256

@@ -79,3 +79,9 @@ npm.cmd run test:portable
 整体进度用 `overview --store DIR --project ID [--feature ID] [--module ID]`，不需要造假需求或读取 Module 文件。待确认事项用 `questions --store DIR --project ID [--input query.json]`，通过 change-plan / change-prepare / append 新增、解决、撤回或重开。查询有预算、总数与分页；当前 State、验证、复核和未定项分别统计，不输出完成百分比。完整例子见 [CLI 契约](docs/contracts.md#v031-第二批待确认事项与整体盘点)。
 
 v0.3.0 Memory 需要显式迁移投影到 memory-0.3.1，保留原数据，旧 CLI 拒绝新投影。未发布新 ZIP；源码分支可审查不代表本机入口已升级。后续使用反馈记录见 [0.2.2 使用反馈](docs/usage-feedback-022.md)。
+
+## v0.4 跨会话连续性
+
+新增项目知识与独立决定、任务交接、项目级候选发现和通用原子写入准备。`resume` 恢复当前任务，`discover` 查候选，`records` 取当前正文，`tasks` 列出任务，`prepare` 自动生成事件元数据后交给 `append`。详见 [接口与例子](skills/gameplay-relay/references/continuity.md)。
+
+本地验收结果见 [验收报告](docs/continuity-acceptance-results.md)。Windows 便携入口尚待验收。

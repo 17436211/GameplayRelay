@@ -1,0 +1,90 @@
+# v0.4 当前知识与任务恢复
+
+## 入口、查询与预算
+
+仍用已核对的 CLI 绝对路径，加 `--store DIR --project ID`。JSON 输入放 UTF-8 文件，`--input FILE`；写入准备还需 `--out NEW_FILE`。执行失败输出 error，成功执行但语义不完整仍退出 0，必须读 status/gaps/omitted。
+
+| 命令 | 输入 | 作用 |
+|---|---|---|
+| discover | `{ "query": "报纸第五天换版面", "kinds": ["knowledge", "scoped_decision"] }` | 不带 kinds 搜所有类型；可选 scopes 仅排序提示。返回有界候选、来源、匹配词、详情 ID，不授权执行 |
+| records | `{ "ids": ["input-router", "input-decision"] }` | 当前正文、版本与生命周期，不读取历史；missing 明确缺失 |
+| tasks | `{}` 或 `{ "status": "paused" }` | 当前任务指针及有界任务列表；status 可 active/paused/completed/all，默认未完成 |
+| resume | `{}` 或 `{ "task_id": "layout-task", "requested_action": "edit" }` | 默认选持久当前任务；无选择时不猜。action 默认 analyze，可 propose/edit/verify |
+| prepare | 下节完整请求 | 校验全部变更并生成原子 append 请求，不修改 Memory |
+| append | prepare 输出文件原样 | 并发 CAS、幂等请求、一次提交 |
+
+前三个列表支持 cursor、max_bytes，默认 discover/records 为 20,000、tasks 为 16,384 UTF-8 字节，每页最多 20 条。恢复默认 20,000，范围 512–65,536。写入后所有查询游标重新开始。resume 的 mandatory_context 遗漏不允许靠忽略 gaps 继续；按 recovery 扩预算或缩小任务依赖。超出 100 个必要记录须拆分任务。
+
+resume 使用紧凑表示：外层 scope_ref / requirement_refs_ref / source_ref_id 分别是 shared.scopes / shared.requirements / shared.sources 的数组索引，正文不重复这些对象。来源 quote_ref 对应同一响应 source_quotes 的完整引文。data 中与外层 envelope 重复的 id/summary/source_ref/scopes/requirement_refs 不重复出现；statement/fact/text 与外层 summary 相同；code_baseline_refs 指向同一响应 code_baselines 数组。Question.created_at 缺省时等于 updated_at，审计用 latest_event_id 及非 incomplete 的 task.capture.reason 通过 records 查看（incomplete 原因始终保留），metadata_details 会明确标注。更新记录前用 records 取完整负载，不直接把紧凑 data 原样回写。reads 是相对 read_root 的实际读取路径。仅诊断路径列表装不下时可省略 reads/read_root，并在 omitted.read_path_trace 明示数量；业务必需记录仍完整保留，扩大预算仅用于复查路径。unchanged 基线的 current_sha256 等于 sha256，不重复输出；verification.criteria.gaps 保留判定代码和 blocking，实际依据在对应 State 正文。
+
+恢复仅读取派生目录及所需当前正文，不扫原始事件、历史或全部模块。knowledge_candidates 是补充候选，使用前 records 读正文核对适用性。verification.completion_supported 只是记录证据是否支持完成，不能替代真实运行；没有相关代码基线时不声称代码未变。当前代码核对后的事实仍需真实写入授权才能存。
+
+## 完整写入协议
+
+prepare 输入：
+
+```json
+{
+  "request_id": "session-handoff-unique",
+  "base_revision": "从最近查询取得的完整修订 SHA256",
+  "authorization": {
+    "action": "write_memory",
+    "project_id": "项目ID",
+    "user_text": "用户实际授权原话",
+    "source_ref": {"uri": "真实会话来源", "anchor": "真实消息位置", "quote": "用户实际授权原话"}
+  },
+  "capture_code_baselines": false,
+  "changes": []
+}
+```
+
+每条 changes 必须有 type、真实 source_ref；不要提供顶层事件 id、at、recorded_at，工具生成。现有 record_requirement / record_state / record_decision / record_code_pointer / record_question / transition_question 等负载沿用 cli.md；用 prepare 可与下述新记录合并提交。业务需求修订仍用 change-plan/change-prepare 生成版本后提交，再基于新修订保存交接。初始空项目可在首批中放 define_catalog；base_revision=null。
+
+新知识、独立决定与任务都有共享字段：
+
+```json
+{
+  "id": "portable-id",
+  "summary": "一句可理解的含义",
+  "scopes": [],
+  "requirement_refs": [],
+  "source_ref": {"uri": "真实来源", "anchor": "位置"},
+  "code_refs": []
+}
+```
+
+scopes 空数组表示项目级；否则 `[{"feature_id":"f","module_id":null}]` 表 Feature，指定 module_id 表模块，可有多个。requirement_refs 是 `[{"key":"稳定需求key","version_id":"精确当前版本"}]`，未知关联不要猜。code_refs 是 `[{"path":"src/router.cpp","symbol":"InputRouter","sha256":null,"observed_at":null}]`。只记录已知项目相对路径。capture_code_baselines=true 会真实读取给定文件，填哈希和观察时间；要求输入哈希/时间均 null，拒绝链接和越界路径，每文件最多 8 MiB。默认不读代码、不自动修改任何旧证据。
+
+### 知识
+
+`{"type":"put_knowledge","expected_version":null,"source_ref":来源,"knowledge":{共享字段,...}}`
+
+knowledge 额外必需字段：kind = capability/architecture/solution/constraint，body 正文，applies_when 字符串数组，not_for 字符串数组，aliases 字符串数组，evidence = `{ "kind":"user_confirmed", "source_ref":来源, "observed_at":null }`。
+
+evidence.kind 可 user_confirmed / code_inspected / tested / hypothesis。检查/实测必须有真实 observed_at，不能用写入时间代替。假设必须标 hypothesis；不能为提高检索权重变成已确认。aliases 仅实际同义名称，不复制将来测试问题来刷命中。
+
+### 独立决定
+
+`{"type":"put_scoped_decision","expected_version":null,"source_ref":来源,"decision":{共享字段,...}}`
+
+decision 额外必需字段：status = accepted/proposed/rejected，rationale 理由，alternatives 字符串数组。否定备选方案及否定原因保留 alternatives；未经用户确定的建议用 proposed。替代旧决定使用新 ID，并在事件顶层加 `"supersedes":"old-id"`；旧决定自动标 superseded 并保留历史。更新同一条记录用准确 expected_version。
+
+### 任务交接与选择
+
+`{"type":"put_task","expected_version":null,"source_ref":来源,"task":{共享字段,...}}`
+
+task 额外必需字段：status = active/paused/completed，goal，last_completed 字符串数组，in_progress，next_action，preconditions 字符串数组，record_refs=`[{"id":"knowledge-id","version":1}]`，capture 六类核对表。新记录 version=1，每次更新递增；record_refs 引用准确当前版本且不能引用另一任务。
+
+capture 必须包含 requirements/states/decisions/questions/knowledge/pointers 六个键，各值为 `{ "status":"unchanged", "reason":"本次没有新增需求" }`。status 只能 changed/unchanged/not_applicable/incomplete；changed 必须在同一批有该类事件，实际有变更不能标 unchanged。未完整事项进入缺口，不能默认为无变化。
+
+不要把记录类型名当任意字符串字段；全部输入严格检查未知字段。第一次可使用空 record_refs，但任务依赖的知识、决定、反馈及入口应显式关联。先写被引用记录，后写 task。纯更新任务位置时，其余六类可有依据地标 unchanged。
+
+选择持久任务：`{"type":"select_task","task_id":"task-id","expected_task_id":null,"source_ref":来源}`。后续切换 expected_task_id 必须等于查询中的当前选择；null 可清空选择。修改另一个任务不会自动切换。完成当前任务会清空选择。
+
+退役记录：`{"type":"retire_memory","record_id":"id","expected_version":1,"reason":"真实原因","source_ref":来源}`。退役/替代后不能原地复活；保留历史。
+
+## 冲突与回执
+
+prepare 自动生成 ID/记录时间；结果未知时重试原 append 文件，不重新 prepare 生成不同时间。STALE_REVISION 时读取当前相关记录，合并后以新 request_id 重新准备。expected_version 不能只自增绕过冲突。prepare 回执列出 counts 和 task_capture；append 成功证明整批提交，不证明语义提取没有遗漏。调用方仍对六类核对的真实性负责。
+
+新格式为 schema 0.3 + projection memory-0.4.0，minimum_cli_version=0.4.0。旧 0.3.1 及更早受支持存储须按 cli.md 的真实迁移授权升级；旧入口不能向新投影写入。不要手动编辑 revisions 或 CURRENT。

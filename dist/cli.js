@@ -23,6 +23,11 @@ Usage: node dist/cli.js <command> [options]
   reviews       --store DIR --project ID --input FILE
   questions     --store DIR --project ID [--input FILE]
   overview      --store DIR --project ID [--input FILE | --feature ID --module ID --as-of UTC --cursor CURSOR --max-bytes N]
+  discover      --store DIR --project ID --input FILE
+  records       --store DIR --project ID --input FILE
+  tasks         --store DIR --project ID [--input FILE]
+  resume        --store DIR --project ID [--input FILE]
+  prepare       --store DIR --project ID --input FILE --out FILE
   time-plan     --store DIR --project ID --input FILE
   time-prepare  --store DIR --project ID --input FILE --out FILE
   project-plan  --store DIR --project ID --input FILE
@@ -65,6 +70,7 @@ export function run(argv) {
         register: ['store', 'project', 'workspace'], list: ['store', 'include-unregistered'],
         compatibility: ['store', 'project'], 'ensure-ready': ['store', 'project'], 'upgrade-plan': ['store', 'project'],
         upgrade: ['store', 'project', 'input'], 'upgrade-policy': ['store', 'project', 'input'], 'rollback-upgrade': ['store', 'project', 'input'],
+        discover: ['store', 'project', 'input'], records: ['store', 'project', 'input'], tasks: ['store', 'project', 'input'], resume: ['store', 'project', 'input'], prepare: ['store', 'project', 'input', 'out'],
         questions: ['store', 'project', 'input'], overview: ['store', 'project', 'input', 'feature', 'module', 'as-of', 'cursor', 'max-bytes'],
         'change-plan': ['store', 'project', 'input'], 'change-prepare': ['store', 'project', 'input', 'out'], reviews: ['store', 'project', 'input'],
         'time-plan': ['store', 'project', 'input'], 'time-prepare': ['store', 'project', 'input', 'out'],
@@ -151,6 +157,22 @@ export function run(argv) {
         return store.configureUpgrade(projectId, readJSON(required('input')));
     if (command === 'rollback-upgrade')
         return store.rollbackUpgrade(projectId, readJSON(required('input')));
+    if (command === 'discover')
+        return store.discover(projectId, readJSON(required('input')));
+    if (command === 'records')
+        return store.records(projectId, readJSON(required('input')));
+    if (command === 'tasks')
+        return store.tasks(projectId, flags.input ? readJSON(flags.input) : {});
+    if (command === 'resume')
+        return store.resume(projectId, flags.input ? readJSON(flags.input) : {});
+    if (command === 'prepare') {
+        const request = store.prepare(projectId, readJSON(required('input'))), out = resolve(required('out'));
+        writeFileSync(out, canonical(request) + '\n', { flag: 'wx' });
+        const counts = {};
+        for (const event of request.events)
+            counts[event.type] = (counts[event.type] ?? 0) + 1;
+        return { file: out, request_id: request.request_id, base_revision: request.base_revision, events: request.events.length, counts, task_capture: request.events.filter(e => e.type === 'put_task').map(e => ({ id: e.task.id, capture: e.task.capture })), memory_written: false };
+    }
     if (command === 'questions')
         return store.questions(projectId, flags.input ? readJSON(flags.input) : {});
     if (command === 'overview') {
