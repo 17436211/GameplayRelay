@@ -21,7 +21,7 @@ function seed(s:Setup){s.upgrade();const k=knowledge(),d=decision(),t=task();t.r
 test('W01/W02/W03: one prepared capture restores knowledge, decision and handoff with original sources; replay is idempotent',t=>{
  const s=fixture(t),{p}=seed(s),before=s.store.snapshot(s.id).revision;const res:any=new Store(s.store.root).resume(s.id,{});
  assert.equal(res.task.id,'task');assert.equal(res.task.data.next_action,task().next_action);assert.equal(res.required_records.find((r:any)=>r.id==='decision').data.rationale,decision().rationale);assert.deepEqual(res.required_records.find((r:any)=>r.id==='knowledge').data.not_for,['网络多人同步']);assert.equal(res.shared.sources[res.task.source_ref_id].uri,source.uri);assert.equal(res.ready_for_requested_action,true);assert.equal(res.execution_authority,false);
- assert.ok(res.reads.every((p:string)=>!p.includes('/history/')&&!p.endsWith('/events.json')&&!p.includes('/modules/')));assert.ok(bytes(res)<=20000);
+ assert.ok(res.reads.every((p:string)=>!p.split(/[\\/]/u).includes('history')&&!p.endsWith('events.json')&&!p.split(/[\\/]/u).includes('modules')));assert.ok(bytes(res)<=20000);
  assert.equal(s.store.append(s.id,p).changed,false);assert.equal(s.store.snapshot(s.id).revision,before);
  const bad=structuredClone(p);bad.request_id='invalid-batch';bad.base_revision=before;(bad.events[0] as any).knowledge.id='new-valid';(bad.events[1] as any).decision.scopes=[{feature_id:'foreign',module_id:null}];bad.events.forEach((e,i)=>e.id='bad-'+i);
  assert.throws(()=>s.store.append(s.id,bad),code('INVALID_SCOPE'));assert.equal(s.store.snapshot(s.id).revision,before);assert.deepEqual(s.store.records(s.id,{ids:['new-valid']}).missing,['new-valid']);
@@ -54,7 +54,7 @@ test('V01: requirement revision exposes stale task links, closed-question rechec
 
 test('R01/R02/K01: project search bypasses Feature gates and normalizes numeric paraphrases; candidates carry no execution authority',t=>{
  const s=fixture(t);seed(s);
- for(const query of ['分析新闻社棋盘第 5 天版面切换问题','分析新闻社棋盘第五天版面切换问题','分析报纸第五天页面换样式的问题','InputRouter 在别的模块能共用吗']){const page=s.store.discover(s.id,{query});assert.ok(page.items.slice(0,5).some(r=>r.id==='knowledge'),query);assert.ok(page.items.every(r=>r.execution_authority===false));assert.ok(page.reads.every(p=>!p.includes('/records/')&&!p.includes('/modules/')&&!p.includes('/history/')&&!p.endsWith('/events.json')));}
+ for(const query of ['分析新闻社棋盘第 5 天版面切换问题','分析新闻社棋盘第五天版面切换问题','分析报纸第五天页面换样式的问题','InputRouter 在别的模块能共用吗']){const page=s.store.discover(s.id,{query});assert.ok(page.items.slice(0,5).some(r=>r.id==='knowledge'),query);assert.ok(page.items.every(r=>r.execution_authority===false));assert.ok(page.reads.every(p=>!p.split(/[\\/]/u).includes('records')&&!p.split(/[\\/]/u).includes('modules')&&!p.split(/[\\/]/u).includes('history')&&!p.endsWith('events.json')));}
  const missing=s.store.discover(s.id,{query:'海底珊瑚天文望远镜'});assert.equal(missing.total,0);assert.equal(missing.status,'no_match');
  const detail=s.store.records(s.id,{ids:['knowledge']});assert.equal((detail.items[0].data.evidence as any).kind,'user_confirmed');assert.deepEqual(detail.items[0].data.not_for,['网络多人同步']);
 });

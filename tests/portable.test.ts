@@ -187,6 +187,79 @@ test('Windows portable product survives relocation without installed Node, npm o
       const listed = successJSON(launcher.invoke(['list', '--store', memory]));
       assert.equal(listed.projects.length, 1);
       assert.equal(resolve(listed.projects[0].workspace), resolve(workspace));
+
+      // Exercise the v0.4 workflow through the extracted launchers, not the source CLI.
+      const projectArgs = ['--store', memory, '--project', projectId];
+      const invoke = (command: string, ...args: string[]) => successJSON(launcher.invoke([command, ...projectArgs, ...args]));
+      const input = (name: string, value: unknown) => {
+        const filename = join(inputs, `${name}.json`);
+        writeFileSync(filename, JSON.stringify(value), { encoding: 'utf8', flag: 'wx' });
+        return filename;
+      };
+      const plan = invoke('upgrade-plan');
+      assert.equal(plan.base_revision, written.revision);
+      assert.equal(plan.required_entry.cli_version, version);
+      assert.equal(resolve(plan.required_entry.cli_path), resolve(cli));
+      assert.equal(snapshotFiles(memory), before);
+      const authorization = writeRequest.authorization;
+      const upgraded = invoke('upgrade', '--input', input('升级 请求', {
+        base_revision: plan.base_revision, plan_id: plan.plan_id,
+        authorization: { ...authorization, action: 'upgrade_memory' },
+        entry_confirmation: { ...plan.required_entry, source_ref: authorization.source_ref },
+      }));
+      assert.equal(upgraded.revision, plan.target_revision);
+      assert.ok(upgraded.backup_id);
+
+      const source_ref = authorization.source_ref;
+      const common = { scopes: [], requirement_refs: [], source_ref, code_refs: [] };
+      const knowledge = {
+        ...common, id: 'portable-router', summary: '第五天版面切换可复用共享输入路由',
+        kind: 'capability', body: '使用 InputRouter 统一消费输入。',
+        applies_when: ['本地棋盘'], not_for: ['多人同步'], aliases: [],
+        evidence: { kind: 'user_confirmed', source_ref, observed_at: null },
+      };
+      const decision = {
+        ...common, id: 'portable-decision', summary: '由共享路由统一消费输入',
+        status: 'accepted', rationale: '避免视图重复消费。', alternatives: [],
+      };
+      const task = {
+        ...common, id: 'portable-task', summary: '接续棋盘工作', status: 'active',
+        goal: '核对共享输入路由', last_completed: ['已确认复用入口'], in_progress: '等待检查',
+        next_action: '检查 InputRouter 消费标志', preconditions: [],
+        record_refs: [{ id: knowledge.id, version: 1 }, { id: decision.id, version: 1 }],
+        capture: Object.fromEntries(['requirements', 'states', 'decisions', 'questions', 'knowledge', 'pointers'].map(key =>
+          [key, { status: ['decisions', 'knowledge'].includes(key) ? 'changed' : 'unchanged', reason: 'TEST ONLY' }])),
+      };
+      const changes = [
+        { type: 'put_knowledge', expected_version: null, knowledge, source_ref },
+        { type: 'put_scoped_decision', expected_version: null, decision, source_ref },
+        { type: 'put_task', expected_version: null, task, source_ref },
+        { type: 'select_task', task_id: task.id, expected_task_id: null, source_ref },
+      ];
+      const preparedFile = join(inputs, '生成的 追加请求.json');
+      const upgradedSnapshot = snapshotFiles(memory);
+      const prepared = invoke('prepare', '--input', input('交接 输入', {
+        request_id: 'portable-continuation', base_revision: upgraded.revision, authorization, changes,
+      }), '--out', preparedFile);
+      assert.equal(prepared.events, changes.length);
+      assert.equal(prepared.memory_written, false);
+      assert.equal(snapshotFiles(memory), upgradedSnapshot);
+      const appended = invoke('append', '--input', preparedFile);
+      assert.equal(appended.changed, true);
+      const afterAppend = snapshotFiles(memory);
+      const found = invoke('discover', '--input', input('自然 说法', { query: '报纸第 5 天页面换样式', kinds: ['knowledge'] }));
+      assert.ok(found.items.slice(0, 5).some((row: { id: string }) => row.id === knowledge.id));
+      const detail = invoke('records', '--input', input('定点 正文', { ids: [knowledge.id] }));
+      assert.equal(detail.items[0].data.body, knowledge.body);
+      const resumed = invoke('resume');
+      assert.equal(resumed.status, 'ready');
+      assert.equal(resumed.revision, appended.revision);
+      assert.equal(resumed.task.id, task.id);
+      assert.equal(resumed.task.data.next_action, task.next_action);
+      assert.ok(resumed.required_records.some((row: any) => row.id === decision.id && row.data.rationale === decision.rationale));
+      assert.ok(resumed.required_records.some((row: any) => row.id === knowledge.id && row.data.body === knowledge.body));
+      assert.ok(Buffer.byteLength(JSON.stringify(resumed), 'utf8') <= 20_000);
+      assert.equal(snapshotFiles(memory), afterAppend, 'discover, records and resume must be readonly.');
     });
   }
 

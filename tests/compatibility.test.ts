@@ -37,7 +37,7 @@ test('v0.1-generated immutable Memory opens unchanged, records failed evidence a
   const current = build({ ...s.store.snapshot(s.id), query: selected });
   assert.deepEqual(current.context.current_requirements.map(r => r.id), [nextCR.id]); assert.equal(current.context.current_state.length, 0); assert.ok(current.context.gaps.some(g => g.code === 'verification_not_run'));
   const stale = build({ ...s.store.snapshot(s.id), query: { ...selected, selection: { ...selected.selection!, requirement_id: cr.id } } });
-  assert.ok(stale.context.gaps.some(g => g.code === 'invalid_selected_requirement')); assert.equal(stale.trace.reads.some(p => p.includes('/modules/')), false);
+  assert.ok(stale.context.gaps.some(g => g.code === 'invalid_selected_requirement')); assert.equal(stale.trace.reads.some(p => p.split(/[\\/]/u).includes('modules')), false);
   const history: any = s.store.history(s.id, { raw_task: `查看历史 ${cr.id}`, quote: `查看历史 ${cr.id}`, ids: [cr.id] });
   assert.equal(history.records[0].versions[0].replaced_by, nextCR.id); assert.deepEqual(history.records[0].versions[0].record.source_ref, cr.source_ref);
   assert.equal(readFileSync(join(s.projectDir, 'revisions', s.meta.revision, 'events.json'), 'utf8'), baseline);

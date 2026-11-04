@@ -23,6 +23,7 @@ jobs:
         if: success()
         with:
           name: continuity-windows-acceptance
+          if-no-files-found: error
           path: |
             release/GameplayRelay-*.zip
             release/GameplayRelay-*.sha256
