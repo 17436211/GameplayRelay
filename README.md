@@ -1,10 +1,12 @@
-# GameplayRelay v0.4.1（跨会话连续性与现场反馈修复）
+# GameplayRelay v0.4.2（授权输入与校验定位修复）
 
 为持续开发中的 Gameplay 任务恢复当前有效事实，生成有界 Task Context，并通过 Context Trace 解释信息选择。部署形式为 CLI + Skill。`ready` 表示资料足以开始当前任务；实际完成条件由 Requirement 的 Verification Contract 定义。
 
+本次修复及验收范围见 [0.4.2 复验记录](docs/input-validation-042.md)，准确输入见 [数据契约](docs/contracts.md#v042-当前授权与跨会话契约)。
+
 ## Windows 便携安装
 
-本支线提供 CLI、Skill 和 Windows x64 试用包；以 PR #5 最新通过验收的工作流产物为准。[0.4.1 修复说明](docs/field-feedback-041.md)与[升级手册](docs/trial-runbook.md)包含预算、跨格式决定替代、入口核对和迁移边界。
+本次 0.4.2 仅修源码与文档，不生成试用 ZIP。已有 Windows x64 便携包仍为 0.4.1，不包含本次修复。[0.4.1 修复说明](docs/field-feedback-041.md)与[升级手册](docs/trial-runbook.md)包含预算、跨格式决定替代、入口核对和迁移边界。
 
 Windows x64 包自带 Node.js，无需安装 Node、npm 或 Python。旧 Releases 中的包不包含本轮能力，安装新包后仍须核对实际 Agent 入口和 Memory 投影。
 
@@ -33,7 +35,7 @@ Memory 和工程工作区必须互不包含。以下路径仅为示例：
 
 ## 已有 Memory 升级
 
-先切换 Agent/Skill 常用入口并核对版本 0.3.1，再确认升级入口。支持旧 0.1 及旧 0.2 投影继续读取，并在 build 中明确提示待升级；使用本轮能力时迁移为 0.3，旧 CR ID、原事件、来源和替代关系保留。`upgrade-plan` 提供预览；可一次授权 `upgrade-policy`，由 Skill 每次先 `ensure-ready` 自动处理已知升级。build 本身仍只读。迁移后有新业务写入时禁止直接回退丢失进度。
+先切换 Agent/Skill 常用入口并核对实际 CLI 版本，再确认升级入口。0.4.2 沿用 memory-0.4.1，已升级到该投影的 Memory 不需要再次迁移。支持旧 0.1 及旧 0.2 投影继续读取，并在 build 中明确提示待升级；使用本轮能力时迁移为 0.3，旧 CR ID、原事件、来源和替代关系保留。`upgrade-plan` 提供预览；可一次授权 `upgrade-policy`，由 Skill 每次先 `ensure-ready` 自动处理已知升级。build 本身仍只读。迁移后有新业务写入时禁止直接回退丢失进度。
 
 `time-plan / time-prepare` 提供有界批量日期预览与新请求文件；通过 append 原子补录或纠错，不换 CR ID、不改实测结果。
 

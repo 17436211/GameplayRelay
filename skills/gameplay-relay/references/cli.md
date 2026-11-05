@@ -1,6 +1,6 @@
 # GameplayRelay CLI 参考
 
-目录：入口与便携调用；Query；事实与写入授权；历史；增量写入与选择；升级与日期；[v0.3 生命周期操作](#v03-第一批需求版本引用及既有实现)。[v0.3.1 盘点与待确认事项](#v031-第二批待确认事项与整体盘点)。当前版本 0.3.1，旧版章节描述保持兼容的字段；新操作见末节。
+目录：入口与便携调用；Query；事实与写入授权；历史；增量写入与选择；升级与日期；[v0.3 生命周期操作](#v03-第一批需求版本引用及既有实现)。[v0.3.1 盘点与待确认事项](#v031-第二批待确认事项与整体盘点)。当前版本 0.4.2，统一授权、恢复预算、决定替代与字段报错见末节；旧版章节保留兼容说明。
 
 从本 SKILL.md 的实际路径自定位：便携版同级有 dist/cli.js 与 runtime/node.exe，该目录即产品根；仓库版位于 skills/gameplay-relay 时向上两级定位产品根。不要用调用时的工作目录推断位置。以下 `<relay>` 必须替换为该产品根的绝对路径，其他占位符替换为当前环境的实际路径或 ID。
 
@@ -23,7 +23,7 @@
 
 除 review-import 外，显式 --store 或 GAMEPLAY_RELAY_HOME 指定存储。build 默认返回 {context,trace}；--context-only 只输出 Context。保存诊断由调用方在 Memory 之外处理，不是 build 的副作用。
 
-失败为非零退出码和 {error:{code,message}}；ambiguous/incomplete/conflict 是业务结果，不等于进程失败。不要忽略 gaps。
+失败为非零退出码和 {error:{code,message,details?}}；ambiguous/incomplete/conflict 是业务结果，不等于进程失败。不要忽略 gaps。
 
 完整目录复制到支持 SKILL.md、具备本地文件访问与命令执行能力的 Agent 技能目录后，Skill 仍使用同级 CLI 和运行时；不要只复制 Skill 文本。包内不带真实工程候选或 Memory，仅提供合成样例。Memory 与工程目录需分离，二者不能互相包含。旧 Memory 中的 workspace 绑定和 source_ref 可能仍指向旧机器路径；使用 project-plan/project-apply 核对并重绑定工程；来源不会自动改写或验证。继续使用原 store 和项目 ID。
 
@@ -73,7 +73,7 @@ review-import 生成 requirements-review.md 和 cr-candidates.json，供逐项�
 
 candidate_digest 从最新 review-import 的返回值或审阅文档复制，是所审候选文档的规范化 SHA-256 指纹。候选修改后必须重新审阅并生成新的 digest，不能沿用旧 review，也不能只替换 digest 冒充新批准。
 
-用户确认候选后才填真实批准来源。review.source_ref.quote 必须逐字等于 review.user_text；authorization.source_ref.quote 必须逐字等于 authorization.user_text。promote 核对 digest 一致后输出请求文件，不提交；在已授权范围内核查后 write。
+用户确认候选后才填真实批准来源。review.source_ref.quote 必须逐字等于 review.user_text；authorization.user_text 可省略；若提供，authorization.source_ref.quote 必须逐字等于它。promote 核对 digest 一致后输出请求文件，不提交；在已授权范围内核查后 write。
 
 ## 事件写入
 
@@ -193,7 +193,7 @@ Stream 0.2 为 `{schema_version:"0.2", projection_version:"memory-0.2.1", projec
 
 State.replaces 要求同 Module、同 requirement_id。更新需求仍用新 CR ID；不要把旧测试重新关联新版本来制造通过。promote 在已升级 Memory 内生成 recorded_at 事件，未给定可靠日期的需求 effective_at 为 null。
 
-管理授权沿用 `{action,project_id,user_text,source_ref}`，source_ref.quote 必须等于 user_text，action 按操作分别指定。命令只核验结构，调用方必须保存真实用户授权。以下尖括号是待替换值，不是可直接复制的授权。
+管理授权沿用 `{action,project_id,user_text?,source_ref}`，user_text 可省略并由 source_ref.quote 原样补齐；显式提供时必须相等，action 按操作分别指定。命令只核验结构，调用方必须保存真实用户授权。以下尖括号是待替换值，不是可直接复制的授权。
 
 ```text
 compatibility --store <store> --project <id>
@@ -305,7 +305,7 @@ time-prepare 对未知日期生成 record_requirement_time；对已有日期生�
 
 ## v0.3 第一批：需求版本、引用及既有实现
 
-第一批 CLI 0.3.0 使用 Memory 0.3 / `memory-0.3.0`；当前版本见末尾 v0.3.1 章节。0.1、0.2 的旧投影保持只读兼容；使用新能力先走既有升级流程。上述 v0.2.2 入口确认示例的 cli_version 应替换为实际 `upgrade-plan.required_entry`，不可继续填旧版本号。新格式根据明确替代链派生 `requirement_key`（链首版本 ID）和 `version_number`；原始业务事件不变。升级预览提供映射数量、最多三个样例与复核数量；完整映射在工具内部校验，迁移后按 Module 用 inspect/reviews 查看当前身份与影响。没有明确替代链的需求不会按文本相似度合并。
+第一批 CLI 0.3.0 使用 Memory 0.3 / `memory-0.3.0`；当前版本见末尾 v0.4.2 章节。0.1、0.2 的旧投影保持只读兼容；使用新能力先走既有升级流程。上述 v0.2.2 入口确认示例的 cli_version 应替换为实际 `upgrade-plan.required_entry`，不可继续填旧版本号。新格式根据明确替代链派生 `requirement_key`（链首版本 ID）和 `version_number`；原始业务事件不变。升级预览提供映射数量、最多三个样例与复核数量；完整映射在工具内部校验，迁移后按 Module 用 inspect/reviews 查看当前身份与影响。没有明确替代链的需求不会按文本相似度合并。
 
 Query 0.4 返回 Context 0.2，可在 selection 中使用 `requirement_key`，与 `requirement_id` 二选一。其他项目、修订、来源和范围校验不变。`requirement_id` 永远是精确版本，不自动跟随替代。旧 Query 0.2/0.3 仍返回 Context 0.1，不增加身份和 lifecycle 字段；有复核事项时以 lifecycle_review gap 提醒使用新查询。
 
@@ -377,7 +377,7 @@ review_prior_work 只允许同 key 旧版本仍有效的 State；review_associat
 
 ## v0.3.1 第二批：待确认事项与整体盘点
 
-当前 CLI 0.3.1；Memory schema 仍为 0.3，投影升级至 `memory-0.3.1`，最低 CLI 0.3.1。旧 `memory-0.3.0` 可继续 build，但提示 upgrade_required；使用下述入口前，通过现有 upgrade-plan / upgrade 或有效政策下 ensure-ready 升级。保留原 store、项目 ID、事件、CR/State ID、来源及替代链。不从 State 正文自动生成事项，不推断历史未定项已解决。旧 0.3.0 CLI 拒绝新投影，不能继续混用入口。
+此节对应 CLI 0.3.1；Memory schema 仍为 0.3，投影升级至 `memory-0.3.1`，最低 CLI 0.3.1。旧 `memory-0.3.0` 可继续 build，但提示 upgrade_required；使用下述入口前，通过现有 upgrade-plan / upgrade 或有效政策下 ensure-ready 升级。保留原 store、项目 ID、事件、CR/State ID、来源及替代链。不从 State 正文自动生成事项，不推断历史未定项已解决。旧 0.3.0 CLI 拒绝新投影，不能继续混用入口。
 
 ### 总览与交接
 
@@ -457,3 +457,88 @@ open 可转 resolved/dismissed；已关闭可转 open（重开）。每次转移
 ### Query 与 Context
 
 Query 0.5 返回 Context 0.3，支持全部 0.4 selection 语义，增加 `questions:{items,total,shown,blocking,query}`。内联最多 3 项，预算不足可裁剪，但阻塞计数基于全部相关事项；用返回 query 调用 questions 有界续查。仅 open 事项阻塞其明确 blocks_actions；已关闭且换版的事项给出重新核对提示。旧 Query 0.2/0.3/0.4 不增加该字段，但仍有 pending_questions / question_version_changed gap，指定动作的阻塞继续有效，不能通过换旧查询绕过。
+
+## v0.4.2 当前授权与跨会话契约
+
+CLI 版本为 `0.4.2`；Memory schema 仍为 `0.3`，投影仍为 `memory-0.4.1`，最低 CLI 为 `0.4.1`。从 0.4.1 使用本次源码修复不需要迁移 Memory；旧投影仍按 upgrade-plan / upgrade 或已有授权政策下的 ensure-ready 升级。前文 v0.3 / v0.3.1 是对应版本的兼容说明，不代表当前版本。
+
+### 统一授权输入
+
+所有接受 `authorization` 的入口允许省略其中的 `user_text`：write、append、prepare、change-prepare、time-prepare、upgrade、upgrade-policy、rollback-upgrade、project-apply、promote 的 review.authorization，以及 session-review-prepare / session-review-withdraw。action、project_id 和带真实 quote 的 source_ref 仍必须提供。
+
+```json
+{
+  "action": "write_memory",
+  "project_id": "实际项目ID",
+  "source_ref": {
+    "uri": "实际当前会话来源",
+    "anchor": "实际用户授权消息位置",
+    "quote": "当前用户的真实授权原话"
+  }
+}
+```
+
+工具只在 user_text 缺省时逐字复制 source_ref.quote，不 trim、不摘要、不改标点或换行。显式提供时必须与 quote 完全一致；null、空字符串、缺少引文、错误项目或 action 均拒绝。规范化后的请求文件、授权审计、政策与升级回执仍包含完整 user_text；存储格式没有删字段。相同 append 请求用短写或完整授权重试，使用相同规范化摘要，不产生第二次提交；结果未知时仍重试原文件，不重新 prepare。
+
+| 使用位置 | action |
+|---|---|
+| write / append / 各类业务写入准备 / promote | `write_memory` |
+| upgrade | `upgrade_memory` |
+| upgrade-policy；已授权政策下 ensure-ready 的内部迁移 | `configure_upgrade` |
+| rollback-upgrade | `rollback_upgrade` |
+| project-apply | `manage_project` |
+
+省略重复字段不构成新增授权；CLI 校验结构，调用方仍须核对当前真实授权及范围。promote 的顶层 `review.user_text` 是候选审阅批准，仍必填且逐字等于 `review.source_ref.quote`，不能与嵌套授权混为一项。历史会话引文也不能授权自己的补录，即使采用短写格式。
+
+### 当前知识、决定与任务入口
+
+以下命令均显式指定 `--store DIR --project ID`；输入放 UTF-8 JSON，通过 `--input FILE` 传入，准备命令另需 `--out NEW_FILE`。
+
+| 命令 | 输入要点 | 输出与边界 |
+|---|---|---|
+| discover | `{query,kinds?,scopes?,cursor?,max_bytes?}` | 项目内自然语言候选、来源与 detail_query；scopes 仅排序提示，不授权修改 |
+| records | `{ids,cursor?,max_bytes?}` | 精确当前正文、版本、生命周期及 missing；不自动读取历史 |
+| tasks | `{status?,cursor?,max_bytes?}` | status 为 active/paused/completed/all，缺省列未完成；包含持久当前任务指针 |
+| resume | `{task_id?,requested_action?,max_bytes?,as_of?}` | 默认恢复持久当前任务，action 默认 analyze；显式 task_id 只读恢复，不切换任务 |
+| prepare | `{request_id,base_revision,authorization,changes,capture_code_baselines?}` | 校验整批，生成可直接 append 的请求；不提交 Memory |
+| session-source | `{file,session_id,...}` | 有界读取指定本地 Claude Code JSONL 的用户来源；分页字段见手动回顾参考 |
+| session-review | `{file,session_id,selections?}` | 对指定来源比较漏记、重复及冲突，返回 gaps 和候选，不写入 |
+| session-review-prepare | `{source,review_id,candidate_id,request_id,authorization}` | 仅准备当前批准、无缺口的 missing 项，再显式 append |
+| session-review-withdraw | `{record_id,expected_version,base_revision,reason,request_id,authorization}` | 仅准备撤回未被后续编辑的补录，再显式 append；保留原来源及历史 |
+
+查询默认 discover/records 为 20,000 UTF-8 字节，tasks 为 16,384，每页最多 20 项，按返回游标续查。resume 未填 max_bytes 时从 20,000 开始，必要上下文放不下则同次调用自动扩到最多 65,536；`budget.auto_expanded_from` 标记自动扩展。显式 max_bytes 是 512–65,536 的硬上限；超过上限仍返回 incomplete、omitted 和 recovery，不静默丢必要记录。最多 100 个必要记录，超出须拆任务。
+
+无当前任务时，resume 返回 no_task 或 task_selection_required，可附 `recent_completed`（最多三项最近完成交接及 records 入口）。这不是自动选中、重开或执行许可，execution_authority 和 ready_for_requested_action 仍为 false。根据真实本轮任务读取正文、核对下一步；持久选择须经有授权的 select_task。完整共享字段、六类 capture 与紧凑恢复包的解码见当前知识与任务参考。
+
+### 决定替代与文件基线
+
+put_scoped_decision 的顶层 `supersedes` 可以指向当前 active 的旧 record_decision 或新 scoped_decision，必须使用新记录 ID。一次提交保留原正文、理由、来源和全部旧事件，旧决定变为 superseded 并记录 replaced_by。旧任务仍引用旧版本时提示 record_changed，不能自动刷新引用冒充复核。
+
+默认 code_refs 每项为 `{path,symbol,sha256,observed_at}`，symbol 必须是非空文本；null、空白或漏填均无效。prepare 接受明确文件级输入：
+
+```json
+{"path":"src/router.cpp","scope":"file","sha256":null,"observed_at":null}
+```
+
+工具去掉 scope，保存 `symbol:"@file"`，明确表示整个文件；也允许显式 @file，但不能同时给 scope=file 和具体函数名。直接 append 使用规范化后的字段，不能携带 scope。未提供 scope 时不自动猜测文件级引用。capture_code_baselines=true 仍要求输入 hash/time 均 null，实际读取已登记工作区中的相对路径并计算 SHA-256；拒绝越界、链接及超限文件。哈希相同只表示文件相同，不是实测通过。
+
+### 校验错误定位
+
+CLI 错误退出 1，输出 `{error:{code,message,details?}}`。code_refs 校验同时在 message 前缀及 details.field 中给出位置，并在可识别时附 details.record_id。例如 prepare 的第二条变更：
+
+```json
+{
+  "error": {
+    "code": "INVALID_DATA",
+    "message": "changes[1].decision.code_refs[0].symbol: Expected a nonempty symbol (at most 1000 characters); for a whole file, use scope=\"file\" and omit symbol in prepare.",
+    "details": {
+      "field": "changes[1].decision.code_refs[0].symbol",
+      "record_id": "实际记录ID"
+    }
+  }
+}
+```
+
+数组下标从 0 开始。直接 write / append 的同类错误路径为 `events[N].decision.code_refs[0].symbol`，N 是完整事件流中的绝对下标（含已有前缀），不是 append 增量中的局部下标；knowledge/task 使用对应负载名。路径、sha256、observed_at 与 scope 校验也定位到具体字段。授权引文不一致只返回字段、长度及首个 UTF-16 差异位置，不回显授权全文。失败 prepare 不创建请求输出、不提交部分 Memory；CLI 退出 0 的 incomplete 等业务状态仍须读取 gaps，不能当作验收通过。
+
+详细负载见 [当前知识与任务参考](continuity.md)，来源与回顾分页见 [手动回顾参考](session-review.md)。

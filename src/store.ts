@@ -3,7 +3,7 @@ import {discover as discoverMemory, candidate} from './discovery.ts';
 import {resume as resumeMemory} from './resume.ts';
 import {fileHash} from './code-baseline.ts';
 import type {DiscoveryIndex, ContinuityIndex, CurrentRecord, CodeBaseline} from './continuity-model.ts';
-import {Continuity} from './continuity.ts';
+import {Continuity,atField,validateCodeReferences} from './continuity.ts';
 import {Questions,questionSummary,relevantQuestion} from './questions.ts';
 import {overviewIndex,queryOverview,boundedPage} from './overview.ts';
 import {canonical,hash} from './data.ts';
@@ -191,7 +191,7 @@ function compile(value: unknown): Compilation {
       features = next; scopes = nextScopes; hasCatalog = true; continue;
     }
     if (!hasCatalog) fail('MISSING_CATALOG', 'The stream must define its catalog before recording facts.');
-    if(continuityStream && continuity.handle(e,features))continue;
+    if(continuityStream && atField('events['+index+']',()=>continuity.handle(e,features)))continue;
     if(questionStream && questions.handle(e,features))continue;
     if (lifecycleStream && lifecycle.handle(e)) continue;
     let record: Requirement | StateRecord | Decision | CodePointer; let type: string;
@@ -327,6 +327,16 @@ function matchAuthorizationQuote(auth:Record<string,unknown>) {
   let offset=0;if(typeof quote==='string')while(offset<quote.length&&offset<actual.length&&quote[offset]===actual[offset])offset++;
   throw new RelayError('INVALID_AUTHORIZATION','Keep the exact current authorization quote; user_text and source_ref.quote differ.',
     {field:'authorization.source_ref.quote',mismatch_utf16_offset:offset,user_text_length:actual.length,quote_length:typeof quote==='string'?quote.length:null});
+}
+export function normalizeAuthorization(value:unknown,projectId:string,action:string) {
+  const auth=structuredClone(obj(value,'authorization'));
+  fields(auth,['action','project_id','user_text','source_ref'],['action','project_id','source_ref'],'authorization');
+  if(auth.action!==action||auth.project_id!==projectId)fail('INVALID_AUTHORIZATION',`Authorization must bind ${action} to this project.`);
+  source(auth.source_ref,'authorization.source_ref');
+  if(auth.user_text===undefined)auth.user_text=obj(auth.source_ref,'authorization.source_ref').quote;
+  str(auth.user_text,'authorization.user_text');
+  matchAuthorizationQuote(auth);
+  return auth;
 }
 function safePath(target: string): string {
   const absolute = path.resolve(target); let cursor = path.parse(absolute).root;
@@ -494,15 +504,14 @@ export class Store {
   }
   private commit(projectId: string, request: unknown, incremental: boolean): { revision: string; changed: boolean; committed_revision?: string } {
     this.snapshot(projectId); // Compatibility preflight is read-only; unsupported stores never acquire a writer lock.
-    this.project(projectId); const input = obj(request, incremental ? 'append request' : 'write request');
+    this.project(projectId); const input = {...obj(request, incremental ? 'append request' : 'write request')};
     const allowed = incremental ? ['request_id', 'base_revision', 'authorization', 'events'] : ['base_revision', 'authorization', 'stream'];
     fields(input, allowed, allowed, 'request');
     if (incremental) { validId(input.request_id, 'request_id'); if (!arr(input.events, 'events', 50000).length) fail('INVALID_DATA', 'Append needs at least one new event.'); }
     if (input.base_revision !== null && (typeof input.base_revision !== 'string' || !REVISION.test(input.base_revision))) fail('INVALID_REVISION', 'base_revision must be null or a revision SHA-256.');
-    const auth = obj(input.authorization, 'authorization'); fields(auth, ['action', 'project_id', 'user_text', 'source_ref'], ['action', 'project_id', 'user_text', 'source_ref'], 'authorization');
-    if (auth.action !== 'write_memory' || auth.project_id !== projectId) fail('INVALID_AUTHORIZATION', 'Authorization must explicitly bind write_memory to this project.');
-    str(auth.user_text, 'authorization.user_text'); source(auth.source_ref, 'authorization.source_ref');
-    matchAuthorizationQuote(auth);
+    const auth=this.authorized(input.authorization,projectId,'write_memory');
+    input.authorization=auth;
+    if(incremental&&Buffer.byteLength(canonical(input),'utf8')>REQUEST_BYTES)fail('REQUEST_TOO_LARGE','Normalized append request exceeds 8 MiB.');
     const dir = this.projectDir(projectId); const lock = path.join(dir, 'writer.lock'); const token = randomUUID();
     try { writeJSON(lock, { token, pid: process.pid, created_at: new Date().toISOString() }); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') fail('WRITE_LOCKED', 'A writer lock exists. Confirm that its process has stopped before manually recovering it; locks are never stolen automatically.'); throw error; }
@@ -594,11 +603,8 @@ export class Store {
       for (const lock of acquired.reverse()) if (fs.existsSync(lock) && (readJSON(lock) as { token?: string }).token === token) fs.unlinkSync(safePath(lock));
     }
   }
-  private authorized(value: unknown, projectId: string, action: string): void {
-    const a = obj(value, 'authorization'); fields(a, ['action', 'project_id', 'user_text', 'source_ref'], ['action', 'project_id', 'user_text', 'source_ref'], 'authorization');
-    if (a.action !== action || a.project_id !== projectId) fail('INVALID_AUTHORIZATION', `Authorization must bind ${action} to this project.`);
-    str(a.user_text, 'authorization.user_text'); source(a.source_ref, 'authorization.source_ref');
-    matchAuthorizationQuote(a);
+  private authorized(value: unknown, projectId: string, action: string) {
+    return normalizeAuthorization(value,projectId,action);
   }
   private atomicJSON(target: string, value: unknown): void {
     const temp = `${target}.${randomUUID()}.tmp`;
@@ -659,9 +665,9 @@ export class Store {
     return { revision, memory_schema: manifest?.schema_version ?? null, projection_version: manifest?.projection_version ?? null, target_schema: '0.3', target_projection: PROJECTION_VERSION, upgrade_required: needsUpgrade, automatic: policy?.automatic === true, entry_confirmation_present:!!policy?.entry_confirmation, required_entry:this.cliEntry(), paused, read_only: true };
   }
   configureUpgrade(projectId: string, request: unknown) {
-    this.project(projectId); const r = obj(request, 'upgrade policy'); fields(r, ['automatic','authorization','entry_confirmation'], ['automatic','authorization'], 'policy');
+    this.project(projectId); const r = {...obj(request, 'upgrade policy')}; fields(r, ['automatic','authorization','entry_confirmation'], ['automatic','authorization'], 'policy');
     if (typeof r.automatic !== 'boolean') fail('INVALID_DATA', 'automatic must be boolean.');
-    this.authorized(r.authorization, projectId, 'configure_upgrade');
+    r.authorization=this.authorized(r.authorization, projectId, 'configure_upgrade');
     if (r.automatic === true || r.entry_confirmation !== undefined) this.confirmEntry(r.entry_confirmation);
     return this.locked(projectId, false, () => {
       this.project(projectId); this.compatibility(projectId);
@@ -701,15 +707,15 @@ export class Store {
   }
   upgrade(projectId: string, request: unknown) { return this.upgradeWithAuthorization(projectId, request, false); }
   private upgradeWithAuthorization(projectId: string, request: unknown, automatic: boolean) {
-    this.project(projectId); const r = obj(request, 'upgrade'); fields(r, ['base_revision','plan_id','authorization','entry_confirmation'], ['base_revision','plan_id','authorization'], 'upgrade');
-    this.authorized(r.authorization, projectId, automatic ? 'configure_upgrade' : 'upgrade_memory');
+    this.project(projectId); const r = {...obj(request, 'upgrade')}; fields(r, ['base_revision','plan_id','authorization','entry_confirmation'], ['base_revision','plan_id','authorization'], 'upgrade');
+    r.authorization=this.authorized(r.authorization, projectId, automatic ? 'configure_upgrade' : 'upgrade_memory');
     this.confirmEntry(r.entry_confirmation,automatic);
     if (typeof r.plan_id !== 'string' || !REVISION.test(r.plan_id)) fail('STALE_PLAN', 'plan_id must be the SHA-256 from upgrade-plan.');
     return this.locked(projectId, false, () => {
       this.project(projectId);
       if (automatic) {
         const policy = readEnvelope(path.join(this.projectDir(projectId), 'upgrade-policy.json')) as { automatic: boolean; authorization: unknown };
-        if (!policy.automatic || canonical(policy.authorization) !== canonical(r.authorization)) fail('STALE_POLICY', 'Upgrade policy changed; retry preflight.');
+        if (!policy.automatic || canonical(this.authorized(policy.authorization,projectId,'configure_upgrade')) !== canonical(r.authorization)) fail('STALE_POLICY', 'Upgrade policy changed; retry preflight.');
       }
       const receiptPath = safePath(path.join(this.projectDir(projectId), 'backups', `upgrade-${r.plan_id}.json`));
       if (fs.existsSync(receiptPath)) {
@@ -739,8 +745,8 @@ export class Store {
     });
   }
   rollbackUpgrade(projectId: string, request: unknown) {
-    this.project(projectId); const r = obj(request, 'rollback'); fields(r, ['backup_id','base_revision','authorization'], ['backup_id','base_revision','authorization'], 'rollback');
-    this.authorized(r.authorization, projectId, 'rollback_upgrade');
+    this.project(projectId); const r = {...obj(request, 'rollback')}; fields(r, ['backup_id','base_revision','authorization'], ['backup_id','base_revision','authorization'], 'rollback');
+    r.authorization=this.authorized(r.authorization, projectId, 'rollback_upgrade');
     const backupId = validId(r.backup_id, 'backup_id');
     return this.locked(projectId, false, () => {
       this.project(projectId); const b = obj(readEnvelope(path.join(this.projectDir(projectId), 'backups', `${backupId}.json`)), 'backup');
@@ -799,8 +805,8 @@ export class Store {
   }
   planChange(projectId:string,request:unknown){return this.changeData(projectId,request).plan;}
   prepareChange(projectId:string,request:unknown):AppendRequest{
-    const input=obj(request,'change prepare');fields(input,['change','request_id','base_revision','plan_id','authorization'],['change','request_id','base_revision','plan_id','authorization'],'change prepare');
-    const requestId=validId(input.request_id,'request_id');this.authorized(input.authorization,projectId,'write_memory');
+    const input={...obj(request,'change prepare')};fields(input,['change','request_id','base_revision','plan_id','authorization'],['change','request_id','base_revision','plan_id','authorization'],'change prepare');
+    const requestId=validId(input.request_id,'request_id');input.authorization=this.authorized(input.authorization,projectId,'write_memory');
     const {event,current,planId}=this.changeData(projectId,{change:input.change});
     if(input.base_revision!==current.revision)this.revisionConflict(current.revision);
     if(input.plan_id!==planId)fail('STALE_PLAN','Change or Memory differs from preview; rerun change-plan.');
@@ -877,7 +883,9 @@ export class Store {
   prepareSessionReview(projectId: string, input: unknown, withdraw = false) {
     const { snapshot, index } = this.memoryReader(projectId);
     const memory = { revision: snapshot.revision!, rows: index.rows };
-    const request = withdraw ? prepareReviewWithdrawal(memory, input) : prepareReviewChange(snapshot.project, memory, input);
+    const normalized={...obj(input,'session review prepare')};
+    normalized.authorization=this.authorized(normalized.authorization,projectId,'write_memory');
+    const request = withdraw ? prepareReviewWithdrawal(memory, normalized) : prepareReviewChange(snapshot.project, memory, normalized);
     return this.prepare(projectId, request);
   }
   tasks(projectId:string,request:unknown){
@@ -897,20 +905,38 @@ export class Store {
     const project=this.project(projectId),current=this.exportStream(projectId);
     if(current.revision!==input.base_revision)this.revisionConflict(current.revision);
     if(current.stream&&current.stream.projection_version!==PROJECTION_VERSION)fail('UPGRADE_REQUIRED','Upgrade before preparing current Memory.');
-    const auth=structuredClone(obj(input.authorization,'authorization'));fields(auth,['action','project_id','user_text','source_ref'],['action','project_id','source_ref'],'authorization');
-    if(auth.user_text===undefined)auth.user_text=obj(auth.source_ref,'authorization.source_ref').quote;source(auth.source_ref,'source_ref');str(auth.user_text,'user_text');
-    if(auth.action!=='write_memory'||auth.project_id!==projectId)fail('INVALID_AUTHORIZATION','Explicit write_memory authorization for this project is required.');
-    matchAuthorizationQuote(auth);
+    const auth=this.authorized(input.authorization,projectId,'write_memory');
     const at=new Date().toISOString(),changes=arr(input.changes,'changes',100);if(!changes.length)fail('INVALID_DATA','At least one change is required.');
-    const events=changes.map((value,i)=>{
+    const events=changes.map((value,i)=>atField('changes['+i+']',()=>{
       const change=structuredClone(obj(value,'change'));if(['id','recorded_at','at'].some(k=>k in change))fail('INVALID_DATA','prepare generates event IDs and recorded_at; supply actual observed/effective dates inside records only.');
       source(change.source_ref,'change.source_ref');
-      for(const key of ['knowledge','decision','task'])if(change[key]&&'code_refs' in obj(change[key],key))for(const baseline of arr((change[key] as Record<string,unknown>).code_refs,'code_refs',30)){
-        const b=obj(baseline,'baseline');if(b.scope!==undefined){if(b.scope!=='file'||(b.symbol!==undefined&&b.symbol!=='@file'))fail('INVALID_DATA','File-level input requires scope=file and no function symbol.');delete b.scope;b.symbol='@file';}
+      for(const key of ['knowledge','decision','task'])if(change[key]&&'code_refs' in obj(change[key],key)){
+        const record=obj(change[key],key);
+        atField(key+'.code_refs',()=>{
+          const refs=arr(record.code_refs,'code_refs',30);
+          for(const [j,baseline] of refs.entries())atField('['+j+']',()=>{
+            const b=obj(baseline,'baseline');
+            if(b.scope!==undefined){
+              atField('scope',()=>{if(b.scope!=='file')fail('INVALID_DATA','Expected scope="file" for an explicit whole-file reference.');});
+              atField('symbol',()=>{if(b.symbol!==undefined&&b.symbol!=='@file')fail('INVALID_DATA','For scope="file", omit symbol or use the @file marker.');});
+              delete b.scope;b.symbol='@file';
+            }
+          });
+          validateCodeReferences(refs,Date.parse(at));
+          if(input.capture_code_baselines)for(const [j,baseline]of refs.entries())atField('['+j+']',()=>{
+            const b=obj(baseline,'baseline');
+            atField('sha256',()=>{if(b.sha256!==null)fail('INVALID_DATA','Automatic baseline capture requires a null hash input.');});
+            atField('observed_at',()=>{if(b.observed_at!==null)fail('INVALID_DATA','Automatic baseline capture requires a null date input.');});
+            b.sha256=atField('path',()=>{
+              try{return fileHash(project.workspace,b.path as string);}
+              catch(error){if(error instanceof RelayError)throw error;throw new RelayError('CODE_BASELINE_UNAVAILABLE','Cannot read a stable regular file for this baseline; check the path and workspace.');}
+            });
+            b.observed_at=at;
+          });
+        },{record_id:record.id});
       }
-      if(input.capture_code_baselines){for(const key of ['knowledge','decision','task'])if(change[key]&&'code_refs' in obj(change[key],key))for(const baseline of arr((change[key] as Record<string,unknown>).code_refs,'code_refs',30)){const b=obj(baseline,'baseline');if(b.sha256!==null||b.observed_at!==null)fail('INVALID_DATA','Automatic baseline capture requires null hash/date inputs; it must not rewrite old evidence.');b.sha256=fileHash(project.workspace,str(b.path,'path'));b.observed_at=at;}}
       return {...change,id:`capture-${hash({request:input.request_id,index:i}).slice(0,40)}`,recorded_at:at} as unknown as Event;
-    });
+    }));
     const candidate={...(current.stream??{schema_version:'0.3',projection_version:PROJECTION_VERSION,project_id:projectId}),events:[...(current.stream?.events??[]),...events]};compile(candidate);
     const kinds:Record<string,string>={record_requirement_time:'requirements',correct_requirement_time:'requirements',amend_requirement_routing:'requirements',retire_code_pointer:'pointers',record_requirement:'requirements',replace_requirement:'requirements',record_state:'states',put_scoped_decision:'decisions',record_decision:'decisions',record_question:'questions',transition_question:'questions',put_knowledge:'knowledge',record_code_pointer:'pointers'};
     const prior=current.stream?compile(current.stream).compiled.current_records??[]:[];
@@ -956,8 +982,8 @@ export class Store {
   }
   planTimeChanges(projectId: string, request: unknown) { return this.timePlanData(projectId,request).plan; }
   prepareTimeChanges(projectId: string, request: unknown): AppendRequest {
-    const input = obj(request,'time prepare'); fields(input,['changes','max_bytes','request_id','base_revision','plan_id','authorization'],['changes','request_id','base_revision','plan_id','authorization'],'time prepare');
-    const requestId = validId(input.request_id,'request_id'); this.authorized(input.authorization,projectId,'write_memory');
+    const input = {...obj(request,'time prepare')}; fields(input,['changes','max_bytes','request_id','base_revision','plan_id','authorization'],['changes','request_id','base_revision','plan_id','authorization'],'time prepare');
+    const requestId = validId(input.request_id,'request_id'); input.authorization=this.authorized(input.authorization,projectId,'write_memory');
     const {plan,changes,current} = this.timePlanData(projectId,{changes:input.changes,...(input.max_bytes !== undefined?{max_bytes:input.max_bytes}:{})});
     if (input.base_revision !== plan.base_revision) this.revisionConflict(plan.base_revision);
     if (input.plan_id !== plan.plan_id) fail('STALE_PLAN','Date changes or Memory differ from the preview; run time-plan again.');
@@ -1007,8 +1033,8 @@ export class Store {
     return { ...plan, plan_id:hash({plan,registry}), memory_written:false };
   }
   manageProject(projectId: string, request: unknown) {
-    this.project(projectId, true); const r = obj(request, 'project apply'); fields(r, ['change','plan_id','authorization'], ['change','plan_id','authorization'], 'project apply');
-    this.authorized(r.authorization, projectId, 'manage_project');
+    this.project(projectId, true); const r = {...obj(request, 'project apply')}; fields(r, ['change','plan_id','authorization'], ['change','plan_id','authorization'], 'project apply');
+    r.authorization=this.authorized(r.authorization, projectId, 'manage_project');
     return this.locked(projectId, true, () => {
       const plan = this.planProject(projectId, r.change);
       if (plan.plan_id !== r.plan_id) fail('STALE_PLAN', 'Registry, binding or Memory changed since preview; run project-plan again.');

@@ -1,14 +1,30 @@
 import { RelayError, bytes } from "./model.js";
 import { dateValue } from "./evidence.js";
 export function invalid(code, message) { throw new RelayError(code, message); }
+export function atField(field, validate, details = {}) {
+    try {
+        return validate();
+    }
+    catch (error) {
+        if (!(error instanceof RelayError))
+            throw error;
+        const child = typeof error.details?.field === 'string' ? error.details.field : '';
+        const path = child ? field + (child.startsWith('[') ? '' : '.') + child : field;
+        const reason = child && error.message.startsWith(child + ': ') ? error.message.slice(child.length + 2) : error.message;
+        throw new RelayError(error.code, path + ': ' + reason, { ...error.details, ...details, field: path });
+    }
+}
 export function object(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value))
         invalid('INVALID_DATA', 'Expected an object.');
     return value;
 }
 export function fields(value, required, optional = []) {
-    if (required.some(k => !(k in value)) || Object.keys(value).some(k => !required.includes(k) && !optional.includes(k)))
-        invalid('INVALID_DATA', `Expected fields: ${required.join(', ')}; optional: ${optional.join(', ')}.`);
+    const missing = required.find(k => !(k in value)), unknown = Object.keys(value).find(k => !required.includes(k) && !optional.includes(k));
+    if (missing !== undefined)
+        atField(missing, () => invalid('INVALID_DATA', 'Required field is missing.'));
+    if (unknown !== undefined)
+        atField(unknown, () => invalid('INVALID_DATA', 'Unsupported field.'));
 }
 export function text(value, max = 4000) {
     if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0'))
@@ -40,6 +56,30 @@ export function validatePath(value) {
     text(value, 4000);
     if (/^[\\/]|[:\x00-\x1f]/.test(value) || value.split(/[\\/]/).some(x => x === '..' || x === '.' || x === ''))
         invalid('UNSAFE_PATH', 'Code paths must be workspace relative without traversal.');
+}
+export function validateCodeReferences(value, at) {
+    const paths = new Set();
+    for (const [index, item] of list(value, 30).entries())
+        atField(`[${index}]`, () => {
+            const ref = object(item);
+            fields(ref, [], ['path', 'symbol', 'sha256', 'observed_at']);
+            atField('path', () => { validatePath(ref.path); if (paths.has(ref.path))
+                invalid('DUPLICATE_ID', 'Repeated code baseline.'); paths.add(ref.path); });
+            atField('symbol', () => {
+                if (typeof ref.symbol !== 'string' || !ref.symbol.trim() || ref.symbol.length > 1000 || ref.symbol.includes('\0'))
+                    invalid('INVALID_DATA', 'Expected a nonempty symbol (at most 1000 characters); for a whole file, use scope="file" and omit symbol in prepare.');
+            });
+            atField('sha256', () => { if (ref.sha256 !== null && (typeof ref.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(ref.sha256)))
+                invalid('INVALID_DATA', 'Expected SHA-256 or null.'); });
+            atField('observed_at', () => {
+                if (ref.sha256 === null) {
+                    if (ref.observed_at !== null)
+                        invalid('INVALID_DATA', 'Unknown hash must have unknown observation time.');
+                }
+                else if (typeof ref.observed_at !== 'string' || dateValue(ref.observed_at) === null || dateValue(ref.observed_at) > at)
+                    invalid('INVALID_DATA', 'A known baseline requires an actual, nonfuture observation time.');
+            });
+        });
 }
 function validateShared(r, features, lifecycle, at) {
     identifier(r.id);
@@ -73,22 +113,7 @@ function validateShared(r, features, lifecycle, at) {
             invalid('DUPLICATE_ID', 'Repeated requirement reference.');
         keys.add(ref.key);
     }
-    const paths = new Set();
-    for (const value of list(r.code_refs, 30)) {
-        const ref = object(value);
-        fields(ref, ['path', 'symbol', 'sha256', 'observed_at']);
-        validatePath(ref.path);
-        text(ref.symbol, 1000);
-        if (paths.has(ref.path))
-            invalid('DUPLICATE_ID', 'Repeated code baseline.');
-        paths.add(ref.path);
-        if (ref.sha256 === null) {
-            if (ref.observed_at !== null)
-                invalid('INVALID_DATA', 'Unknown hash must have unknown observation time.');
-        }
-        else if (typeof ref.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(ref.sha256) || dateValue(ref.observed_at) === null || dateValue(ref.observed_at) > at)
-            invalid('INVALID_DATA', 'Baseline requires SHA-256 and an actual observation time.');
-    }
+    atField('code_refs', () => validateCodeReferences(r.code_refs, at));
 }
 /** Append-only semantic records; event validation is also applied to direct append. */
 export class Continuity {
@@ -138,10 +163,10 @@ export class Continuity {
         const kind = e.type === 'put_knowledge' ? 'knowledge' : e.type === 'put_task' ? 'task' : 'scoped_decision';
         const payload = kind === 'scoped_decision' ? 'decision' : kind;
         fields(e, [...base, 'expected_version', payload], kind === 'scoped_decision' ? ['supersedes'] : []);
-        const r = object(e[payload]);
+        const r = atField(payload, () => object(e[payload]));
         const shared = ['id', 'summary', 'scopes', 'requirement_refs', 'source_ref', 'code_refs'];
-        fields(r, [...shared, ...(kind === 'knowledge' ? ['kind', 'body', 'applies_when', 'not_for', 'aliases', 'evidence'] : kind === 'task' ? ['status', 'goal', 'last_completed', 'in_progress', 'next_action', 'preconditions', 'record_refs', 'capture'] : ['status', 'rationale', 'alternatives'])]);
-        validateShared(r, features, this.lifecycle, Date.parse(e.recorded_at));
+        atField(payload, () => fields(r, [...shared, ...(kind === 'knowledge' ? ['kind', 'body', 'applies_when', 'not_for', 'aliases', 'evidence'] : kind === 'task' ? ['status', 'goal', 'last_completed', 'in_progress', 'next_action', 'preconditions', 'record_refs', 'capture'] : ['status', 'rationale', 'alternatives'])]), { record_id: r.id });
+        atField(payload, () => validateShared(r, features, this.lifecycle, Date.parse(e.recorded_at)), { record_id: r.id });
         const old = this.records.get(r.id);
         if (old) {
             if (old.kind !== kind || old.lifecycle !== 'active' || old.version !== e.expected_version)

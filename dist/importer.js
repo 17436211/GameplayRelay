@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { RelayError } from "./model.js";
-import { canonical, compileStream } from "./store.js";
+import { canonical, compileStream, normalizeAuthorization } from "./store.js";
 function fail(message) { throw new RelayError('invalid_review', message); }
 const object = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = (v) => typeof v === 'string' && !!v.trim();
@@ -76,18 +76,13 @@ export function prepareWrite(doc, rawReview, previous, now = new Date().toISOStr
     if (!object(rawReview) || rawReview.schema_version !== '0.1' || !str(rawReview.user_text) || !Array.isArray(rawReview.approvals) || !rawReview.approvals.length)
         fail('Review requires user_text, source_ref and explicit nonempty approvals.');
     source(rawReview.source_ref);
-    const review = rawReview;
+    const review = structuredClone(rawReview);
     keys(review, ['schema_version', 'candidate_digest', 'user_text', 'source_ref', 'approvals', 'authorization'], 'review');
     if (review.candidate_digest !== candidateDigest(doc))
         fail('candidate_digest is missing or stale; review the exact current candidate document again.');
     if (review.source_ref.quote !== review.user_text)
         fail('Review source quote must exactly preserve the reviewer user_text.');
-    if (!object(review.authorization) || review.authorization.action !== 'write_memory' || review.authorization.project_id !== doc.project_id || !str(review.authorization.user_text))
-        fail('Separate explicit write_memory authorization is required.');
-    source(review.authorization.source_ref);
-    keys(review.authorization, ['action', 'project_id', 'user_text', 'source_ref'], 'authorization');
-    if (review.authorization.source_ref.quote !== review.authorization.user_text)
-        fail('Authorization source quote must exactly preserve user_text.');
+    review.authorization = normalizeAuthorization(review.authorization, doc.project_id, 'write_memory');
     if (previous.stream && previous.stream.project_id !== doc.project_id)
         fail('Project mismatch.');
     const chosen = [];

@@ -2,6 +2,11 @@ name: Continuity acceptance
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      package_portable:
+        description: 'Build and verify a Windows portable ZIP'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -18,9 +23,11 @@ jobs:
       - run: npm run check
       - run: npm run check:skill
       - run: npm run package:portable
+        if: github.event_name == 'workflow_dispatch' && inputs.package_portable
       - run: npm run test:portable
+        if: github.event_name == 'workflow_dispatch' && inputs.package_portable
       - uses: actions/upload-artifact@v4
-        if: success()
+        if: success() && github.event_name == 'workflow_dispatch' && inputs.package_portable
         with:
           name: continuity-windows-acceptance
           if-no-files-found: error
