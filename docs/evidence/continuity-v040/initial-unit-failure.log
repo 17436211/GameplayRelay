@@ -1,0 +1,33 @@
+✔ W01/W02/W03: one prepared capture restores knowledge, decision and handoff with original sources; replay is idempotent (117.49356ms)
+✔ capture review rejects missing categories, false completeness, missing authorization and future evidence (48.377479ms)
+✔ R01/R02/K01: project search bypasses Feature gates and normalizes numeric paraphrases; candidates carry no execution authority (150.605525ms)
+✔ H01/H02/H03: independent task cursor survives restart and unrelated task writes, requires explicit switch, and supports next checkpoint (294.779068ms)
+✔ R03/V01: decision supersession independently restores the replacement and never treats stale checkpoint as ready (157.027558ms)
+✔ V02: code baselines are real hashes; changed, missing and symlink paths require recheck (88.98266ms)
+✔ Q01: open blockers are action specific; capture incompleteness remains explicit (191.364698ms)
+✔ B01/B02: mandatory decision and knowledge bodies are never silently trimmed, all result bytes fit (128.847451ms)
+✔ bounded record/discovery cursors pin revision; corruption and record identity collisions fail closed (155.173185ms)
+✖ C01/C02: frozen v0.3.1 upgrade preserves old stream, old writer refuses new projection, and rollback is exact (5.397647ms)
+✔ D01: built CLI supports prepare, atomic append, discovery, records and process restart resume (712.204733ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 10
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2314.236935
+
+✖ failing tests:
+
+test at tests/continuity.test.ts:91:1
+✖ C01/C02: frozen v0.3.1 upgrade preserves old stream, old writer refuses new projection, and rollback is exact (5.397647ms)
+  TypeError [Error]: Cannot convert undefined or null to object
+      at Object.entries (<anonymous>)
+      at TestContext.<anonymous> (file:///workspace/scratch/dec53b5d8f6b/GameplayRelay/tests/continuity.test.ts:93:138)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)

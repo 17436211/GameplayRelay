@@ -1,0 +1,201 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm.
+
+> gameplay-relay@0.4.0 check
+> npm run typecheck && npm run build && npm test
+
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm.
+
+> gameplay-relay@0.4.0 typecheck
+> tsc --noEmit
+
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm.
+
+> gameplay-relay@0.4.0 build
+> tsc --project tsconfig.build.json
+
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm.
+
+> gameplay-relay@0.4.0 test
+> node --test tests/*.test.ts
+
+✔ compiled CLI performs policy/upgrade, read-only recovery, new progress and guarded rollback with bounded outputs (1586.737411ms)
+✔ compiled CLI project preview/apply, deactivate/list/reactivate and display rename preserve the stable ID (1365.712965ms)
+✔ compiled CLI can promote requirements into upgraded Memory without changing prior events or inventing effective dates (605.855328ms)
+✔ Query rejects coercion, unknown fields, fabricated raw hints and incomplete source provenance (2.164466ms)
+✔ Query caps conversation by Unicode characters and serialized UTF-8 bytes, and caps active ref bytes (0.422508ms)
+✔ one Module is read, current Requirement selected by groups, trace measures exact context bytes (4.695436ms)
+✔ inferred hints cannot override visible route and constraints never inherit conversation text (0.847269ms)
+✔ multiple Features and Modules remain ambiguous with no Module expansion, capped metadata (2.988991ms)
+✔ shared entities alone cannot route; unique entities route; short acronyms respect boundaries (1.74992ms)
+✔ conversation fallback identifies scope but cannot select CR from old task words (0.692926ms)
+✔ short continuation requires a sourced active ref and rejects stale or superseded refs (2.869702ms)
+✔ CR matching enforces group threshold and unique high score; ties cannot fall back to active ref (0.641398ms)
+✔ unrelated current facts, decisions, pointers and history bodies are not injected (0.740528ms)
+✔ missing CR permits Module-state bug analysis but blocks new requirements and changes (0.713907ms)
+✔ failed, blocked and unexecuted criteria never become passing verification (1.088803ms)
+✔ expired and future evidence cannot satisfy a Verification Contract (0.86862ms)
+✔ explicit conflicts and equal-time contradictory results have conflict status (0.677322ms)
+✔ old Requirement passes never transfer to a replacement even when criterion ids are reused (0.413153ms)
+✔ newer failed or needs-recheck verification takes precedence over an older pass (0.759376ms)
+✔ malformed current Requirement authority is rejected at the build boundary (0.270738ms)
+✖ serialized byte budgets prune optional refs, never truncate essential facts, and tiny envelopes fail explicitly (2.515937ms)
+✔ query hash and results are deterministic, caller memory is not mutated, history request does not read history (4.189312ms)
+✔ explicit current CR selection resolves ties, works for long tasks and supersedes stale continuation refs (0.769121ms)
+✔ explicit Feature and Module selection resolves routing ambiguity without reading rejected Modules (2.29221ms)
+✔ selected project, current revision, source, active validity and scope conflicts are enforced (1.641948ms)
+✔ candidate paging is bounded, pinned to query/project/stage/revision, and never reads all candidate Modules (2.528917ms)
+✔ CR and Module candidate pages allow selecting later candidates with one Module expansion (2.176725ms)
+✔ single-character concepts and overlapping module words expose actual matches without forced ranking (0.806497ms)
+✔ CLI end-to-end register/write/build/history remains readonly for retrieval (1394.255971ms)
+✔ CLI resolves registered nested workspace but rejects explicit wrong workspace (661.277037ms)
+✔ CLI import creates review drafts only and refuses accidental overwrite (475.55255ms)
+✔ CLI rejects unknown/duplicate flags, malformed JSON and missing Memory path (837.796718ms)
+✔ CLI review/promote/write round trip binds review digest and does not write Memory during preparation (1158.734433ms)
+✔ CLI append/inspect/export uses new-only input, bounded recovery, file-only export and safe retry (1451.526249ms)
+✔ CLI accepts a full stream above 8 MiB and continues appending small requests (2949.093433ms)
+✔ compiled dist executes shipped append/selection examples and preserves failure gaps (494.937595ms)
+✔ v0.1-generated immutable Memory opens unchanged, records failed evidence and continues through replacement (99.376748ms)
+✔ unsupported Memory formats fail explicitly and cannot be written through the new CLI (7.550474ms)
+✔ W01/W02/W03: one prepared capture restores knowledge, decision and handoff with original sources; replay is idempotent (142.524277ms)
+✔ capture review rejects missing categories, false completeness, missing authorization and future evidence (74.086546ms)
+✔ R01/R02/K01: project search bypasses Feature gates and normalizes numeric paraphrases; candidates carry no execution authority (109.318015ms)
+✔ H01/H02/H03: independent task cursor survives restart and unrelated task writes, requires explicit switch, and supports next checkpoint (355.288211ms)
+✔ R03/V01: decision supersession independently restores the replacement and never treats stale checkpoint as ready (182.845882ms)
+✔ V02: code baselines are real hashes; changed, missing and symlink paths require recheck (147.68071ms)
+✔ Q01: open blockers are action specific; capture incompleteness remains explicit (253.853407ms)
+✔ B01/B02: mandatory decision and knowledge bodies are never silently trimmed, all result bytes fit (202.482571ms)
+✔ bounded record/discovery cursors pin revision; corruption and record identity collisions fail closed (314.291597ms)
+✔ C01/C02: frozen v0.3.1 upgrade preserves old stream, old writer refuses new projection, and rollback is exact (164.659698ms)
+✔ D01: built CLI supports prepare, atomic append, discovery, records and process restart resume (958.825124ms)
+✔ review preserves precise sources and does not declare candidates active (6.362913ms)
+✔ unconfirmed candidates cannot be promoted unchanged (1.765054ms)
+✔ review and write authorization stay separate; accepted boundary text survives (4.670478ms)
+✔ background evidence cannot silently become a requirement (0.661819ms)
+✔ duplicate approvals and unknown scopes fail closed (1.849401ms)
+✔ review is invalid after candidate contents change even when IDs stay the same (0.645575ms)
+✔ unknown approval and candidate fields cannot silently override the contract (1.072739ms)
+✔ routing amendment preserves identity, dates and current State; immutable events and stale selection guards survive (166.381721ms)
+✔ content revisions allocate internal IDs, preserve stable keys and surface old failed work without inheriting verification (304.479103ms)
+✔ joint Decision and Pointer stay visible for B as review summaries; confirmation binds all current endpoints and retirement stays final (357.223711ms)
+✔ structured relation reviews pin both endpoints, diagnose cycles and require renewed review after either version changes (346.76924ms)
+✔ known obsolete text IDs are diagnostics only; cross Module relations never expand another Module (224.157973ms)
+✔ pending work pagination is revision/scope bound and Context remains byte bounded across repeated replacements (365.198041ms)
+✔ authorization, changed plans, stale revisions, malformed metadata and mixed invalid batches fail without partial publication (135.156303ms)
+✔ unmodified v0.2.2 snapshot upgrades with exact old facts; old writer rejects Memory 0.3 and protected rollback remains possible (99.247096ms)
+✔ compiled CLI prepares incremental change to a file, appends idempotently and queries current review summaries (823.052566ms)
+✔ damaged lifecycle projection is rejected; excess relation capacity cannot publish (441.811805ms)
+✔ unmodified v0.2.1 reader/writer rejects the new schema without changing Memory (69.997971ms)
+✔ derived lifecycle indexes stop at 8 MiB even when each append and cumulative stream fit their separate limits (1855.302008ms)
+﹣ Windows portable product survives relocation without installed Node, npm or Python (0.857203ms) # Windows x64 portable launcher integration requires Windows.
+✔ direct build warns about pending upgrade even under automatic policy, without writing or reading history (128.124722ms)
+✔ upgrade and automatic policy require confirmation of the actual installation; wrong entry and unsourced confirmation reject (73.066641ms)
+✔ the unmodified v0.1 writer cannot silently downgrade a guarded migrated store (64.028147ms)
+✔ original v0.2.1 Memory remains readable with an upgrade gap and migrates without changing passed facts or dates (149.416398ms)
+✔ batch date preview and preparation are readonly, scoped and bounded; one append preserves CR IDs and failure/pass facts (181.019387ms)
+✔ date correction references current evidence, retains original source/history and restores evidence without replacing the CR (265.614621ms)
+✔ invalid batch entries, stale previews, old date evidence, missing reasons and output budget are rejected atomically (194.840969ms)
+✔ a later invalid event prevents every date in the prepared batch from committing (95.568314ms)
+✔ compiled CLI time-plan/time-prepare uses file-only append output and safe retries after reviewing the batch (858.974127ms)
+✔ legacy automatic policy without entry confirmation is reported even when Memory is already current (94.288959ms)
+✔ rename changes display only; rebind previews missing pointers, retains Memory/sources and supports binding rollback (71.447363ms)
+✔ unregister preserves Memory, frees automatic location, and supports explicit re-registration (43.381469ms)
+✔ deepest registered ancestor wins, explicit project takes precedence within its scope, and siblings mismatch (14.191787ms)
+✔ binding preview becomes stale after registry or Memory changes; data authorization cannot authorize administration (51.113838ms)
+✔ registry/writer locks and interrupted rebind leave the prior binding and Memory intact (23.979338ms)
+✔ stale binding backup cannot overwrite later changes and targets cannot overlap Memory (17.269177ms)
+✔ questions retain creation evidence, close and reopen by append; failures are atomic (288.45136ms)
+✔ questions validate scope, current identity, authorization and malformed filters (97.494377ms)
+✔ replacement retains questions and flags closed conclusions for recheck without inheriting tests (329.044947ms)
+✔ only relevant open action blockers gate build, including blockers beyond the inline limit and old queries (242.7758ms)
+✔ project and Feature questions apply to descendants; bounded pages pin scope and revision (308.730414ms)
+✔ overview covers eight modules and eighty CRs with bounded drilldown and no Module or history reads (478.433522ms)
+✔ overview shares evidence rules: failed, unknown, conflicting, expired and replaced evidence never count as current passed (174.647385ms)
+✔ fixed v0.3.0 upgrades without history edits, old CLI refuses new projection, rollback is protected (212.213332ms)
+✔ corrupt summary indexes are rejected and capacity failure leaves the visible revision unchanged (290.418298ms)
+✔ compiled CLI creates questions via plan/prepare/append and serves overview flags (856.455701ms)
+✔ question identities cannot overwrite other records in either order, including case aliases (94.509752ms)
+✔ overview counts ancestor questions once at parent scope and exposes version recheck after revision (145.822795ms)
+✔ catalog only compiles to an empty deterministic Current snapshot (6.491687ms)
+✔ requirements and independent states preserve separate meaning; decision body stays out of Current (1.30531ms)
+✔ requirement replacement removes old associated evidence from Current and preserves history links (0.958186ms)
+✔ state replacements are separate events and cannot move backwards in observation time (1.041401ms)
+✔ decision lifecycle version can retire an active decision without rewriting its content (0.626275ms)
+✔ catalog updates can add scopes and revise routing terms without removing bound IDs (0.657412ms)
+✔ strict schema rejects silent unknown fields, unsafe IDs, ungrounded acceptance and duplicate records (1.186691ms)
+✔ future observations, invalid dates and stale copied verification fail closed (0.603731ms)
+✔ verification must belong to a current requirement and a declared criterion (4.228947ms)
+✔ references and replacement are constrained to the same feature/module scope (0.799496ms)
+✔ register/list/resolve enforce explicit binding and separate storage (16.954872ms)
+✔ write creates an immutable snapshot, separates authorization audit, and supports exact idempotency (25.036789ms)
+✔ snapshot reads no event history, expands at most one module, and is pinned to a committed revision (38.611861ms)
+✔ stale base revision and historical prefix mutation cannot commit (26.645918ms)
+✔ authorization is required, scoped to project, and never inferred from Memory sources (4.14148ms)
+✔ future event metadata cannot be committed (8.126704ms)
+✔ failure before pointer switch exposes no partial update and releases only own lock (66.018651ms)
+✔ concurrent writer is refused while readers retain old committed snapshot (42.197787ms)
+✔ preexisting stale writer lock is never automatically stolen (5.121514ms)
+✔ history requires exact current-user quote, explicit IDs, and bounded output (25.280446ms)
+✔ history retrieves decision lifecycle versions and returns clear missing ID results (17.720272ms)
+✔ source URIs are references only, while unsafe pointer paths and storage traversal are rejected (39.179938ms)
+✔ snapshot corruption is reported without falling back to another revision (25.560543ms)
+✔ storage roots reject directory junctions and symbolic links (5.19785ms)
+✔ registry lock prevents concurrent registration and leaves existing bindings intact (4.739157ms)
+✔ corrupted orphan snapshot from an interrupted commit cannot be republished by retry (73.203083ms)
+✔ bounded history retains explicit truncation and exact byte count for long decision bodies (27.408778ms)
+✔ a distinct Node process cannot cross an active writer lock or commit a stale CAS revision (627.272534ms)
+✔ append adds State/Decision/CodePointer without returning old history and preserves the canonical prefix (77.204331ms)
+✔ append rejects stale bases, duplicate events, invalid scope, unknown fields and fabricated authorization (70.160436ms)
+✔ append lock, pre-CURRENT failure and orphan receipts cannot manufacture successful commits (85.298732ms)
+✔ current inspect never resurrects superseded records and enforces its byte budget (50.44011ms)
+✔ 32 MiB cumulative canonical boundary can be reopened; exceeding it refuses append without switching CURRENT (5228.718376ms)
+✔ backfilled real tests predate import but follow sourced requirement effective time; newer CR inherits no evidence (232.123619ms)
+✔ unknown dates remain unknown; a recorded pass cannot imply verified completion (173.669159ms)
+✔ sourced effective-date evidence resolves a legacy CR without changing its identity or original event (95.837962ms)
+✔ future observations, wrong versions and dates without sources fail; log order permits backfilled dates (175.238757ms)
+✔ CodePointer replacement and retirement are append-only and remain available in scoped history (149.114378ms)
+✔ known observation on unknown effective date keeps recorded pass but reports that verification needs recheck (135.634715ms)
+✔ unknown observation time retains explicit conflict rather than reporting ready (85.179307ms)
+✔ new Memory can start in 0.3 while temporal events on a legacy store require an explicit upgrade (52.598773ms)
+✔ upgrade preview is readonly, migration preserves raw events, CR/source/replacement identity and bounded retrieval (149.900153ms)
+✔ automatic policy persists across restarts, keeps build readonly and repeated ensure-ready is a no-op (100.301093ms)
+✔ migration interruption preserves visible revision; orphan target can be verified and retried (108.203237ms)
+✔ corrupt orphan projection cannot be published by a migration retry (142.758996ms)
+✔ migration locks, changed plans, wrong authorization and future schemas are refused (46.439142ms)
+✔ rollback restores exact old revision and pauses automatic migration; new progress blocks rollback (162.729059ms)
+✔ unknown compiler projection versions fail closed rather than being guessed or overwritten (52.080426ms)
+✔ lost migration response can be retried exactly; corrupt retained backup cannot be rolled back into service (57.957015ms)
+✔ large preexisting streams still upgrade and append without returning full history to the caller (3800.535254ms)
+✔ migration accepts valid legacy State replacement semantics while modern writes enforce same requirement version (65.12054ms)
+ℹ tests 148
+ℹ suites 0
+ℹ pass 146
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 9615.166307
+
+✖ failing tests:
+
+test at tests/builder.test.ts:235:1
+✖ serialized byte budgets prune optional refs, never truncate essential facts, and tiny envelopes fail explicitly (2.515937ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'incomplete'
+  - 'ready'
+  
+      at TestContext.<anonymous> (file:///workspace/scratch/dec53b5d8f6b/GameplayRelay/tests/builder.test.ts:241:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'incomplete',
+    expected: 'ready',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

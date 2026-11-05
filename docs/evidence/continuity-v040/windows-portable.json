@@ -1,0 +1,62 @@
+{
+  "date": "2026-11-04",
+  "repository": "17436211/GameplayRelay",
+  "pr": "https://github.com/17436211/GameplayRelay/pull/4",
+  "validated_head": "9906e09150b9ce82d9896091f082d6038bc11e1b",
+  "tree": "06f9c52af50fb7ce03d5c50d210e9fc3612706eb",
+  "run": "https://github.com/17436211/GameplayRelay/actions/runs/41775646435",
+  "job_id": 126395243919,
+  "platform": "Windows Server 2025 x64",
+  "node": "v24.22.2",
+  "full_check": {
+    "tests": 152,
+    "passed": 151,
+    "failed": 0,
+    "skipped": 1,
+    "skip_reason": "Portable package had not yet been built."
+  },
+  "portable_check": {
+    "tests": 10,
+    "passed": 10,
+    "failed": 0,
+    "skipped": 0,
+    "launchers": [
+      "bundled Node",
+      "CMD",
+      "Windows PowerShell 5.1"
+    ],
+    "verified": [
+      "Chinese and space paths after ZIP relocation",
+      "no globally installed developer runtime on PATH",
+      "workspace aliases and Memory containment",
+      "same upgrade plan across launchers",
+      "migration, atomic update, project knowledge search, and task recovery",
+      "readonly recovery and package tamper detection"
+    ]
+  },
+  "package": {
+    "file": "GameplayRelay-0.4.0-win-x64.zip",
+    "sha256": "7597f0044993ce760e0f2e74e6a97c5b474d56d694920e5c391e40b604f8adbc",
+    "artifact_id": 13296976664,
+    "artifact_url": "https://github.com/17436211/GameplayRelay/actions/runs/41775646435/artifacts/13296976664",
+    "artifact_digest": "sha256:adba24f8a05d1881eadc4f333b5c265d1ccc6c71c7570ce09a69b3ea1cb6c1ff"
+  },
+  "previous_runs": [
+    {
+      "id": 41774114859,
+      "result": "Frozen CLI byte hashes changed under CRLF checkout; read boundary tests matched only Unix separators."
+    },
+    {
+      "id": 41774459060,
+      "result": "Portable PowerShell workflow failed automatic project identification (PROJECT_NOT_FOUND). Bundled Node and CMD passed."
+    },
+    {
+      "id": 41775000745,
+      "result": "Diagnostic confirmed Node retained RUNNER~1 while PowerShell forwarded the same directory as runneradmin."
+    },
+    {
+      "id": 41775288481,
+      "result": "Workspace alias fixes passed routing and isolation; PowerShell reached upgrade and exposed the CLI entry path alias mismatch."
+    }
+  ]
+}

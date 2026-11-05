@@ -1,5 +1,7 @@
 # GameplayRelay CLI 参考
 
+目录：入口与便携调用；Query；事实与写入授权；历史；增量写入与选择；升级与日期；[v0.3 生命周期操作](#v03-第一批需求版本引用及既有实现)。[v0.3.1 盘点与待确认事项](#v031-第二批待确认事项与整体盘点)。当前版本 0.3.1，旧版章节描述保持兼容的字段；新操作见末节。
+
 从本 SKILL.md 的实际路径自定位：便携版同级有 dist/cli.js 与 runtime/node.exe，该目录即产品根；仓库版位于 skills/gameplay-relay 时向上两级定位产品根。不要用调用时的工作目录推断位置。以下 `<relay>` 必须替换为该产品根的绝对路径，其他占位符替换为当前环境的实际路径或 ID。
 
 以下是 PowerShell 中的调用形式；relay.cmd 使用包内运行时，不要求 node/npm 已安装。
@@ -299,3 +301,159 @@ build 始终只读；对旧格式、旧投影或缺少护栏返回非阻塞 `upg
 time-prepare 对未知日期生成 record_requirement_time；对已有日期生成 correct_requirement_time。后者字段为 `{id,type,recorded_at,source_ref,requirement_id,replaces_time_event_id,expected_effective_at,effective_at,reason}`。须指向当前日期证据和精确旧值，过期证据拒绝。纠错追加原有 CR 的时间证据，不换 CR ID；旧日期、来源和更正原因在历史保留。纠错可撤回为 null，随后再有依据补录。
 
 未修改原 State、observed_at、逐项 outcome 或 user_tested 标签。当前 Builder 会按更正日期重新判断证据适用性；旧 passed 只有满足版本/时间及其他验证约束时才恢复资格，失败不会变成通过。
+
+
+## v0.3 第一批：需求版本、引用及既有实现
+
+第一批 CLI 0.3.0 使用 Memory 0.3 / `memory-0.3.0`；当前版本见末尾 v0.3.1 章节。0.1、0.2 的旧投影保持只读兼容；使用新能力先走既有升级流程。上述 v0.2.2 入口确认示例的 cli_version 应替换为实际 `upgrade-plan.required_entry`，不可继续填旧版本号。新格式根据明确替代链派生 `requirement_key`（链首版本 ID）和 `version_number`；原始业务事件不变。升级预览提供映射数量、最多三个样例与复核数量；完整映射在工具内部校验，迁移后按 Module 用 inspect/reviews 查看当前身份与影响。没有明确替代链的需求不会按文本相似度合并。
+
+Query 0.4 返回 Context 0.2，可在 selection 中使用 `requirement_key`，与 `requirement_id` 二选一。其他项目、修订、来源和范围校验不变。`requirement_id` 永远是精确版本，不自动跟随替代。旧 Query 0.2/0.3 仍返回 Context 0.1，不增加身份和 lifecycle 字段；有复核事项时以 lifecycle_review gap 提醒使用新查询。
+
+```json
+{
+  "project_id": "synthetic-news",
+  "revision": "REPLACE_WITH_CURRENT_REVISION",
+  "requirement_key": "layout-v1",
+  "source_ref": {"uri":"fixture:lifecycle-example","anchor":"selection","quote":"选择 layout-v1"}
+}
+```
+
+这是 selection 对象示意，嵌入完整 Query 0.4；revision 必须是真实 SHA-256。示例来源均为合成数据，不表示已验证真实用户授权。
+
+Context 0.2 的可选 `lifecycle` 为 `{items,total,shown,pending,query}`。items 最多三个且继续受 Context 总字节预算约束；prior_work 仅内联最近被替换版本的实现摘要。更早记录计入 total/pending，通过 query 给出的范围调用 reviews。摘要使用独立 kind（prior_work / association / relation / text_reference）和 status（needs_review / confirmed_applicable / needs_changes / not_applicable），包含原记录及版本 ID、来源定位、最多 240 Unicode 字符的 excerpt 与 excerpt_truncated，可能含旧验证 outcome 集合，但不含逐项旧验证或历史决策正文。total 是全部相关项数，pending 仅统计 needs_review；needs_changes 仍需处理，不可将 pending=0 理解为全部完成。
+
+既有实现不会混入 current_state；confirmed_applicable 只确认实现适用性，不生成 State 或新测试。旧 failed 仍保留，新版通过必须有针对当前版本、当前验收项和真实时间的新证据。Decision/Pointer 同时关联 A/B，A 替换后 B 也能看到共同记录摘要，整条联合约束默认需要复核；确认某一关联后仅对该目标恢复引用。确认绑定当时所有共同目标版本，任何一端再次变化均失效。已退役记录不复活。
+
+### change-plan → change-prepare → append
+
+`change-plan --store DIR --project ID --input change.json` 只读预览，输入 `{change,cursor?,max_bytes?}`。返回 base_revision、plan_id、operation、change_summary、new_version_id、default_policy、verification_inherited、total、pending、items、removed_items、next_cursor。change_summary 显示目标身份、变更字段和来源定位；removed_items 给出退出当前复核视图的总数及最多三个 ID 样例。total/items 是本次改变的复核摘要，包含跨 Module 关系影响但不展开目标正文。每页最多 20 条，默认 16384 bytes，可指定 512–65536 bytes；不足容纳一条时明确拒绝。cursor 绑定完整变更、项目、修订；不能按第一页条数推断全部影响。预览绑定的具体变更在输入文件中可审阅，摘要不回显全部需求正文。
+
+路由词修正使用：
+
+```json
+{
+  "change": {
+    "operation":"amend_routing",
+    "requirement_key":"layout-v1",
+    "expected_version_id":"layout-v2",
+    "patch":{"concept_groups":[["版面尺寸"]],"min_groups":1},
+    "reason":"TEST ONLY：去掉过宽单字词",
+    "source_ref":{"uri":"fixture:lifecycle-example","anchor":"routing-review"}
+  }
+}
+```
+
+仅允许 concept_groups、min_groups；不会改变业务版本、日期、State 或验收。新增 amend_requirement_routing 事件还校验 expected_routing_digest（工具自动生成）。写入仍改变 Store revision，因此旧 selection、计划和游标必须重新核对。
+
+业务修订用 `operation:"revise_requirement"`，同样给出 key、expected_version_id、reason、source_ref。patch 必须含 statement、完整 acceptance、authority、source_ref、effective_at；可含 concept_groups、min_groups 和 effective_source_ref。不含 id、范围或派生身份字段，版本 ID 由工具分配。有效日期未知填 null，已知日期必须附真实 effective_source_ref。未提供路由字段时保留原值。正文哪怕只改标点也产生新业务版本；reason 写入替代历史。
+
+`change-prepare --input prepare.json --out append.json` 输入为 `{change,request_id,base_revision,plan_id,authorization}`，authorization 沿用 write_memory。它只输出新增事件文件及路径/事件数摘要，不写 Memory，不覆盖现有文件。核对计划和已有授权后用 append 原子提交。结果未知时原文件重试；过期计划或 CAS 冲突必须重新核对，禁止仅刷新 revision。直接 append 仍由编译器派生相同影响，不能绕过复核规则。多个已确认处置事件可组成一个 append 原子批次；change-prepare 每次生成一个操作。
+
+### 结构化关系与复核操作
+
+以下 change 的 operation 与对应事件 type 同名，另有 source_ref；prepare 自动生成 id、recorded_at。也可直接按公共字段构造 append 事件：
+
+| operation | 负载字段 |
+|---|---|
+| record_requirement_relation | relation：id、project_id、from_version_id、to_requirement_key、to_version_id、kind、source_ref |
+| review_requirement_relation | relation_id、expected_from_version_id、expected_to_version_id、from_version_id、to_version_id、reason |
+| retire_requirement_relation | relation_id、reason |
+| review_prior_work | state_id、target_version_id、outcome、reason |
+| review_association | record_id、target_version_id、expected_requirement_ids、outcome、reason |
+
+关系 kind 仅 depends_on / related_to；两端必须是本项目当前需求，允许跨 Module。关系保存已确认的精确版本；源或目标替换后摘要 needs_review。review 同时指定旧已确认两端与新当前两端，不允许变更逻辑身份。显式退役不可恢复。depends_on 环返回 cycle=true，工具不会递归加载其他 Module 或推断执行顺序。
+
+review_prior_work 只允许同 key 旧版本仍有效的 State；review_association 只允许该 Module 中尚未退役的 Decision/Pointer，并要求原 requirement_ids 数组（含顺序）匹配。outcome 为 confirmed_applicable / needs_changes / not_applicable，必须有 reason 和来源。复核不是业务测试。
+
+文本诊断仅识别正文和验收中精确、已知、失效版本 ID；不推断自然语言关系，不改正文，也不声称没有提示就没有依赖。
+
+### reviews 与容量
+
+`reviews --store DIR --project ID --input reviews.json` 输入 `{feature_id,module_id,requirement_key?,kind?,cursor?,max_bytes?}`。返回 revision、作用域、total、pending、items、next_cursor、reads；只读取一个当前 Module，不读 events 或历史正文。kind 支持上述四种摘要；游标绑定项目、修订、范围和过滤器。预算与 change-plan 相同；翻页可以调整预算，不能改变过滤条件。Query 0.4 内联列表被裁剪时仍保留总数及此入口。
+
+旧 8 MiB 请求 / 32 MiB canonical 事件 / 50000 事件限制继续有效；衍生身份与生命周期索引总计额外限制 8 MiB，项目最多 2000 条关系（包括退役记录）、10000 个 State/关联目标复核键。重复复核同一键不增加键数，但仍计入历史事件。超限保留原 CURRENT，不能另建旁路存储规避限制。relation/review ID 与其他历史记录 ID 不得冲突。
+
+第二批 OpenQuestion 与跨 Module overview 尚未实现；reviews 仅是第一批的单 Module 复核列表。
+
+## v0.3.1 第二批：待确认事项与整体盘点
+
+当前 CLI 0.3.1；Memory schema 仍为 0.3，投影升级至 `memory-0.3.1`，最低 CLI 0.3.1。旧 `memory-0.3.0` 可继续 build，但提示 upgrade_required；使用下述入口前，通过现有 upgrade-plan / upgrade 或有效政策下 ensure-ready 升级。保留原 store、项目 ID、事件、CR/State ID、来源及替代链。不从 State 正文自动生成事项，不推断历史未定项已解决。旧 0.3.0 CLI 拒绝新投影，不能继续混用入口。
+
+### 总览与交接
+
+```powershell
+& "<relay>\relay.cmd" overview --store "<store>" --project <project>
+& "<relay>\relay.cmd" overview --store "<store>" --project <project> --feature <feature>
+& "<relay>\relay.cmd" overview --store "<store>" --project <project> --feature <feature> --module <module> --max-bytes 16384
+```
+
+也可用 `--input overview.json`，内容为 `{feature_id?,module_id?,as_of?,cursor?,max_bytes?}`；文件和上述查询 flags 不混用。项目层列 Feature，Feature 层列 Module，Module 层列当前 CR 短摘要。只读 manifest 与当前 overview 索引，不展开任何 Module 文件或历史正文。短摘要有 excerpt_truncated，不能当作完整需求。未生成自由文本“交接快照”；不要创建假 Module/CR 承载进度。
+
+返回 `project_id,revision,as_of,counts,counting_note,reads,total,items,next_cursor`。默认 16 KiB、最多 20 行；max_bytes 512～65536，连一行和元数据也放不下时明确 BUDGET_TOO_SMALL。游标绑定项目、修订、范围与 as_of；后续页沿用游标中的判定时间。as_of 是对当前修订证据的时间评估，**不是还原历史修订**。数据变化后重启分页；不要把过期页当作实时进度。
+
+| 计数 | 含义 |
+|---|---|
+| current_requirements | 当前有效 CR 数 |
+| with_current_state / current_state_records | 有当前版本适用事实的 CR 数 / 记录数；不等于已实现数。Module 级无 CR 的 State 不计入这两个数 |
+| verified_requirements / unverified_requirements | 所有当前验收项有可靠通过证据且无冲突、未知观察日期的 CR 数 / 其余 CR 数；仍须看问题和复核项 |
+| verification_failed / conflicted_requirements | 当前有效证据中有失败 / 冲突的 CR 数；不会算作通过 |
+| unverified_criteria | 尚无可靠通过证据的验收项数 |
+| pending_reviews / needs_changes / invalid_associations / prior_work | 待复核 / 确认需改 / 需复核的关系及共同关联 / 既有实现摘要数量 |
+| open_questions / questions_needing_recheck | 未关闭事项 / 关联需求换版后需重新核对的事项数 |
+| last_observed_at | 当前适用事实中最后已知观察时间；无可靠日期为 null |
+
+计数维度重叠；项目、玩法范围的事项会出现在子范围，所以子范围事项数不能直接相加。验证统计与 build 共用证据判定，包括有效时间未知、观察日期、valid_until、最新验收结果及冲突。只读取当前 CR 的事实，prior_work 不算当前验收。没有完成百分比，不把 context.ready 等同业务完成。
+
+需求行的 `selection` 含项目、修订、范围和稳定 key，但没有来源。用户或已有真实任务范围明确选择后，补上本轮真实 `source_ref`，嵌入完整 Query 0.5 再 build；不能把机器产生的行伪装为用户已选择。build 仍最多读取一个 Module。
+
+### 待确认事项查询
+
+`questions --store DIR --project ID [--input questions.json]`；无输入默认查询全项目 open 事项。输入：`{feature_id?,module_id?,requirement_key?,status?,cursor?,max_bytes?}`。module_id 必须同时提供 feature_id；key 必须在当前项目与给定范围内。范围查询包含适用的上级事项，key 查询还包括该 CR 的事项。
+
+status 为 `open`（默认）、`resolved`、`dismissed`、`all` 或 `attention`（open 或版本待复核）。返回有界摘要、创建版本/当前版本、status、version_changed、来源定位、结论短摘要、总数和游标。分页/预算同 overview；游标另绑定过滤条件。全文通过用户明确的 get-history 定点请求读取，不在盘点中加载历史。
+
+### 新增、关闭与重开
+
+复用 `change-plan` → `change-prepare --out append.json` → `append --input append.json`，与原生命周期操作相同。系统生成记录时间、事件 ID；调用方只提供本次变更和真实授权。以下是 `change` 对象示例（示例来源不证明任何真实确认或授权）：
+
+```json
+{
+  "operation": "record_question",
+  "source_ref": {"uri": "session:example", "anchor": "message:12"},
+  "question": {
+    "id": "q-drag-boundary",
+    "project_id": "example-project",
+    "feature_id": "newspaper",
+    "module_id": "layout",
+    "requirement_key": "layout-v1",
+    "requirement_version_id": "layout-v2",
+    "text": "拖出界面后是否取消拖拽，尚待用户确认。",
+    "blocks_actions": ["edit"],
+    "source_ref": {"uri": "session:example", "anchor": "message:12"}
+  }
+}
+```
+
+所有 question 字段必填；项目级 feature_id/module_id 均 null，Feature 级 module_id 为 null。未关联 CR 时 requirement_key/requirement_version_id 均 null；关联时必须是同一范围下的当前版本和 key。blocks_actions 可空，只接受 edit / verify，不默认阻塞分析。text 最多 4000 字符。
+
+关闭示例：
+
+```json
+{
+  "operation": "transition_question",
+  "question_id": "q-drag-boundary",
+  "expected_status": "open",
+  "status": "resolved",
+  "current_version_id": "layout-v2",
+  "reason": "用户在消息 18 确认拖出界面取消拖拽。",
+  "source_ref": {"uri": "session:example", "anchor": "message:18"}
+}
+```
+
+open 可转 resolved/dismissed；已关闭可转 open（重开）。每次转移都必须有 reason、source_ref 和 expected_status，关联时 current_version_id 必须是当前版本，无关联时为 null。内容修订后仍保留提出时版本及来源，version_changed 表示当前版本不同于最后处理时核对的版本；已关闭的事项不会偷偷重开，但会作为待复核结论显示。复核需要按实际情况重开、再关闭，不能静默更新日期。状态转移不修改 CR、不产生通过结论；如结论改变需求，先准备内容修订，两类事件可以在同一 append 事务中提交，按事件顺序校验。
+
+底层新增事件 `record_question` 含 question；`transition_question` 含 question_id、expected_status、status、current_version_id、reason。均有 `id,type,recorded_at,source_ref`，复用授权、锁、CAS、前缀保护和整批校验。每项目最多 2000 个事项（含已关闭），事项及各范围投影总共不超过 8 MiB；overview 索引另有 8 MiB 上限。8 MiB 单次请求 / 32 MiB 累计流限制不变，容量错误不发布部分修订。
+
+### Query 与 Context
+
+Query 0.5 返回 Context 0.3，支持全部 0.4 selection 语义，增加 `questions:{items,total,shown,blocking,query}`。内联最多 3 项，预算不足可裁剪，但阻塞计数基于全部相关事项；用返回 query 调用 questions 有界续查。仅 open 事项阻塞其明确 blocks_actions；已关闭且换版的事项给出重新核对提示。旧 Query 0.2/0.3/0.4 不增加该字段，但仍有 pending_questions / question_version_changed gap，指定动作的阻塞继续有效，不能通过换旧查询绕过。

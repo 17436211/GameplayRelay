@@ -1,0 +1,28 @@
+{
+  "run_url": "https://github.com/17436211/GameplayRelay/actions/runs/41774114859",
+  "job_id": 126390341414,
+  "head": "b2c671a8d256a812f18263faa5b14859bf32519c",
+  "platform": "Windows Server 2025 x64",
+  "node": "v24.22.2",
+  "test_counts": {
+    "total": 152,
+    "passed": 143,
+    "failed": 8,
+    "skipped": 1
+  },
+  "failures": [
+    "C01/C02: frozen v0.3.1 upgrade preserves old stream, old writer refuses new projection, and rollback is exact (48.0368ms)",
+    "content revisions allocate internal IDs, preserve stable keys and surface old failed work without inheriting verification (531.2135ms)",
+    "known obsolete text IDs are diagnostics only; cross Module relations never expand another Module (480.9252ms)",
+    "unmodified v0.2.2 snapshot upgrades with exact old facts; old writer rejects Memory 0.3 and protected rollback remains possible (49.0265ms)",
+    "unmodified v0.2.1 reader/writer rejects the new schema without changing Memory (31.254ms)",
+    "the unmodified v0.1 writer cannot silently downgrade a guarded migrated store (32.8307ms)",
+    "only relevant open action blockers gate build, including blockers beyond the inline limit and old queries (372.0823ms)",
+    "fixed v0.3.0 upgrades without history edits, old CLI refuses new projection, rollback is protected (49.916ms)"
+  ],
+  "diagnosis": [
+    "Git CRLF checkout changed bytes of frozen CLI fixtures (five failures). Keep archived fixtures byte-exact.",
+    "Three read-boundary assertions matched only slash-delimited paths. Accept both path separators without relaxing the assertions."
+  ],
+  "package_not_run": true
+}

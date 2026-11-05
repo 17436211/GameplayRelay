@@ -1,0 +1,10 @@
+{
+  "change": {
+    "operation": "amend_routing",
+    "requirement_key": "layout-v1",
+    "expected_version_id": "layout-v2",
+    "patch": {"concept_groups": [["版面尺寸"]], "min_groups": 1},
+    "reason": "TEST ONLY：缩小路由词范围",
+    "source_ref": {"uri": "fixture:lifecycle-example", "anchor": "routing-review"}
+  }
+}

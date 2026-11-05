@@ -105,7 +105,7 @@ export function prepareWrite(doc: CandidateDocument, rawReview: unknown, previou
     if (!existing) features.push({ ...incoming, modules: needed });
     else for (const mod of needed) if (!existing.modules.some(m => m.id === mod.id)) existing.modules.push(mod);
   }
-  const modern = previous.stream?.schema_version === '0.2';
+  const modern = previous.stream && previous.stream.schema_version !== '0.1';
   const clock = modern ? {recorded_at:now} : {at:now};
   const seed = createHash('sha256').update(JSON.stringify({ doc, review, base: previous.revision })).digest('hex').slice(0,20);
   if (!oldCatalog || JSON.stringify(features) !== JSON.stringify(oldCatalog.features)) events.push({ id: `catalog-${seed}`, ...clock, type: 'define_catalog', source_ref: review.source_ref, features });

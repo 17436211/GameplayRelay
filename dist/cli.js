@@ -7,6 +7,7 @@ import { RelayError } from "./model.js";
 import { Store, canonical } from "./store.js";
 import { REQUEST_BYTES, FULL_REQUEST_BYTES } from "./limits.js";
 import { build } from "./builder.js";
+import { readClaudeSession } from "./session-source.js";
 import { candidateDigest, prepareWrite, reviewMarkdown, validateCandidates } from "./importer.js";
 const HELP = `GameplayRelay ${CLI_VERSION} — CLI + Skill (Node.js 24+)
 Usage: node dist/cli.js <command> [options]
@@ -18,6 +19,16 @@ Usage: node dist/cli.js <command> [options]
   upgrade       --store DIR --project ID --input FILE
   upgrade-policy --store DIR --project ID --input FILE
   rollback-upgrade --store DIR --project ID --input FILE
+  change-plan   --store DIR --project ID --input FILE
+  change-prepare --store DIR --project ID --input FILE --out FILE
+  reviews       --store DIR --project ID --input FILE
+  questions     --store DIR --project ID [--input FILE]
+  overview      --store DIR --project ID [--input FILE | --feature ID --module ID --as-of UTC --cursor CURSOR --max-bytes N]
+  discover      --store DIR --project ID --input FILE
+  records       --store DIR --project ID --input FILE
+  tasks         --store DIR --project ID [--input FILE]
+  resume        --store DIR --project ID [--input FILE]
+  prepare       --store DIR --project ID --input FILE --out FILE
   time-plan     --store DIR --project ID --input FILE
   time-prepare  --store DIR --project ID --input FILE --out FILE
   project-plan  --store DIR --project ID --input FILE
@@ -28,6 +39,10 @@ Usage: node dist/cli.js <command> [options]
   inspect       --store DIR --project ID [--input FILE]
   export        --store DIR --project ID --out FILE
   get-history   --store DIR --project ID --input FILE
+  session-source --store DIR --project ID --input FILE
+  session-review --store DIR --project ID --input FILE
+  session-review-prepare --store DIR --project ID --input FILE --out FILE
+  session-review-withdraw --store DIR --project ID --input FILE --out FILE
   review-import --input FILE --out DIR
   promote       --store DIR --project ID --input FILE --review FILE --out FILE [--base-revision HASH]
 Store may also be set by GAMEPLAY_RELAY_HOME. Paths are resolved from current directory.
@@ -60,12 +75,16 @@ export function run(argv) {
         register: ['store', 'project', 'workspace'], list: ['store', 'include-unregistered'],
         compatibility: ['store', 'project'], 'ensure-ready': ['store', 'project'], 'upgrade-plan': ['store', 'project'],
         upgrade: ['store', 'project', 'input'], 'upgrade-policy': ['store', 'project', 'input'], 'rollback-upgrade': ['store', 'project', 'input'],
+        discover: ['store', 'project', 'input'], records: ['store', 'project', 'input'], tasks: ['store', 'project', 'input'], resume: ['store', 'project', 'input'], prepare: ['store', 'project', 'input', 'out'],
+        questions: ['store', 'project', 'input'], overview: ['store', 'project', 'input', 'feature', 'module', 'as-of', 'cursor', 'max-bytes'],
+        'change-plan': ['store', 'project', 'input'], 'change-prepare': ['store', 'project', 'input', 'out'], reviews: ['store', 'project', 'input'],
         'time-plan': ['store', 'project', 'input'], 'time-prepare': ['store', 'project', 'input', 'out'],
         'project-plan': ['store', 'project', 'input'], 'project-apply': ['store', 'project', 'input'],
         build: ['store', 'project', 'workspace', 'query', 'budget-bytes', 'context-only'],
         write: ['store', 'project', 'input'], 'get-history': ['store', 'project', 'input'],
         append: ['store', 'project', 'input'], inspect: ['store', 'project', 'input'], export: ['store', 'project', 'out'],
-        'review-import': ['input', 'out'], promote: ['store', 'project', 'input', 'review', 'out', 'base-revision']
+        'review-import': ['input', 'out'], 'session-source': ['store', 'project', 'input'], 'session-review': ['store', 'project', 'input'],
+        'session-review-prepare': ['store', 'project', 'input', 'out'], 'session-review-withdraw': ['store', 'project', 'input', 'out'], promote: ['store', 'project', 'input', 'review', 'out', 'base-revision']
     };
     // Allow global flags before the command, as well as flags after it.
     let commandIndex = -1;
@@ -132,6 +151,16 @@ export function run(argv) {
         return flags['context-only'] ? result.context : result;
     }
     const projectId = required('project');
+    if (command === 'session-source')
+        return readClaudeSession(store.resolveProject(projectId), readJSON(required('input'), 8192));
+    if (command === 'session-review')
+        return store.sessionReview(projectId, readJSON(required('input'), 32_768));
+    if (command === 'session-review-prepare' || command === 'session-review-withdraw') {
+        const out = resolve(required('out'));
+        const request = store.prepareSessionReview(projectId, readJSON(required('input'), 32_768), command === 'session-review-withdraw');
+        writeFileSync(out, canonical(request) + '\n', { flag: 'wx' });
+        return { file: out, request_id: request.request_id, base_revision: request.base_revision, events: request.events.length, memory_written: false };
+    }
     if (command === 'compatibility')
         return store.compatibility(projectId);
     if (command === 'ensure-ready')
@@ -144,6 +173,42 @@ export function run(argv) {
         return store.configureUpgrade(projectId, readJSON(required('input')));
     if (command === 'rollback-upgrade')
         return store.rollbackUpgrade(projectId, readJSON(required('input')));
+    if (command === 'discover')
+        return store.discover(projectId, readJSON(required('input')));
+    if (command === 'records')
+        return store.records(projectId, readJSON(required('input')));
+    if (command === 'tasks')
+        return store.tasks(projectId, flags.input ? readJSON(flags.input) : {});
+    if (command === 'resume')
+        return store.resume(projectId, flags.input ? readJSON(flags.input) : {});
+    if (command === 'prepare') {
+        const request = store.prepare(projectId, readJSON(required('input'))), out = resolve(required('out'));
+        writeFileSync(out, canonical(request) + '\n', { flag: 'wx' });
+        const counts = {};
+        for (const event of request.events)
+            counts[event.type] = (counts[event.type] ?? 0) + 1;
+        return { file: out, request_id: request.request_id, base_revision: request.base_revision, events: request.events.length, counts, task_capture: request.events.filter(e => e.type === 'put_task').map(e => ({ id: e.task.id, capture: e.task.capture })), memory_written: false };
+    }
+    if (command === 'questions')
+        return store.questions(projectId, flags.input ? readJSON(flags.input) : {});
+    if (command === 'overview') {
+        const aliases = { 'feature': 'feature_id', 'module': 'module_id', 'as-of': 'as_of', 'cursor': 'cursor', 'max-bytes': 'max_bytes' };
+        if (flags.input && Object.keys(aliases).some(k => flags[k]))
+            throw new RelayError('invalid_arguments', 'Use either an input file or overview flags.');
+        const request = flags.input ? readJSON(flags.input) : Object.fromEntries(Object.entries(aliases).filter(([k]) => flags[k]).map(([k, v]) => [v, k === 'max-bytes' ? Number(flags[k]) : flags[k]]));
+        return store.overview(projectId, request);
+    }
+    if (command === 'change-plan')
+        return store.planChange(projectId, readJSON(required('input')));
+    if (command === 'reviews')
+        return store.reviews(projectId, readJSON(required('input')));
+    if (command === 'change-prepare') {
+        const request = store.prepareChange(projectId, readJSON(required('input'))), out = resolve(required('out')), contents = canonical(request) + '\n';
+        if (Buffer.byteLength(contents) > REQUEST_BYTES)
+            throw new RelayError('REQUEST_TOO_LARGE', 'Prepared change exceeds 8 MiB.');
+        writeFileSync(out, contents, { flag: 'wx' });
+        return { file: out, base_revision: request.base_revision, request_id: request.request_id, events: request.events.length, memory_written: false };
+    }
     if (command === 'time-plan')
         return store.planTimeChanges(projectId, readJSON(required('input')));
     if (command === 'time-prepare') {

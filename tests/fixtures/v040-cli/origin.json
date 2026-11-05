@@ -1,0 +1,25 @@
+{
+  "source_commit": "74fa52c6d0690c313b520dff56f683ff75ddebd4",
+  "sha256": {
+    "builder.js": "5257747c4b4ce1707f9b3b5e1bce4b8906c9ca2896625c4279e88f7102d04fcd",
+    "cli.js": "bfbae50227e1419f3454faafa06872a5ff7e52a0b680546212f4b01f56ff04d6",
+    "code-baseline.js": "86beafa9c147972c8f39e5227fad235074e5b0112b08d8240a2303bf33fb5e28",
+    "continuity-model.js": "b7a5e554dcd4fafca9bce1475ebf4289e84cfe8b4037a489f51e1e9ddc758230",
+    "continuity.js": "4f41d8246c7f6faef08ee99c22a0511b25f49d959d74b36628382128730750b5",
+    "data.js": "3e6e591d834ac752f1a14069f94ab6710d09133d0ada39140656bff6fb3fd598",
+    "discovery.js": "bd52894029a0475932b04395f31c0980752e30fc3a38d7782fb229e4ed768e52",
+    "evidence.js": "f6f6e198e6aff299c7caf6089246b7c6a904cff86d392f228912291d9c51f9d0",
+    "importer.js": "afc6f3be965f000031ffb944c20d171c8b686828d1e57cdef9ae67deb6ecb94d",
+    "lifecycle.js": "2b0bcc62d89415f05758de30c79e58bc678832bdc5e996810a5dca968b4f2427",
+    "limits.js": "e0e9ca1d6daa530375bbe4ca3fe40dec17e110546a5f3bd44dc01364860c4716",
+    "model.js": "74ccf9761949b4e89f14c88bf5f0cd7d61a1e0483ec7756a1ece6ccdbb17e745",
+    "overview.js": "4f86cbf8921aee09146105a523f77773048f7c98ce8020468a34efade351c53f",
+    "questions.js": "3c52f2aea1c82dade3735a47c65453d45c022bb3476f2452f304676b602d61f5",
+    "resume.js": "00643f9a5f5a60da3c4c6d263365f6d2ea028276babe8890b9d4d327cc8746ee",
+    "session-review.js": "10e8fc705bd58b7bd0c16de0666838d538fdd1cc3b98c4141d4645f7a087a6ee",
+    "session-source.js": "3bcf061cf0a3b3a88c71da54aaaa2714e8d30b49242e6530ba07b268a081b6c1",
+    "store.js": "9f6d751dde646ec4dcee45fa7df2f963e15ac9fd6d76ed0420e576312a9ba0bc",
+    "version.js": "b167c311dc9e7fbc6aad7811e23fe6f4764f99994853bf71645fc889fd1889f8"
+  },
+  "synthetic_only": true
+}
