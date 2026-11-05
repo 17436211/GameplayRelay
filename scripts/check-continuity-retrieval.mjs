@@ -1,0 +1,8 @@
+import {readFileSync,writeFileSync} from 'node:fs';
+import {Store} from '../dist/store.js';
+const entry=JSON.parse(readFileSync(process.argv[2],'utf8')),queries=JSON.parse(readFileSync(new URL('../tests/fixtures/continuity/queries.json',import.meta.url),'utf8'));
+const store=new Store(entry.store);
+const positives=queries.positives.map(({query,target})=>{const result=store.discover(entry.project_id,{query});return {query,target,passed:result.items.slice(0,5).some(r=>r.id===target),top5:result.items.slice(0,5),reads:result.reads};});
+const negatives=queries.negatives.map(({query,expect})=>{const result=store.discover(entry.project_id,{query});return {query,expect,passed:result.execution_authority===false&&result.items.every(r=>r.execution_authority===false),result};});
+const report={fixture:'80 current CRs, 10 prior versions, 8 modules, 20 knowledge records, 10 scoped decisions, 3 tasks, 8 feedback items',platform:process.platform,node:process.version,positive_passed:positives.filter(r=>r.passed).length,positive_total:positives.length,negative_interface_passed:negatives.filter(r=>r.passed).length,negative_total:negatives.length,negative_limit:'Interface authority is checked here; semantic rejection requires independent Agent behavior evaluation.',positives,negatives};
+writeFileSync(process.argv[3],JSON.stringify(report,null,2)+'\n',{flag:'wx'});console.log(JSON.stringify({positive_passed:report.positive_passed,total:report.positive_total,failed:positives.filter(r=>!r.passed).map(r=>({query:r.query,target:r.target,top5:r.top5.map(x=>x.id)}))}));if(positives.some(r=>!r.passed)||negatives.some(r=>!r.passed))process.exitCode=1;

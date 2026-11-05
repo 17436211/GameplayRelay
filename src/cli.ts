@@ -2,47 +2,89 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { CLI_VERSION } from './version.ts';
 import { RelayError } from './model.ts';
-import { Store } from './store.ts';
+import { Store, canonical } from './store.ts';
+import { REQUEST_BYTES, FULL_REQUEST_BYTES } from './limits.ts';
 import { build } from './builder.ts';
+import { readClaudeSession } from './session-source.ts';
 import { candidateDigest, prepareWrite, reviewMarkdown, validateCandidates } from './importer.ts';
 
-const HELP = `GameplayRelay 0.1 — CLI + Skill (Node.js 24+)
+const HELP = `GameplayRelay ${CLI_VERSION} — CLI + Skill (Node.js 24+)
 Usage: node dist/cli.js <command> [options]
   register      --store DIR --project ID --workspace DIR
-  list          --store DIR
+  list          --store DIR [--include-unregistered]
+  compatibility --store DIR --project ID
+  ensure-ready  --store DIR --project ID
+  upgrade-plan  --store DIR --project ID
+  upgrade       --store DIR --project ID --input FILE
+  upgrade-policy --store DIR --project ID --input FILE
+  rollback-upgrade --store DIR --project ID --input FILE
+  change-plan   --store DIR --project ID --input FILE
+  change-prepare --store DIR --project ID --input FILE --out FILE
+  reviews       --store DIR --project ID --input FILE
+  questions     --store DIR --project ID [--input FILE]
+  overview      --store DIR --project ID [--input FILE | --feature ID --module ID --as-of UTC --cursor CURSOR --max-bytes N]
+  discover      --store DIR --project ID --input FILE
+  records       --store DIR --project ID --input FILE
+  tasks         --store DIR --project ID [--input FILE]
+  resume        --store DIR --project ID [--input FILE]
+  prepare       --store DIR --project ID --input FILE --out FILE
+  time-plan     --store DIR --project ID --input FILE
+  time-prepare  --store DIR --project ID --input FILE --out FILE
+  project-plan  --store DIR --project ID --input FILE
+  project-apply --store DIR --project ID --input FILE
   build         --store DIR [--project ID | --workspace DIR] --query FILE [--budget-bytes N] [--context-only]
   write         --store DIR --project ID --input FILE
+  append        --store DIR --project ID --input FILE
+  inspect       --store DIR --project ID [--input FILE]
+  export        --store DIR --project ID --out FILE
   get-history   --store DIR --project ID --input FILE
+  session-source --store DIR --project ID --input FILE
+  session-review --store DIR --project ID --input FILE
+  session-review-prepare --store DIR --project ID --input FILE --out FILE
+  session-review-withdraw --store DIR --project ID --input FILE --out FILE
   review-import --input FILE --out DIR
   promote       --store DIR --project ID --input FILE --review FILE --out FILE [--base-revision HASH]
 Store may also be set by GAMEPLAY_RELAY_HOME. Paths are resolved from current directory.
 build is read-only; stdout includes {context,trace}. Save diagnostics with caller redirection.
 write requires an explicit authorization record and expected base_revision in its input.
+append requires only new events, request_id, authorization and expected base_revision.
+inspect reads bounded current records; export writes the complete stream to a new file only.
 promote only prepares a request file; it does not write Memory.
 Semantic context statuses use exit 0; command errors use exit 1 with JSON error.
 `;
 
-function readJSON(path: string): unknown {
+function readJSON(path: string, maxBytes = REQUEST_BYTES): unknown {
   const st = lstatSync(path);
-  if (!st.isFile() || st.isSymbolicLink() || st.size > 8 * 1024 * 1024) throw new RelayError('invalid_input', 'Input must be a regular JSON file at most 8 MiB.');
+  if (!st.isFile() || st.isSymbolicLink()) throw new RelayError('invalid_input', 'Input must be a regular JSON file.');
+  if (st.size > maxBytes) throw new RelayError('REQUEST_TOO_LARGE', `Input exceeds ${maxBytes} bytes for this command; append accepts new events without the old stream.`);
   try { return JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')); }
   catch (e) { throw new RelayError('invalid_json', `Cannot parse ${path}: ${(e as Error).message}`); }
 }
 
 export function run(argv: string[]): unknown {
   if (!argv.length || argv.includes('--help') || argv[0] === 'help') return HELP;
-  if (argv[0] === '--version') return { version: '0.1.0', node: process.version };
+  if (argv[0] === '--version') return { version: CLI_VERSION, node: process.version };
   const commands: Record<string, string[]> = {
-    register: ['store','project','workspace'], list: ['store'],
+    register: ['store','project','workspace'], list: ['store','include-unregistered'],
+    compatibility: ['store','project'], 'ensure-ready': ['store','project'], 'upgrade-plan': ['store','project'],
+    upgrade: ['store','project','input'], 'upgrade-policy': ['store','project','input'], 'rollback-upgrade': ['store','project','input'],
+    discover:['store','project','input'],records:['store','project','input'],tasks:['store','project','input'],resume:['store','project','input'],prepare:['store','project','input','out'],
+    questions:['store','project','input'],overview:['store','project','input','feature','module','as-of','cursor','max-bytes'],
+    'change-plan':['store','project','input'], 'change-prepare':['store','project','input','out'], reviews:['store','project','input'],
+    'time-plan': ['store','project','input'], 'time-prepare': ['store','project','input','out'],
+    'project-plan': ['store','project','input'], 'project-apply': ['store','project','input'],
     build: ['store','project','workspace','query','budget-bytes','context-only'],
     write: ['store','project','input'], 'get-history': ['store','project','input'],
-    'review-import': ['input','out'], promote: ['store','project','input','review','out','base-revision']
+    append: ['store','project','input'], inspect: ['store','project','input'], export: ['store','project','out'],
+    'review-import': ['input','out'], 'session-source': ['store','project','input'], 'session-review': ['store','project','input'],
+    'session-review-prepare': ['store','project','input','out'], 'session-review-withdraw': ['store','project','input','out'], promote: ['store','project','input','review','out','base-revision']
   };
   // Allow global flags before the command, as well as flags after it.
   let commandIndex = -1;
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i].startsWith('--')) { if (argv[i] !== '--context-only') i++; }
+    if (argv[i].startsWith('--')) { if (!['--context-only','--include-unregistered'].includes(argv[i])) i++; }
     else { commandIndex = i; break; }
   }
   if (commandIndex < 0 || !Object.hasOwn(commands, argv[commandIndex])) throw new RelayError('invalid_command', 'Unknown command. Use --help.');
@@ -51,7 +93,7 @@ export function run(argv: string[]): unknown {
   for (let i = 0; i < args.length; i++) {
     const key = args[i].replace(/^--/, '');
     if (!args[i].startsWith('--') || !commands[command].includes(key) || Object.hasOwn(flags,key)) throw new RelayError('invalid_arguments', `Unknown or duplicate option: ${args[i]}`);
-    if (key === 'context-only') flags[key] = 'true';
+    if (['context-only','include-unregistered'].includes(key)) flags[key] = 'true';
     else { const value = args[++i]; if (value === undefined || value.startsWith('--')) throw new RelayError('invalid_arguments', `Missing value for --${key}`); flags[key] = value; }
   }
   const required = (key: string): string => { if (!flags[key]) throw new RelayError('invalid_arguments', `--${key} is required.`); return flags[key]; };
@@ -67,7 +109,7 @@ export function run(argv: string[]): unknown {
   if (!root) throw new RelayError('store_required','Specify --store or GAMEPLAY_RELAY_HOME; Memory location is never guessed.');
   const store = new Store(resolve(root));
   if (command === 'register') return store.register(required('project'), resolve(required('workspace')));
-  if (command === 'list') return { projects:store.list() };
+  if (command === 'list') return { projects:store.list(flags['include-unregistered'] === 'true') };
   if (command === 'build') {
     const project = store.resolveProject(flags.project, flags.workspace ? resolve(flags.workspace) : flags.project ? undefined : process.cwd());
     let budgetBytes: number | undefined;
@@ -77,7 +119,59 @@ export function run(argv: string[]): unknown {
     return flags['context-only'] ? result.context : result;
   }
   const projectId = required('project');
-  if (command === 'write') return store.write(projectId, readJSON(required('input')));
+  if (command === 'session-source') return readClaudeSession(store.resolveProject(projectId), readJSON(required('input'), 8192));
+  if (command === 'session-review') return store.sessionReview(projectId, readJSON(required('input'), 32_768));
+  if (command === 'session-review-prepare' || command === 'session-review-withdraw') {
+    const out = resolve(required('out'));
+    const request = store.prepareSessionReview(projectId, readJSON(required('input'), 32_768), command === 'session-review-withdraw');
+    writeFileSync(out, canonical(request) + '\n', { flag: 'wx' });
+    return { file: out, request_id: request.request_id, base_revision: request.base_revision, events: request.events.length, memory_written: false };
+  }
+  if (command === 'compatibility') return store.compatibility(projectId);
+  if (command === 'ensure-ready') return store.ensureReady(projectId);
+  if (command === 'upgrade-plan') return store.planUpgrade(projectId);
+  if (command === 'upgrade') return store.upgrade(projectId, readJSON(required('input')));
+  if (command === 'upgrade-policy') return store.configureUpgrade(projectId, readJSON(required('input')));
+  if (command === 'rollback-upgrade') return store.rollbackUpgrade(projectId, readJSON(required('input')));
+  if(command==='discover')return store.discover(projectId,readJSON(required('input')));
+  if(command==='records')return store.records(projectId,readJSON(required('input')));
+  if(command==='tasks')return store.tasks(projectId,flags.input?readJSON(flags.input):{});
+  if(command==='resume')return store.resume(projectId,flags.input?readJSON(flags.input):{});
+  if(command==='prepare'){
+    const request=store.prepare(projectId,readJSON(required('input'))),out=resolve(required('out'));
+    writeFileSync(out,canonical(request)+'\n',{flag:'wx'});
+    const counts:Record<string,number>={};for(const event of request.events)counts[event.type]=(counts[event.type]??0)+1;
+    return {file:out,request_id:request.request_id,base_revision:request.base_revision,events:request.events.length,counts,task_capture:request.events.filter(e=>e.type==='put_task').map(e=>({id:e.task.id,capture:e.task.capture})),memory_written:false};
+  }
+  if(command==='questions')return store.questions(projectId,flags.input?readJSON(flags.input):{});
+  if(command==='overview'){
+    const aliases={'feature':'feature_id','module':'module_id','as-of':'as_of','cursor':'cursor','max-bytes':'max_bytes'};
+    if(flags.input&&Object.keys(aliases).some(k=>flags[k]))throw new RelayError('invalid_arguments','Use either an input file or overview flags.');
+    const request=flags.input?readJSON(flags.input):Object.fromEntries(Object.entries(aliases).filter(([k])=>flags[k]).map(([k,v])=>[v,k==='max-bytes'?Number(flags[k]):flags[k]]));return store.overview(projectId,request);
+  }
+  if(command==='change-plan') return store.planChange(projectId,readJSON(required('input')));
+  if(command==='reviews') return store.reviews(projectId,readJSON(required('input')));
+  if(command==='change-prepare'){
+    const request=store.prepareChange(projectId,readJSON(required('input'))),out=resolve(required('out')),contents=canonical(request)+'\n';
+    if(Buffer.byteLength(contents)>REQUEST_BYTES)throw new RelayError('REQUEST_TOO_LARGE','Prepared change exceeds 8 MiB.');
+    writeFileSync(out,contents,{flag:'wx'});return {file:out,base_revision:request.base_revision,request_id:request.request_id,events:request.events.length,memory_written:false};
+  }
+  if (command === 'time-plan') return store.planTimeChanges(projectId,readJSON(required('input')));
+  if (command === 'time-prepare') {
+    const request = store.prepareTimeChanges(projectId,readJSON(required('input'))); const out = resolve(required('out'));
+    const contents = canonical(request)+'\n'; if (Buffer.byteLength(contents,'utf8') > REQUEST_BYTES) throw new RelayError('REQUEST_TOO_LARGE','Prepared date append exceeds request capacity.');
+    writeFileSync(out,contents,{flag:'wx'}); return {file:out,base_revision:request.base_revision,request_id:request.request_id,events:request.events.length,memory_written:false};
+  }
+  if (command === 'project-plan') return store.planProject(projectId, readJSON(required('input')));
+  if (command === 'project-apply') return store.manageProject(projectId, readJSON(required('input')));
+  if (command === 'write') return store.write(projectId, readJSON(required('input'), FULL_REQUEST_BYTES));
+  if (command === 'append') return store.append(projectId, readJSON(required('input')));
+  if (command === 'inspect') return store.inspect(projectId, flags.input ? readJSON(flags.input) : {});
+  if (command === 'export') {
+    const data = store.exportStream(projectId); const out = resolve(required('out'));
+    writeFileSync(out, canonical(data)+'\n', { flag: 'wx' });
+    return { file: out, revision: data.revision, events: data.stream?.events.length ?? 0, memory_written: false };
+  }
   if (command === 'get-history') return store.history(projectId, readJSON(required('input')) as Parameters<Store['history']>[1]);
   if (command === 'promote') {
     const doc = validateCandidates(readJSON(required('input')));
@@ -86,7 +180,9 @@ export function run(argv: string[]): unknown {
     if (flags['base-revision'] !== undefined && flags['base-revision'] !== (previous.revision ?? 'null')) throw new RelayError('revision_conflict','Expected revision differs from current Memory.');
     const request = prepareWrite(doc, readJSON(required('review')), previous);
     const out = resolve(required('out'));
-    writeFileSync(out, JSON.stringify(request,null,2)+'\n', { flag:'wx' });
+    const contents = canonical(request)+'\n';
+    if (Buffer.byteLength(contents, 'utf8') > FULL_REQUEST_BYTES) throw new RelayError('REQUEST_TOO_LARGE', `Prepared full write exceeds ${FULL_REQUEST_BYTES} bytes; no output was written.`);
+    writeFileSync(out, contents, { flag:'wx' });
     return { status:'prepared', file:out, base_revision:request.base_revision, memory_written:false };
   }
   throw new RelayError('invalid_command','Unknown command.');
@@ -94,5 +190,6 @@ export function run(argv: string[]): unknown {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try { const result = run(process.argv.slice(2)); process.stdout.write(typeof result === 'string' ? result : JSON.stringify(result)+'\n'); }
-  catch (error) { const e = error as Error & { code?:string }; process.stdout.write(JSON.stringify({ error:{ code:e.code ?? 'internal_error', message:e.message } })+'\n'); process.exitCode = 1; }
+  catch (error) { const e = error as Error & { code?:string; details?:Record<string, unknown> }; process.stdout.write(JSON.stringify({ error:{ code:e.code ?? 'internal_error', message:e.message, ...(e.details ? { details: e.details } : {}) } })+'\n'); process.exitCode = 1; }
 }
+

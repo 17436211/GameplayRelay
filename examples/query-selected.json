@@ -1,0 +1,22 @@
+{
+  "schema_version": "0.3",
+  "raw_task": "分析新闻社棋盘第 5 天版面切换问题",
+  "conversation_scope": [],
+  "task_type": "bug",
+  "requested_action": "analyze",
+  "project_hint": "synthetic-news",
+  "feature_hints": [],
+  "module_hints": [],
+  "anchors": [],
+  "explicit_history_request": null,
+  "selection": {
+    "project_id": "synthetic-news",
+    "revision": "1bfb9edb610071ed0966cbb17b01f3510f2624c804734d7900385980079a71ba",
+    "requirement_id": "layout-v2",
+    "source_ref": {
+      "uri": "fixture:relay-v02",
+      "anchor": "explicit-choice",
+      "quote": "TEST ONLY: choose layout-v2"
+    }
+  }
+}

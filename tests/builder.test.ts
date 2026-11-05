@@ -232,13 +232,14 @@ test('malformed current Requirement authority is rejected at the build boundary'
   expectError(() => fixture(query(), {}, (memory) => { memory.requirements[0].authority.source_ref.anchor = ''; }), 'invalid_snapshot');
 });
 
-test('serialized byte budgets prune optional refs, never truncate essential facts, and tiny envelopes fail explicitly', () => {
+test('serialized byte budgets expose omitted decision constraints, never truncate essential facts, and tiny envelopes fail explicitly', () => {
   const full = fixture().result;
   const limit = bytes(full.context) + 30;
   const trimmed = fixture(query(), { budgetBytes: limit }, (memory) => {
     memory.decision_refs.push({ id: 'large-optional', feature_id: 'news', module_id: 'board', requirement_ids: ['r-move'], lifecycle: 'active', recorded_status: 'accepted', summary: '决策'.repeat(500), source_ref: ref() });
   }).result;
-  assert.equal(trimmed.context.status, 'ready');
+  assert.equal(trimmed.context.status, 'incomplete');
+  assert.ok(trimmed.context.gaps.some(g => g.blocking && ['decision_context_omitted','budget_limit'].includes(g.code)));
   assert.equal(trimmed.context.decision_refs.length, 0);
   assert.ok(trimmed.trace.budget.used_bytes <= limit);
   assert.ok(trimmed.trace.entries.some(row => row.stage === 'budget' && row.id === 'large-optional'));
@@ -259,4 +260,78 @@ test('query hash and results are deterministic, caller memory is not mutated, hi
   assert.equal(first.memory.requirements.length, 1);
   assert.equal(first.result.trace.entries.some(row => row.stage === 'history' && row.decision === 'excluded'), true);
   assert.deepEqual(first.calls, ['news/board']);
+});
+
+
+const selectionRevision = 'a'.repeat(64);
+const selectedQuery = (raw_task: string, selected: Partial<NonNullable<Query['selection']>> = {}, patch: Partial<Query> = {}): Query => query(raw_task, {
+  schema_version: '0.3', selection: { project_id: 'news', revision: selectionRevision, requirement_id: 'r-move', source_ref: { ...ref('current-selection'), quote: '选择 r-move' }, ...selected }, ...patch
+});
+const selectedFixture = (q: Query, edit?: Parameters<typeof fixture>[2]) => fixture(q, { revision: selectionRevision }, edit);
+test('explicit current CR selection resolves ties, works for long tasks and supersedes stale continuation refs', () => {
+  const q = selectedQuery(query().raw_task + '。请分析原因并提出修改建议，不要改代码。', {}, { active_requirement_ref: { id: 'superseded-old', source_ref: ref() } });
+  const { result, calls } = selectedFixture(q, (memory, manifest) => {
+    memory.requirements.push(requirement('r-other')); manifest.active_requirements.push({ id: 'r-other', feature_id: 'news', module_id: 'board' });
+  });
+  assert.equal(result.context.status, 'ready'); assert.deepEqual(result.context.current_requirements.map(r => r.id), ['r-move']); assert.deepEqual(calls, ['news/board']);
+});
+test('explicit Feature and Module selection resolves routing ambiguity without reading rejected Modules', () => {
+  const q = selectedQuery('新闻社拖放非法移动', { requirement_id: undefined, feature_id: 'news', module_id: 'board' });
+  delete q.selection!.requirement_id;
+  const result = selectedFixture(q, (_memory, manifest) => manifest.features[0].modules[1].terms.push('拖放'));
+  assert.equal(result.result.context.status, 'ready'); assert.deepEqual(result.calls, ['news/board']);
+  const f = selectedQuery('新闻社技能拖放非法移动', { requirement_id: undefined, feature_id: 'news' }); delete f.selection!.requirement_id;
+  assert.equal(selectedFixture(f).result.context.scope.feature_id, 'news');
+});
+test('selected project, current revision, source, active validity and scope conflicts are enforced', () => {
+  for (const [patch, expected] of [[{ project_id: 'other' }, 'selection_project_mismatch'], [{ revision: 'b'.repeat(64) }, 'stale_selection'], [{ requirement_id: 'superseded' }, 'invalid_selected_requirement']] as const) {
+    const r = selectedFixture(selectedQuery(query().raw_task, patch)); assert.equal(r.calls.length, 0); assert.ok(r.result.context.gaps.some(g => g.code === expected));
+  }
+  for (const q of [selectedQuery('新闻社金币有问题'), selectedQuery('技能伤害有问题'), selectedQuery('新闻社非法移动', { module_id: 'economy' })]) {
+    const r = selectedFixture(q); assert.equal(r.calls.length, 0); assert.equal(r.result.context.status, 'conflict');
+  }
+  expectError(() => validateQuery(selectedQuery('继续', { source_ref: ref() })));
+  expectError(() => validateQuery({ ...selectedQuery('继续'), schema_version: '0.2' }));
+  const r = selectedFixture(selectedQuery(query().raw_task), (m, mf) => {
+    m.requirements[0].min_groups = 3; m.requirements[0].concept_groups = [['not mentioned'], ['absent'], ['missing']];
+    m.requirements.push(requirement('r-other')); mf.active_requirements.push({ id: 'r-other', feature_id: 'news', module_id: 'board' });
+  });
+  assert.equal(r.result.context.status, 'conflict'); assert.equal(r.result.context.current_requirements.length, 0);
+});
+test('candidate paging is bounded, pinned to query/project/stage/revision, and never reads all candidate Modules', () => {
+  const q = query('共享非法移动', { schema_version: '0.3' });
+  const edit: Parameters<typeof fixture>[2] = (_m, mf) => {
+    mf.features = Array.from({ length: 7 }, (_, i) => ({ id: `feature-${i}`, name: `Feature ${i}`, terms: ['共享'], source_ref: ref(), modules: [] }));
+  };
+  const first = fixture(q, { revision: selectionRevision }, edit); assert.equal(first.calls.length, 0); assert.equal(first.result.context.candidates.length, 3);
+  const cursor = first.result.context.candidate_page!.next_cursor!;
+  const second = fixture({ ...q, candidate_cursor: cursor }, { revision: selectionRevision }, edit);
+  assert.deepEqual(second.result.context.candidates.map(c => c.id), ['feature-3', 'feature-4', 'feature-5']); assert.equal(second.calls.length, 0);
+  const third = fixture({ ...q, candidate_cursor: second.result.context.candidate_page!.next_cursor! }, { revision: selectionRevision }, edit);
+  assert.equal(third.result.context.candidates.length, 1); assert.equal(third.result.context.candidate_page!.next_cursor, null);
+  expectError(() => fixture({ ...q, candidate_cursor: cursor }, { revision: 'b'.repeat(64) }, edit), 'invalid_cursor');
+  expectError(() => fixture({ ...q, raw_task: '共享另一任务', candidate_cursor: cursor }, { revision: selectionRevision }, edit), 'invalid_cursor');
+  expectError(() => fixture({ ...q, candidate_cursor: 'malformed' }, { revision: selectionRevision }, edit), 'invalid_cursor');
+});
+test('CR and Module candidate pages allow selecting later candidates with one Module expansion', () => {
+  const q = query(query().raw_task, { schema_version: '0.3' });
+  const edit: Parameters<typeof fixture>[2] = (m, mf) => {
+    m.requirements = Array.from({ length: 7 }, (_, i) => requirement(`r-${i}`)); mf.active_requirements = m.requirements.map(r => ({ id: r.id, feature_id: r.feature_id, module_id: r.module_id }));
+  };
+  const first = fixture(q, { revision: selectionRevision }, edit);
+  const next = fixture({ ...q, candidate_cursor: first.result.context.candidate_page!.next_cursor! }, { revision: selectionRevision }, edit);
+  assert.deepEqual(next.result.context.candidates.map(c => c.id), ['r-3', 'r-4', 'r-5']); assert.equal(next.calls.length, 1);
+  const selected = selectedFixture(selectedQuery(q.raw_task, { requirement_id: 'r-4' }), edit); assert.equal(selected.result.context.current_requirements[0].id, 'r-4');
+  const modules: Parameters<typeof fixture>[2] = (_m, mf) => { mf.features[0].modules = Array.from({ length: 7 }, (_, i) => ({ id: `m-${i}`, name: `M ${i}`, terms: ['共享模块'], entities: [], source_ref: ref() })); };
+  const mq = query('新闻社共享模块', { schema_version: '0.3' });
+  const mp = fixture(mq, { revision: selectionRevision }, modules); const mn = fixture({ ...mq, candidate_cursor: mp.result.context.candidate_page!.next_cursor! }, { revision: selectionRevision }, modules);
+  assert.deepEqual(mn.result.context.candidates.map(c => c.id), ['m-3', 'm-4', 'm-5']); assert.equal(mn.calls.length, 0);
+});
+test('single-character concepts and overlapping module words expose actual matches without forced ranking', () => {
+  const { result } = fixture(query('新闻社拖放非法移动'), {}, (m, mf) => {
+    mf.features[0].modules[1].terms.push('拖放'); m.requirements[0].concept_groups[0] = ['非'];
+  });
+  assert.equal(result.context.status, 'ambiguous'); assert.ok(result.context.gaps.some(g => g.code === 'overlapping_module_terms'));
+  const single = fixture(query('新闻社拖放非法移动'), {}, m => { m.requirements[0].concept_groups[0] = ['非']; });
+  assert.ok(single.result.context.gaps.some(g => g.code === 'single_character_concept')); assert.ok(single.result.trace.entries.some(e => e.matches?.includes('非')));
 });

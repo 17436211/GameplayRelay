@@ -1,10 +1,22 @@
+import { planSessionReview, prepareReviewChange, prepareReviewWithdrawal } from "./session-review.js";
+import { discover as discoverMemory, candidate } from "./discovery.js";
+import { resume as resumeMemory } from "./resume.js";
+import { fileHash } from "./code-baseline.js";
+import { Continuity } from "./continuity.js";
+import { Questions, questionSummary, relevantQuestion } from "./questions.js";
+import { overviewIndex, queryOverview, boundedPage } from "./overview.js";
+import { canonical, hash } from "./data.js";
+import { Lifecycle, routingDigest } from "./lifecycle.js";
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { CLI_VERSION, PROJECTION_MIN_CLI_VERSION, PROJECTION_VERSION, READABLE_PROJECTIONS, compareVersions } from "./version.js";
+import { randomUUID } from 'node:crypto';
 import { RelayError, moduleKey } from "./model.js";
+import { REQUEST_BYTES, STREAM_BYTES, FILE_BYTES } from "./limits.js";
+export { PROJECTION_VERSION } from "./version.js";
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 const REVISION = /^[a-f0-9]{64}$/;
-const MAX_FILE_BYTES = 32 * 1024 * 1024;
 function fail(code, message) { throw new RelayError(code, message); }
 const validId = (value, label) => {
     if (typeof value !== 'string' || !ID.test(value) || value.endsWith('.') || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value))
@@ -60,17 +72,7 @@ const member = (value, values, label) => {
     if (typeof value !== 'string' || !values.includes(value))
         fail('INVALID_DATA', `${label} must be one of: ${values.join(', ')}.`);
 };
-export function canonical(value) {
-    if (Array.isArray(value))
-        return `[${value.map(canonical).join(',')}]`;
-    if (value && typeof value === 'object')
-        return `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`;
-    const json = JSON.stringify(value);
-    if (json === undefined)
-        fail('INVALID_DATA', 'Undefined data cannot be persisted.');
-    return json;
-}
-const hash = (value) => createHash('sha256').update(canonical(value)).digest('hex');
+export { canonical } from "./data.js";
 const source = (value, label) => {
     const s = obj(value, label);
     fields(s, ['uri', 'anchor', 'quote'], ['uri', 'anchor'], label);
@@ -103,9 +105,9 @@ function catalog(value, label) {
     unique(features.map(f => f.id.toLowerCase()), 'Feature IDs');
     return features;
 }
-function requirement(value) {
+function requirement(value, modern = false, eventAt = Infinity) {
     const r = obj(value, 'requirement');
-    fields(r, ['id', 'feature_id', 'module_id', 'statement', 'acceptance', 'authority', 'source_ref', 'concept_groups', 'min_groups'], ['id', 'feature_id', 'module_id', 'statement', 'acceptance', 'authority', 'source_ref', 'concept_groups', 'min_groups'], 'requirement');
+    fields(r, ['id', 'feature_id', 'module_id', 'statement', 'acceptance', 'authority', 'source_ref', 'concept_groups', 'min_groups', ...(modern ? ['effective_at', 'effective_source_ref'] : [])], ['id', 'feature_id', 'module_id', 'statement', 'acceptance', 'authority', 'source_ref', 'concept_groups', 'min_groups'], 'requirement');
     validId(r.id, 'requirement.id');
     validId(r.feature_id, 'requirement.feature_id');
     validId(r.module_id, 'requirement.module_id');
@@ -135,9 +137,20 @@ function requirement(value) {
             fail('INVALID_DATA', 'Concept groups must not be empty.');
     if (!Number.isSafeInteger(r.min_groups) || r.min_groups < 1 || r.min_groups > groups.length)
         fail('INVALID_DATA', 'min_groups must be between 1 and the number of concept groups.');
+    if (modern) {
+        if (!('effective_at' in r))
+            fail('INVALID_DATE', 'New requirements need effective_at (UTC or null when unknown).');
+        if (r.effective_at !== null) {
+            if (date(r.effective_at, 'effective_at') > eventAt)
+                fail('FUTURE_OBSERVATION', 'Requirement cannot take effect after recording.');
+            source(r.effective_source_ref, 'effective_source_ref');
+        }
+        else if ('effective_source_ref' in r)
+            fail('INVALID_DATA', 'Unknown effective_at must not claim a date source.');
+    }
     return r;
 }
-function state(value, eventAt) {
+function state(value, eventAt, modern = false) {
     const s = obj(value, 'state');
     fields(s, ['id', 'feature_id', 'module_id', 'requirement_id', 'fact', 'source_ref', 'observed_at', 'valid_until', 'verification_status', 'verification', 'conflicts_with'], ['id', 'feature_id', 'module_id', 'requirement_id', 'fact', 'source_ref', 'observed_at', 'verification_status', 'verification'], 'state');
     validId(s.id, 'state.id');
@@ -147,10 +160,10 @@ function state(value, eventAt) {
         validId(s.requirement_id, 'state.requirement_id');
     str(s.fact, 'state.fact');
     source(s.source_ref, 'state.source_ref');
-    const observed = date(s.observed_at, 'state.observed_at');
-    if (observed > eventAt)
+    const observed = modern && s.observed_at === null ? null : date(s.observed_at, 'state.observed_at');
+    if (observed !== null && observed > eventAt)
         fail('FUTURE_OBSERVATION', 'State cannot be observed after its recording event.');
-    if ('valid_until' in s && date(s.valid_until, 'state.valid_until') <= observed)
+    if ('valid_until' in s && (observed === null || date(s.valid_until, 'state.valid_until') <= observed))
         fail('INVALID_DATE', 'valid_until must be later than observed_at.');
     member(s.verification_status, ['user_tested', 'code_verified', 'implemented_unverified', 'needs_recheck', 'unknown'], 'state.verification_status');
     const verification = arr(s.verification, 'state.verification', 100);
@@ -160,7 +173,8 @@ function state(value, eventAt) {
         validId(v.criterion_id, 'verification.criterion_id');
         member(v.outcome, ['passed', 'failed', 'not_run', 'blocked'], 'verification.outcome');
         source(v.source_ref, 'verification.source_ref');
-        if (date(v.observed_at, 'verification.observed_at') > observed)
+        const verified = modern && v.observed_at === null ? null : date(v.observed_at, 'verification.observed_at');
+        if (verified !== null && (verified > eventAt || (observed !== null && verified > observed)))
             fail('FUTURE_OBSERVATION', 'Verification cannot be observed after the enclosing State.');
     }
     unique(verification.map(v => v.criterion_id.toLowerCase()), 'verification criterion IDs');
@@ -202,18 +216,36 @@ function pointer(value) {
 }
 function compile(value) {
     const raw = obj(value, 'stream');
-    fields(raw, ['schema_version', 'project_id', 'events'], ['schema_version', 'project_id', 'events'], 'stream');
-    if (raw.schema_version !== '0.1')
-        fail('INVALID_SCHEMA', 'Stream schema_version must be 0.1.');
+    fields(raw, ['schema_version', 'project_id', 'events', 'projection_version'], ['schema_version', 'project_id', 'events'], 'stream');
+    if (!['0.1', '0.2', '0.3'].includes(raw.schema_version))
+        fail('INVALID_SCHEMA', 'Stream schema_version must be 0.1, 0.2 or 0.3.');
+    const lifecycleStream = raw.schema_version === '0.3';
+    const continuityStream = lifecycleStream && ['memory-0.4.0', PROJECTION_VERSION].includes(raw.projection_version);
+    const questionStream = lifecycleStream && ['memory-0.3.1', 'memory-0.4.0', PROJECTION_VERSION].includes(raw.projection_version);
+    const modernStream = raw.schema_version !== '0.1';
+    if (lifecycleStream !== ['memory-0.3.0', 'memory-0.3.1', 'memory-0.4.0', PROJECTION_VERSION].includes(raw.projection_version))
+        fail('INVALID_SCHEMA', 'Memory 0.3 requires a supported memory-0.3.x projection.');
+    if (modernStream && !READABLE_PROJECTIONS.includes(raw.projection_version))
+        fail('UNSUPPORTED_PROJECTION', 'Upgrade the projection with a supported conversion before writing.');
+    if (!modernStream && 'projection_version' in raw)
+        fail('INVALID_SCHEMA', 'Legacy streams cannot declare projection_version.');
     const projectId = validId(raw.project_id, 'stream.project_id');
     const events = arr(raw.events, 'stream.events', 50000);
+    const currentRules = modernStream && ['memory-0.2.1', 'memory-0.3.0', 'memory-0.3.1', 'memory-0.4.0', PROJECTION_VERSION].includes(raw.projection_version);
+    const timeEvidence = new Map();
+    let guarded = false;
+    let minimumVersion = continuityStream ? (raw.projection_version === PROJECTION_VERSION ? PROJECTION_MIN_CLI_VERSION : '0.4.0') : questionStream ? '0.3.1' : lifecycleStream ? '0.3.0' : '0.2.2';
     const eventIds = new Set();
     const recordCaseIds = new Map();
     const records = new Map();
     const recordTypes = new Map();
     const currentReq = new Set();
     const currentState = new Set();
+    const currentPointer = new Set();
     const history = new Map();
+    const lifecycle = new Lifecycle(projectId, { records, recordTypes, currentReq, currentState, currentPointer, history });
+    const questions = new Questions(lifecycle);
+    const continuity = new Continuity(lifecycle, raw.projection_version === PROJECTION_VERSION);
     let features = [];
     let scopes = new Set();
     let hasCatalog = false;
@@ -235,13 +267,33 @@ function compile(value) {
         if (eventIds.has(eventId.toLowerCase()))
             fail('DUPLICATE_EVENT', `Duplicate event ID ${eventId}.`);
         eventIds.add(eventId.toLowerCase());
+        if (e.type === 'compatibility_guard') {
+            if (!currentRules)
+                fail('UPGRADE_REQUIRED', 'Compatibility guards require the current projection.');
+            fields(e, ['id', 'type', 'source_ref', 'minimum_cli_version'], ['id', 'type', 'source_ref', 'minimum_cli_version'], 'compatibility guard');
+            source(e.source_ref, 'guard.source_ref');
+            if (typeof e.minimum_cli_version !== 'string' || !/^\d+\.\d+\.\d+$/.test(e.minimum_cli_version))
+                fail('INVALID_DATA', 'Invalid minimum CLI version.');
+            if (compareVersions(CLI_VERSION, e.minimum_cli_version) < 0)
+                fail('CLI_TOO_OLD', 'This Memory requires a newer CLI.');
+            if (compareVersions(e.minimum_cli_version, minimumVersion) > 0)
+                minimumVersion = e.minimum_cli_version;
+            guarded = true;
+            continue;
+        }
+        const modern = 'recorded_at' in e;
+        const clock = modern ? 'recorded_at' : 'at';
+        if (modern && !modernStream)
+            fail('UPGRADE_REQUIRED', 'recorded_at events require Memory 0.2; preview and apply upgrade first.');
         source(e.source_ref, 'event.source_ref');
-        const at = date(e.at, 'event.at');
-        if (at < lastAt)
-            fail('EVENT_ORDER', 'Event timestamps must not decrease.');
-        lastAt = at;
+        const at = date(e[clock], `event.${clock}`);
+        if (!modern) {
+            if (at < lastAt)
+                fail('EVENT_ORDER', 'Legacy event timestamps must not decrease.');
+            lastAt = at;
+        }
         if (e.type === 'define_catalog') {
-            fields(e, ['id', 'at', 'source_ref', 'type', 'features'], ['id', 'at', 'source_ref', 'type', 'features'], 'event');
+            fields(e, ['id', clock, 'source_ref', 'type', 'features'], ['id', clock, 'source_ref', 'type', 'features'], 'event');
             const next = catalog(e.features, 'event.features');
             const nextScopes = new Set(next.flatMap(f => f.modules.map(m => moduleKey(f.id, m.id))));
             if (features.some(f => !next.some(n => n.id === f.id)) || [...scopes].some(s => !nextScopes.has(s)))
@@ -253,19 +305,31 @@ function compile(value) {
         }
         if (!hasCatalog)
             fail('MISSING_CATALOG', 'The stream must define its catalog before recording facts.');
+        if (continuityStream && continuity.handle(e, features))
+            continue;
+        if (questionStream && questions.handle(e, features))
+            continue;
+        if (lifecycleStream && lifecycle.handle(e))
+            continue;
         let record;
         let type;
         switch (e.type) {
             case 'record_requirement':
             case 'replace_requirement': {
-                const required = ['id', 'at', 'source_ref', 'type', 'requirement', ...(e.type === 'replace_requirement' ? ['replaces'] : [])];
-                fields(e, required, required, 'event');
-                record = requirement(e.requirement);
+                const required = ['id', clock, 'source_ref', 'type', 'requirement', ...(e.type === 'replace_requirement' ? ['replaces'] : [])];
+                fields(e, [...required, ...(lifecycleStream && e.type === 'replace_requirement' ? ['change_reason'] : [])], required, 'event');
+                if (e.change_reason !== undefined)
+                    str(e.change_reason, 'change_reason', 4000);
+                record = requirement(e.requirement, modern, at);
+                if (record.effective_at)
+                    timeEvidence.set(record.id, { event_id: eventId, effective_at: record.effective_at, source_ref: record.effective_source_ref });
                 scoped(record);
                 type = 'requirement';
                 if (e.type === 'replace_requirement') {
                     const replaces = validId(e.replaces, 'event.replaces');
-                    ref(replaces, record);
+                    const previous = ref(replaces, record);
+                    if (record.effective_at && previous.effective_at && Date.parse(record.effective_at) < Date.parse(previous.effective_at))
+                        fail('STALE_VERIFICATION', 'A replacement version cannot take effect before the previous version.');
                     if (replaces === record.id)
                         fail('DUPLICATE_ID', 'Replacement must use a new requirement ID.');
                     currentReq.delete(replaces);
@@ -273,12 +337,13 @@ function compile(value) {
                     versions[versions.length - 1].lifecycle = 'superseded';
                     versions[versions.length - 1].replaced_by = record.id;
                 }
+                lifecycle.track(record, e.type === 'replace_requirement' ? e.replaces : undefined);
                 currentReq.add(record.id);
                 break;
             }
             case 'record_state': {
-                fields(e, ['id', 'at', 'source_ref', 'type', 'state', 'replaces'], ['id', 'at', 'source_ref', 'type', 'state'], 'event');
-                record = state(e.state, at);
+                fields(e, ['id', clock, 'source_ref', 'type', 'state', 'replaces'], ['id', clock, 'source_ref', 'type', 'state'], 'event');
+                record = state(e.state, at, modern);
                 scoped(record);
                 type = 'state';
                 if (record.requirement_id !== null) {
@@ -286,8 +351,8 @@ function compile(value) {
                     for (const v of record.verification)
                         if (!cr.acceptance.some(c => c.id === v.criterion_id))
                             fail('INVALID_REFERENCE', `Unknown criterion ${v.criterion_id} for ${cr.id}.`);
-                    const requirementAt = date(history.get(cr.id)[0].at, 'requirement.at');
-                    if (date(record.observed_at, 'state.observed_at') < requirementAt || record.verification.some(v => date(v.observed_at, 'verification.observed_at') < requirementAt))
+                    const requirementAt = modern ? (cr.effective_at ? date(cr.effective_at, 'requirement.effective_at') : null) : date(history.get(cr.id)[0].at, 'requirement.at');
+                    if (requirementAt !== null && ((record.observed_at !== null && date(record.observed_at, 'state.observed_at') < requirementAt) || record.verification.some(v => v.observed_at !== null && date(v.observed_at, 'verification.observed_at') < requirementAt)))
                         fail('STALE_VERIFICATION', 'State and verification observations cannot predate their requirement version.');
                 }
                 for (const id of record.conflicts_with ?? []) {
@@ -302,7 +367,9 @@ function compile(value) {
                         fail('INVALID_REFERENCE', 'State replacement must point to a current State in the same scope.');
                     if (id === record.id)
                         fail('DUPLICATE_ID', 'Replacement must use a new State ID.');
-                    if (date(record.observed_at, 'state.observed_at') < date(previous.observed_at, 'previous.observed_at'))
+                    if (modern && record.requirement_id !== previous.requirement_id)
+                        fail('INVALID_REFERENCE', 'State replacement cannot move evidence between requirement versions.');
+                    if (record.observed_at !== null && previous.observed_at !== null && date(record.observed_at, 'state.observed_at') < date(previous.observed_at, 'previous.observed_at'))
                         fail('STALE_STATE', 'A replacement State cannot carry an older observation.');
                     currentState.delete(id);
                     const versions = history.get(id);
@@ -313,7 +380,7 @@ function compile(value) {
                 break;
             }
             case 'record_decision': {
-                fields(e, ['id', 'at', 'source_ref', 'type', 'decision'], ['id', 'at', 'source_ref', 'type', 'decision'], 'event');
+                fields(e, ['id', clock, 'source_ref', 'type', 'decision'], ['id', clock, 'source_ref', 'type', 'decision'], 'event');
                 record = decision(e.decision);
                 scoped(record);
                 type = 'decision';
@@ -330,16 +397,83 @@ function compile(value) {
                 break;
             }
             case 'record_code_pointer': {
-                fields(e, ['id', 'at', 'source_ref', 'type', 'pointer'], ['id', 'at', 'source_ref', 'type', 'pointer'], 'event');
+                fields(e, ['id', clock, 'source_ref', 'type', 'pointer', ...(modern ? ['replaces'] : [])], ['id', clock, 'source_ref', 'type', 'pointer'], 'event');
                 record = pointer(e.pointer);
                 scoped(record);
                 type = 'code_pointer';
                 for (const id of record.requirement_ids)
                     ref(id, record);
+                if ('replaces' in e) {
+                    const id = validId(e.replaces, 'event.replaces');
+                    const old = records.get(id);
+                    if (!old || recordTypes.get(id) !== 'code_pointer' || !sameScope(old, record) || !currentPointer.has(id) || id === record.id)
+                        fail('INVALID_REFERENCE', 'Pointer replacement needs a current pointer in the same Module and a new ID.');
+                    currentPointer.delete(id);
+                    const oldVersion = history.get(id).at(-1);
+                    oldVersion.lifecycle = 'superseded';
+                    oldVersion.replaced_by = record.id;
+                }
+                currentPointer.add(record.id);
                 break;
+            }
+            case 'retire_code_pointer': {
+                if (!modern)
+                    fail('UPGRADE_REQUIRED', 'Pointer retirement requires recorded_at.');
+                fields(e, ['id', clock, 'source_ref', 'type', 'pointer_id'], ['id', clock, 'source_ref', 'type', 'pointer_id'], 'event');
+                const id = validId(e.pointer_id, 'pointer_id');
+                const old = records.get(id);
+                if (!old || recordTypes.get(id) !== 'code_pointer' || !currentPointer.has(id))
+                    fail('INVALID_REFERENCE', 'Pointer is missing or already retired.');
+                currentPointer.delete(id);
+                history.get(id).push({ event_id: eventId, at: e[clock], type: 'code_pointer', lifecycle: 'retired', source_ref: e.source_ref, record: old });
+                continue;
+            }
+            case 'record_requirement_time': {
+                if (!modern)
+                    fail('UPGRADE_REQUIRED', 'Time evidence requires recorded_at.');
+                fields(e, ['id', clock, 'source_ref', 'type', 'requirement_id', 'effective_at'], ['id', clock, 'source_ref', 'type', 'requirement_id', 'effective_at'], 'event');
+                const id = validId(e.requirement_id, 'requirement_id');
+                const old = records.get(id);
+                if (!old || recordTypes.get(id) !== 'requirement' || !currentReq.has(id) || old.effective_at)
+                    fail('INVALID_REFERENCE', 'Time evidence can resolve only an unknown date on a current Requirement.');
+                const effective = date(e.effective_at, 'effective_at');
+                if (effective > at)
+                    fail('FUTURE_OBSERVATION', 'Effective date is after recording.');
+                const updated = { ...old, effective_at: e.effective_at, effective_source_ref: e.source_ref };
+                timeEvidence.set(id, { event_id: eventId, effective_at: e.effective_at, source_ref: e.source_ref });
+                records.set(id, updated);
+                history.get(id).push({ event_id: eventId, at: e[clock], type: 'requirement', lifecycle: 'active', source_ref: e.source_ref, record: updated });
+                continue;
+            }
+            case 'correct_requirement_time': {
+                if (!modern || !currentRules)
+                    fail('UPGRADE_REQUIRED', 'Date corrections require the current projection and recorded_at.');
+                const names = ['id', clock, 'source_ref', 'type', 'requirement_id', 'replaces_time_event_id', 'expected_effective_at', 'effective_at', 'reason'];
+                fields(e, names, names, 'date correction');
+                const id = validId(e.requirement_id, 'requirement_id');
+                const previousId = validId(e.replaces_time_event_id, 'replaces_time_event_id');
+                str(e.reason, 'correction.reason', 4000);
+                const old = records.get(id);
+                const previous = timeEvidence.get(id);
+                if (!old || recordTypes.get(id) !== 'requirement' || !currentReq.has(id) || !previous || previous.event_id !== previousId || old.effective_at !== e.expected_effective_at)
+                    fail('STALE_TIME_EVIDENCE', 'Correction must name the current date evidence and expected date on an active CR.');
+                date(e.expected_effective_at, 'expected_effective_at');
+                if (e.effective_at !== null && date(e.effective_at, 'effective_at') > at)
+                    fail('FUTURE_OBSERVATION', 'Corrected date is after recording.');
+                const { effective_source_ref: _source, ...base } = old;
+                const updated = { ...base, effective_at: e.effective_at, ...(e.effective_at !== null ? { effective_source_ref: e.source_ref } : {}) };
+                if (e.effective_at === null)
+                    timeEvidence.delete(id);
+                else
+                    timeEvidence.set(id, { event_id: eventId, effective_at: e.effective_at, source_ref: e.source_ref });
+                records.set(id, updated);
+                history.get(id).push({ event_id: eventId, at: e[clock], type: 'requirement', lifecycle: 'active', source_ref: e.source_ref, record: updated, time_correction: { replaces_time_event_id: previousId, expected_effective_at: e.expected_effective_at, effective_at: e.effective_at, reason: e.reason } });
+                continue;
             }
             default: fail('INVALID_EVENT', `Unsupported event type ${String(e.type)}.`);
         }
+        if (!records.has(record.id) && [...history.keys()].some(k => k.toLowerCase() === record.id.toLowerCase()))
+            fail('DUPLICATE_ID', 'Record ID belongs to another lifecycle record.');
         const caseId = recordCaseIds.get(record.id.toLowerCase());
         if (caseId && caseId !== record.id)
             fail('DUPLICATE_ID', `Record IDs may not differ only in case: ${caseId}, ${record.id}.`);
@@ -349,7 +483,7 @@ function compile(value) {
         records.set(record.id, record);
         recordTypes.set(record.id, type);
         const versions = history.get(record.id) ?? [];
-        versions.push({ event_id: eventId, at: e.at, type, lifecycle: type === 'decision' ? record.lifecycle : 'active', source_ref: record.source_ref, record });
+        versions.push({ event_id: eventId, at: e[clock], type, lifecycle: type === 'decision' ? record.lifecycle : 'active', source_ref: record.source_ref, record, ...(e.change_reason ? { change_reason: e.change_reason } : {}) });
         history.set(record.id, versions);
     }
     if (!hasCatalog)
@@ -367,7 +501,7 @@ function compile(value) {
         if (type === 'requirement') {
             active = currentReq.has(id);
             if (active)
-                m.requirements.push(record);
+                m.requirements.push(modernStream ? { ...record, effective_at: record.effective_at ?? null } : record);
         }
         else if (type === 'state') {
             const s = record;
@@ -385,7 +519,7 @@ function compile(value) {
         }
         else {
             const p = record;
-            active = p.requirement_ids.every(r => currentReq.has(r));
+            active = currentPointer.has(id) && p.requirement_ids.every(r => currentReq.has(r));
             if (active)
                 m.code_pointers.push(p);
         }
@@ -395,10 +529,29 @@ function compile(value) {
             m.history_refs.push({ id, type, lifecycle: latest.lifecycle, source_ref: record.source_ref, ...(latest.replaced_by ? { replaced_by: latest.replaced_by } : {}) });
         }
     }
-    const manifest = { schema_version: '0.1', project_id: projectId, features, active_requirements: [...currentReq].map(id => { const r = records.get(id); return { id, feature_id: r.feature_id, module_id: r.module_id }; }) };
-    return { stream: raw, compiled: { manifest, modules }, history };
+    if (lifecycleStream)
+        lifecycle.project(modules);
+    const manifest = { schema_version: raw.schema_version, ...(modernStream ? { projection_version: raw.projection_version, ...(currentRules ? { minimum_cli_version: minimumVersion, legacy_write_guard: guarded || events.some(e => 'recorded_at' in e) } : {}) } : {}), project_id: projectId, features, ...(lifecycleStream ? { requirement_versions: [...lifecycle.versions.values()] } : {}), active_requirements: [...currentReq].map(id => { const r = records.get(id); return { id, feature_id: r.feature_id, module_id: r.module_id, ...(lifecycleStream ? { requirement_key: lifecycle.versions.get(id).requirement_key, version_number: lifecycle.versions.get(id).version_number } : {}) }; }) };
+    const compiled = { manifest, modules };
+    if (questionStream) {
+        compiled.questions = questions.project(manifest, modules);
+        compiled.overview = overviewIndex(compiled);
+    }
+    if (continuityStream)
+        continuity.project(compiled);
+    return { stream: raw, compiled, history, time_evidence: timeEvidence };
 }
 export function compileStream(stream) { return compile(stream).compiled; }
+function matchAuthorizationQuote(auth) {
+    const quote = auth.source_ref.quote, actual = auth.user_text;
+    if (quote === actual)
+        return;
+    let offset = 0;
+    if (typeof quote === 'string')
+        while (offset < quote.length && offset < actual.length && quote[offset] === actual[offset])
+            offset++;
+    throw new RelayError('INVALID_AUTHORIZATION', 'Keep the exact current authorization quote; user_text and source_ref.quote differ.', { field: 'authorization.source_ref.quote', mismatch_utf16_offset: offset, user_text_length: actual.length, quote_length: typeof quote === 'string' ? quote.length : null });
+}
 function safePath(target) {
     const absolute = path.resolve(target);
     let cursor = path.parse(absolute).root;
@@ -415,16 +568,41 @@ function safePath(target) {
     }
     return absolute;
 }
+// Call after safePath has rejected links. Windows hosts can spell the same
+// directory with a short name or its long name, including in a missing path's parent.
+function comparablePath(target) {
+    if (process.platform !== 'win32')
+        return target;
+    let cursor = target;
+    const suffix = [];
+    for (;;) {
+        try {
+            return path.join(fs.realpathSync.native(cursor), ...suffix.reverse());
+        }
+        catch (error) {
+            if (error.code !== 'ENOENT')
+                throw error;
+        }
+        const parent = path.dirname(cursor);
+        if (parent === cursor)
+            return target;
+        suffix.push(path.basename(cursor));
+        cursor = parent;
+    }
+}
 function within(a, b) {
-    const relative = path.relative(a, b);
+    const relative = path.relative(comparablePath(a), comparablePath(b));
     return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+}
+function sameWorkspace(a, b) {
+    return comparablePath(a).toLowerCase() === comparablePath(b).toLowerCase();
 }
 function readJSON(target) {
     safePath(target);
     try {
         const stat = fs.statSync(target);
-        if (!stat.isFile() || stat.size > MAX_FILE_BYTES)
-            fail('CORRUPT_STORE', `Invalid or oversized file: ${target}`);
+        if (!stat.isFile() || stat.size > FILE_BYTES)
+            fail('CORRUPT_STORE', `Invalid file or stored JSON exceeds ${FILE_BYTES} bytes: ${target}`);
         return JSON.parse(fs.readFileSync(target, 'utf8'));
     }
     catch (error) {
@@ -459,7 +637,12 @@ function writeFile(target, contents) {
         fs.closeSync(fd);
     }
 }
-function writeJSON(target, value) { writeFile(target, `${canonical(value)}\n`); }
+function writeJSON(target, value) {
+    const contents = `${canonical(value)}\n`;
+    if (Buffer.byteLength(contents, 'utf8') > FILE_BYTES)
+        fail('STORAGE_TOO_LARGE', `Stored JSON exceeds ${FILE_BYTES} bytes including envelope and newline; CURRENT was not switched.`);
+    writeFile(target, contents);
+}
 const envelope = (value) => ({ checksum: hash(value), payload: value });
 function readEnvelope(target) {
     const value = obj(readJSON(target), 'snapshot envelope');
@@ -473,7 +656,7 @@ export class Store {
     beforeCommit;
     constructor(root) { str(root, 'store root', 4000); this.root = safePath(root); }
     projectDir(id) { return safePath(path.join(this.root, 'projects', validId(id, 'project ID'))); }
-    project(id) {
+    project(id, allowUnregistered = false) {
         const target = path.join(this.projectDir(id), 'binding.json');
         if (!fs.existsSync(target))
             fail('PROJECT_NOT_FOUND', `Project ${id} is not registered.`);
@@ -483,7 +666,15 @@ export class Store {
         safePath(p.workspace);
         if (within(p.workspace, this.root) || within(this.root, p.workspace))
             fail('CORRUPT_STORE', 'Stored project workspace overlaps Memory storage.');
-        return { id, workspace: p.workspace };
+        if (p.registered !== undefined && typeof p.registered !== 'boolean')
+            fail('CORRUPT_STORE', 'Invalid registration state.');
+        if (p.display_name !== undefined)
+            str(p.display_name, 'display_name', 500);
+        if (p.binding_revision !== undefined && (typeof p.binding_revision !== 'string' || !ID.test(p.binding_revision)))
+            fail('CORRUPT_STORE', 'Invalid binding revision.');
+        if (p.registered === false && !allowUnregistered)
+            fail('PROJECT_UNREGISTERED', 'Memory is retained; use project-plan with reregister to reactivate this ID.');
+        return { id, workspace: p.workspace, ...(p.display_name !== undefined ? { display_name: p.display_name } : {}), ...(p.registered !== undefined ? { registered: p.registered } : {}), ...(p.binding_revision !== undefined ? { binding_revision: p.binding_revision } : {}) };
     }
     current(id) {
         const target = path.join(this.projectDir(id), 'CURRENT');
@@ -518,15 +709,15 @@ export class Store {
         }
         const temporary = path.join(dir, `.binding-${token}.json`);
         try {
-            const registered = this.list();
-            const existing = registered.find(p => p.workspace.toLowerCase() === location.toLowerCase());
+            const registered = this.list(true);
+            const existing = registered.find(p => p.registered !== false && sameWorkspace(p.workspace, location));
             if (existing && existing.id !== id)
                 fail('PROJECT_ALREADY_BOUND', `Workspace is already bound to ${existing.id}.`);
             if (registered.some(p => p.id !== id && p.id.toLowerCase() === id.toLowerCase()))
                 fail('PROJECT_ALREADY_BOUND', 'Project identifiers may not differ only in case.');
             if (fs.existsSync(path.join(dir, 'binding.json'))) {
                 const p = this.project(id);
-                if (p.workspace.toLowerCase() !== location.toLowerCase())
+                if (!sameWorkspace(p.workspace, location))
                     fail('PROJECT_ALREADY_BOUND', `Project ${id} is already bound to another workspace.`);
                 return p;
             }
@@ -545,12 +736,12 @@ export class Store {
                 fs.unlinkSync(lock);
         }
     }
-    list() {
+    list(includeUnregistered = false) {
         const dir = safePath(path.join(this.root, 'projects'));
         if (!fs.existsSync(dir))
             return [];
         return fs.readdirSync(dir, { withFileTypes: true }).filter(d => { if (d.isSymbolicLink())
-            fail('UNSAFE_PATH', 'Symbolic project directory is not allowed.'); return d.isDirectory() && fs.existsSync(safePath(path.join(dir, d.name, 'binding.json'))); }).map(d => this.project(d.name)).sort((a, b) => a.id.localeCompare(b.id, 'en'));
+            fail('UNSAFE_PATH', 'Symbolic project directory is not allowed.'); return d.isDirectory() && fs.existsSync(safePath(path.join(dir, d.name, 'binding.json'))); }).map(d => this.project(d.name, true)).filter(p => includeUnregistered || p.registered !== false).sort((a, b) => a.id.localeCompare(b.id, 'en'));
     }
     resolveProject(id, workspace) {
         if (id) {
@@ -564,8 +755,13 @@ export class Store {
             const matches = this.list().filter(p => within(p.workspace, location));
             if (matches.length === 1)
                 return matches[0];
-            if (matches.length > 1)
-                fail('AMBIGUOUS_PROJECT', 'Workspace matches multiple registered projects; provide an explicit ID.');
+            if (matches.length > 1) {
+                const specificity = (p) => comparablePath(p.workspace).length;
+                matches.sort((a, b) => specificity(b) - specificity(a));
+                if (specificity(matches[0]) === specificity(matches[1]))
+                    fail('AMBIGUOUS_PROJECT', 'Equally specific workspace bindings need an explicit ID.');
+                return matches[0];
+            }
             fail('PROJECT_NOT_FOUND', 'No registered project matches this workspace.');
         }
         fail('PROJECT_REQUIRED', 'Provide an explicit project ID or a bound workspace.');
@@ -580,8 +776,14 @@ export class Store {
             const target = path.join(dir, 'revisions', revision, 'manifest.json');
             reads.push(target);
             manifest = readEnvelope(target);
-            if (manifest.project_id !== projectId || manifest.schema_version !== '0.1')
-                fail('CORRUPT_STORE', 'Manifest project/schema mismatch.');
+            if (!['0.1', '0.2', '0.3'].includes(manifest.schema_version))
+                fail('UNSUPPORTED_SCHEMA', 'Unsupported Memory schema; use a compatible CLI or a reviewed migration. No files were modified.');
+            if (manifest.schema_version !== '0.1' && !READABLE_PROJECTIONS.includes(manifest.projection_version ?? ''))
+                fail('UNSUPPORTED_PROJECTION', 'Run upgrade-plan / upgrade for the supported projection rebuild.');
+            if (manifest.minimum_cli_version && compareVersions(CLI_VERSION, manifest.minimum_cli_version) < 0)
+                fail('CLI_TOO_OLD', 'Memory requires a newer CLI.');
+            if (manifest.project_id !== projectId)
+                fail('CORRUPT_STORE', 'Manifest project mismatch.');
         }
         let selected;
         let cached;
@@ -611,14 +813,31 @@ export class Store {
         if (!revision)
             return { revision: null, stream: null };
         const stream = readJSON(path.join(this.projectDir(projectId), 'revisions', revision, 'events.json'));
+        if (!['0.1', '0.2', '0.3'].includes(stream.schema_version))
+            fail('UNSUPPORTED_SCHEMA', 'Unsupported event schema; use a compatible CLI or a reviewed migration. No files were modified.');
         if (hash(stream) !== revision || stream.project_id !== projectId)
             fail('CORRUPT_STORE', 'Canonical event stream checksum/project mismatch.');
         return { revision, stream };
     }
     write(projectId, request) {
+        return this.commit(projectId, request, false);
+    }
+    append(projectId, request) {
+        if (Buffer.byteLength(canonical(request), 'utf8') > REQUEST_BYTES)
+            fail('REQUEST_TOO_LARGE', `Append request exceeds ${REQUEST_BYTES} bytes; split the new event batch.`);
+        return this.commit(projectId, request, true);
+    }
+    commit(projectId, request, incremental) {
+        this.snapshot(projectId); // Compatibility preflight is read-only; unsupported stores never acquire a writer lock.
         this.project(projectId);
-        const input = obj(request, 'write request');
-        fields(input, ['base_revision', 'authorization', 'stream'], ['base_revision', 'authorization', 'stream'], 'write request');
+        const input = obj(request, incremental ? 'append request' : 'write request');
+        const allowed = incremental ? ['request_id', 'base_revision', 'authorization', 'events'] : ['base_revision', 'authorization', 'stream'];
+        fields(input, allowed, allowed, 'request');
+        if (incremental) {
+            validId(input.request_id, 'request_id');
+            if (!arr(input.events, 'events', 50000).length)
+                fail('INVALID_DATA', 'Append needs at least one new event.');
+        }
         if (input.base_revision !== null && (typeof input.base_revision !== 'string' || !REVISION.test(input.base_revision)))
             fail('INVALID_REVISION', 'base_revision must be null or a revision SHA-256.');
         const auth = obj(input.authorization, 'authorization');
@@ -627,15 +846,7 @@ export class Store {
             fail('INVALID_AUTHORIZATION', 'Authorization must explicitly bind write_memory to this project.');
         str(auth.user_text, 'authorization.user_text');
         source(auth.source_ref, 'authorization.source_ref');
-        if (auth.source_ref.quote !== auth.user_text)
-            fail('INVALID_AUTHORIZATION', 'authorization.source_ref.quote must exactly equal the current user authorization text.');
-        const compiled = compile(input.stream);
-        if (compiled.stream.project_id !== projectId)
-            fail('PROJECT_MISMATCH', 'Stream does not belong to the selected project.');
-        if (compiled.stream.events.some(e => Date.parse(e.at) > Date.now()))
-            fail('FUTURE_EVENT', 'An event cannot be recorded in the future.');
-        if (Buffer.byteLength(canonical(compiled.stream), 'utf8') > MAX_FILE_BYTES)
-            fail('INPUT_TOO_LARGE', 'Canonical stream exceeds the 32 MiB limit.');
+        matchAuthorizationQuote(auth);
         const dir = this.projectDir(projectId);
         const lock = path.join(dir, 'writer.lock');
         const token = randomUUID();
@@ -647,25 +858,100 @@ export class Store {
                 fail('WRITE_LOCKED', 'A writer lock exists. Confirm that its process has stopped before manually recovering it; locks are never stolen automatically.');
             throw error;
         }
-        const revision = hash(compiled.stream);
         let staging;
         let pointerTemp;
         try {
+            this.snapshot(projectId); // Recheck after acquiring the lock, before publishing anything.
             const current = this.exportStream(projectId);
+            if (current.stream && current.stream.schema_version !== '0.1' && current.stream.projection_version !== PROJECTION_VERSION)
+                fail('UPGRADE_REQUIRED', 'Run upgrade-plan and upgrade before writing this older projection.');
+            const requestDigest = incremental ? hash(input) : undefined;
+            // Audit is prepared before CURRENT; verify its event prefix is actually committed.
+            if (incremental) {
+                const audits = safePath(path.join(dir, 'audits'));
+                if (fs.existsSync(audits))
+                    for (const name of fs.readdirSync(audits).sort()) {
+                        const receipt = obj(readJSON(path.join(audits, name)), 'audit');
+                        if (receipt.request_id !== input.request_id)
+                            continue;
+                        if (receipt.request_digest !== requestDigest)
+                            fail('REQUEST_ID_REUSED', 'request_id already binds a different request, including its base revision and authorization.');
+                        if (typeof receipt.revision !== 'string' || !REVISION.test(receipt.revision))
+                            fail('CORRUPT_STORE', 'Invalid append receipt revision.');
+                        const submitted = readJSON(path.join(dir, 'revisions', receipt.revision, 'events.json'));
+                        if (hash(submitted) !== receipt.revision)
+                            fail('CORRUPT_STORE', 'Append receipt stream checksum mismatch.');
+                        if (current.stream && submitted.events.length <= current.stream.events.length && submitted.events.every((e, i) => canonical(e) === canonical(current.stream.events[i]))) {
+                            return { revision: current.revision, committed_revision: receipt.revision, changed: false };
+                        }
+                    }
+            }
+            if (incremental && input.base_revision !== current.revision)
+                this.revisionConflict(current.revision);
+            const newModern = incremental && !current.stream && input.events.some(e => 'recorded_at' in e);
+            const candidate = incremental ? { ...(current.stream ?? { schema_version: newModern ? '0.3' : '0.1', ...(newModern ? { projection_version: PROJECTION_VERSION } : {}), project_id: projectId }), events: [...(current.stream?.events ?? []), ...input.events] } : input.stream;
+            if (Buffer.byteLength(canonical(candidate), 'utf8') > STREAM_BYTES)
+                fail('STREAM_TOO_LARGE', `Cumulative canonical event stream exceeds ${STREAM_BYTES} bytes; existing Memory was retained.`);
+            const compiled = compile(candidate);
+            if (compiled.stream.schema_version !== '0.1' && !compiled.compiled.manifest.legacy_write_guard)
+                fail('UPGRADE_REQUIRED', 'The v0.2 stream needs a compatibility guard; upgrade it before publishing.');
+            if (compiled.stream.project_id !== projectId)
+                fail('PROJECT_MISMATCH', 'Stream does not belong to the selected project.');
+            if (compiled.stream.events.some(e => Date.parse(e.recorded_at ?? e.at) > Date.now()))
+                fail('FUTURE_EVENT', 'An event cannot be recorded in the future.');
+            const revision = hash(compiled.stream);
             if (current.revision === revision)
                 return { revision, changed: false };
             if (input.base_revision !== current.revision)
-                fail('STALE_REVISION', 'base_revision differs from CURRENT; export and review the latest stream before retrying.');
+                this.revisionConflict(current.revision);
             if (current.stream) {
+                if (compiled.stream.schema_version !== current.stream.schema_version || compiled.stream.projection_version !== current.stream.projection_version)
+                    fail('UPGRADE_REQUIRED', 'Use the upgrade operation to change Memory format or projection.');
                 if (compiled.stream.events.length < current.stream.events.length || current.stream.events.some((event, i) => canonical(event) !== canonical(compiled.stream.events[i])))
-                    fail('STREAM_NOT_APPEND_ONLY', 'The new stream must retain the exact committed event prefix.');
+                    fail('STREAM_NOT_APPEND_ONLY', 'The new stream must retain the canonical-content-equal committed event prefix; JSON whitespace and object key order may differ.');
             }
+            this.persistRevision(dir, compiled, token);
+            const auditsDir = safePath(path.join(dir, 'audits'));
+            fs.mkdirSync(auditsDir, { recursive: true });
+            writeJSON(path.join(auditsDir, `${token}.json`), { revision, base_revision: current.revision, authorization: input.authorization, recorded_at: new Date().toISOString(), ...(incremental ? { request_id: input.request_id, request_digest: requestDigest } : {}) });
+            flushDir(auditsDir);
+            pointerTemp = path.join(dir, `.CURRENT-${token}`);
+            writeFile(pointerTemp, `${revision}\n`);
+            this.beforeCommit?.();
+            fs.renameSync(pointerTemp, path.join(dir, 'CURRENT'));
+            pointerTemp = undefined;
+            flushDir(dir);
+            return { revision, changed: true };
+        }
+        finally {
+            if (staging && fs.existsSync(staging))
+                fs.rmSync(safePath(staging), { recursive: true });
+            if (pointerTemp && fs.existsSync(pointerTemp))
+                fs.unlinkSync(safePath(pointerTemp));
+            if (fs.existsSync(lock) && readJSON(lock).token === token)
+                fs.unlinkSync(lock);
+        }
+    }
+    persistRevision(dir, compiled, token) {
+        let staging;
+        try {
+            const revision = hash(compiled.stream);
             const revisions = safePath(path.join(dir, 'revisions'));
             fs.mkdirSync(revisions, { recursive: true });
             staging = path.join(revisions, `.staging-${token}`);
             fs.mkdirSync(staging);
             writeJSON(path.join(staging, 'events.json'), compiled.stream);
             writeJSON(path.join(staging, 'manifest.json'), envelope(compiled.compiled.manifest));
+            for (const name of ['questions', 'overview', 'discovery', 'continuity'])
+                if (compiled.compiled[name] !== undefined)
+                    writeJSON(path.join(staging, `${name}.json`), envelope(compiled.compiled[name]));
+            if (compiled.compiled.current_records) {
+                const recordsDir = path.join(staging, 'records');
+                fs.mkdirSync(recordsDir);
+                for (const r of compiled.compiled.current_records)
+                    writeJSON(path.join(recordsDir, `${r.id}.json`), envelope(r));
+                flushDir(recordsDir);
+            }
             const modulesDir = path.join(staging, 'modules');
             fs.mkdirSync(modulesDir);
             for (const memory of Object.values(compiled.compiled.modules)) {
@@ -686,6 +972,12 @@ export class Store {
                 const existing = readJSON(path.join(finalDir, 'events.json'));
                 if (hash(existing) !== revision || canonical(readEnvelope(path.join(finalDir, 'manifest.json'))) !== canonical(compiled.compiled.manifest))
                     fail('CORRUPT_STORE', 'An existing revision differs from its canonical stream or compiled manifest.');
+                for (const name of ['questions', 'overview', 'discovery', 'continuity'])
+                    if (compiled.compiled[name] !== undefined && canonical(readEnvelope(path.join(finalDir, `${name}.json`))) !== canonical(compiled.compiled[name]))
+                        fail('CORRUPT_STORE', 'Derived query index differs from events.');
+                for (const r of compiled.compiled.current_records ?? [])
+                    if (canonical(readEnvelope(path.join(finalDir, 'records', `${r.id}.json`))) !== canonical(r))
+                        fail('CORRUPT_STORE', 'Current record differs from events.');
                 for (const memory of Object.values(compiled.compiled.modules))
                     if (canonical(readEnvelope(path.join(finalDir, 'modules', memory.feature_id, `${memory.module_id}.json`))) !== canonical(memory))
                         fail('CORRUPT_STORE', 'An existing revision has a different compiled Module.');
@@ -700,28 +992,760 @@ export class Store {
                 staging = undefined;
             }
             flushDir(revisions);
-            const auditsDir = safePath(path.join(dir, 'audits'));
-            fs.mkdirSync(auditsDir, { recursive: true });
-            writeJSON(path.join(auditsDir, `${token}.json`), { revision, base_revision: current.revision, authorization: input.authorization, recorded_at: new Date().toISOString() });
-            flushDir(auditsDir);
-            pointerTemp = path.join(dir, `.CURRENT-${token}`);
-            writeFile(pointerTemp, `${revision}\n`);
-            this.beforeCommit?.();
-            fs.renameSync(pointerTemp, path.join(dir, 'CURRENT'));
-            pointerTemp = undefined;
-            flushDir(dir);
-            return { revision, changed: true };
         }
         finally {
             if (staging && fs.existsSync(staging))
                 fs.rmSync(safePath(staging), { recursive: true });
-            if (pointerTemp && fs.existsSync(pointerTemp))
-                fs.unlinkSync(safePath(pointerTemp));
-            if (fs.existsSync(lock) && readJSON(lock).token === token)
-                fs.unlinkSync(lock);
         }
     }
+    locked(projectId, registry, action) {
+        const token = randomUUID();
+        const acquired = [];
+        const locks = [...(registry ? [path.join(this.root, 'registry.lock')] : []), path.join(this.projectDir(projectId), 'writer.lock')];
+        try {
+            for (const lock of locks) {
+                try {
+                    writeJSON(lock, { token, pid: process.pid, created_at: new Date().toISOString() });
+                    acquired.push(lock);
+                }
+                catch (error) {
+                    if (error.code === 'EEXIST')
+                        fail(lock.endsWith('registry.lock') ? 'REGISTRY_LOCKED' : 'WRITE_LOCKED', 'Another operation holds the lock; locks are never stolen.');
+                    throw error;
+                }
+            }
+            return action();
+        }
+        finally {
+            for (const lock of acquired.reverse())
+                if (fs.existsSync(lock) && readJSON(lock).token === token)
+                    fs.unlinkSync(safePath(lock));
+        }
+    }
+    authorized(value, projectId, action) {
+        const a = obj(value, 'authorization');
+        fields(a, ['action', 'project_id', 'user_text', 'source_ref'], ['action', 'project_id', 'user_text', 'source_ref'], 'authorization');
+        if (a.action !== action || a.project_id !== projectId)
+            fail('INVALID_AUTHORIZATION', `Authorization must bind ${action} to this project.`);
+        str(a.user_text, 'authorization.user_text');
+        source(a.source_ref, 'authorization.source_ref');
+        matchAuthorizationQuote(a);
+    }
+    atomicJSON(target, value) {
+        const temp = `${target}.${randomUUID()}.tmp`;
+        try {
+            writeJSON(temp, value);
+            fs.renameSync(temp, safePath(target));
+            flushDir(path.dirname(target));
+        }
+        finally {
+            if (fs.existsSync(temp))
+                fs.unlinkSync(safePath(temp));
+        }
+    }
+    switchRevision(projectId, revision) {
+        const dir = this.projectDir(projectId);
+        const temp = path.join(dir, `.CURRENT-${randomUUID()}`);
+        try {
+            writeFile(temp, `${revision}\n`);
+            this.beforeCommit?.();
+            fs.renameSync(temp, safePath(path.join(dir, 'CURRENT')));
+            flushDir(dir);
+        }
+        finally {
+            if (fs.existsSync(temp))
+                fs.unlinkSync(safePath(temp));
+        }
+    }
+    loadRevision(projectId, revision) {
+        const dir = path.join(this.projectDir(projectId), 'revisions', revision);
+        const stream = readJSON(path.join(dir, 'events.json'));
+        const manifest = readEnvelope(path.join(dir, 'manifest.json'));
+        if (!['0.1', '0.2', '0.3'].includes(stream.schema_version) || !['0.1', '0.2', '0.3'].includes(manifest.schema_version))
+            fail('UNSUPPORTED_SCHEMA', 'Unknown Memory format; no migration rule is available.');
+        if (hash(stream) !== revision || stream.project_id !== projectId || manifest.project_id !== projectId || manifest.schema_version !== stream.schema_version || manifest.projection_version !== stream.projection_version)
+            fail('CORRUPT_STORE', 'Revision stream, manifest, checksum or project mismatch.');
+        if (stream.schema_version !== '0.1' && !READABLE_PROJECTIONS.includes(stream.projection_version ?? ''))
+            fail('UNSUPPORTED_PROJECTION', 'Unknown projection version; use a compatible release.');
+        return { stream, manifest };
+    }
+    verifyRevision(projectId, revision, stream) {
+        const compiled = compile(stream);
+        const dir = path.join(this.projectDir(projectId), 'revisions', revision);
+        if (canonical(readEnvelope(path.join(dir, 'manifest.json'))) !== canonical(compiled.compiled.manifest))
+            fail('CORRUPT_STORE', 'Stored manifest differs from the event-derived view.');
+        for (const name of ['questions', 'overview', 'discovery', 'continuity'])
+            if (compiled.compiled[name] !== undefined && canonical(readEnvelope(path.join(dir, `${name}.json`))) !== canonical(compiled.compiled[name]))
+                fail('CORRUPT_STORE', 'Derived query index differs from events.');
+        for (const r of compiled.compiled.current_records ?? [])
+            if (canonical(readEnvelope(path.join(dir, 'records', `${r.id}.json`))) !== canonical(r))
+                fail('CORRUPT_STORE', 'Current record differs from events.');
+        for (const m of Object.values(compiled.compiled.modules))
+            if (canonical(readEnvelope(path.join(dir, 'modules', m.feature_id, `${m.module_id}.json`))) !== canonical(m))
+                fail('CORRUPT_STORE', 'Stored Module differs from the event-derived view.');
+        for (const [id, versions] of compiled.history)
+            if (canonical(readEnvelope(path.join(dir, 'history', `${id}.json`))) !== canonical(versions))
+                fail('CORRUPT_STORE', 'Stored history differs from the event-derived view.');
+    }
+    cliEntry() {
+        const entry = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './cli.ts' : './cli.js', import.meta.url));
+        return { cli_version: CLI_VERSION, cli_path: comparablePath(entry) };
+    }
+    confirmEntry(value, savedPolicy = false) {
+        const expected = this.cliEntry();
+        if (!value)
+            throw new RelayError('ENTRY_CONFIRMATION_REQUIRED', 'First switch the Agent/Skill entry to the new installation, verify its version, then supply entry_confirmation with a real source.', { required_entry: expected });
+        const entry = obj(value, 'entry_confirmation');
+        fields(entry, ['cli_version', 'cli_path', 'source_ref'], ['cli_version', 'cli_path', 'source_ref'], 'entry_confirmation');
+        source(entry.source_ref, 'entry_confirmation.source_ref');
+        str(entry.source_ref.quote, 'entry confirmation quote', 20000);
+        const version = str(entry.cli_version, 'cli_version', 40);
+        const location = str(entry.cli_path, 'cli_path', 4000);
+        const samePath = path.isAbsolute(location) && (process.platform === 'win32'
+            ? comparablePath(safePath(location)).toLowerCase() === expected.cli_path.toLowerCase()
+            : location === expected.cli_path);
+        const versionOK = /^\d+\.\d+\.\d+$/.test(version) && (savedPolicy ? compareVersions(version, '0.2.2') >= 0 && compareVersions(version, CLI_VERSION) <= 0 : version === CLI_VERSION);
+        if (!samePath || !versionOK)
+            throw new RelayError('ENTRY_NOT_CONFIRMED', 'Confirmation does not match this CLI installation. Switch the usual Agent/Skill entry and verify again.', { required_entry: expected });
+        return entry;
+    }
+    compatibility(projectId) {
+        this.project(projectId);
+        const revision = this.current(projectId);
+        const manifest = revision ? readEnvelope(path.join(this.projectDir(projectId), 'revisions', revision, 'manifest.json')) : null;
+        if (manifest && (!['0.1', '0.2', '0.3'].includes(manifest.schema_version)))
+            fail('UNSUPPORTED_SCHEMA', 'Unknown Memory format.');
+        if (manifest && manifest.project_id !== projectId)
+            fail('CORRUPT_STORE', 'Manifest project mismatch.');
+        if (manifest && manifest.schema_version !== '0.1' && !READABLE_PROJECTIONS.includes(manifest.projection_version ?? ''))
+            fail('UNSUPPORTED_PROJECTION', 'Unknown projection version.');
+        const needsUpgrade = !!manifest && (manifest.schema_version !== '0.3' || manifest.projection_version !== PROJECTION_VERSION || !manifest.legacy_write_guard);
+        const dir = this.projectDir(projectId);
+        const policyPath = path.join(dir, 'upgrade-policy.json');
+        const pausePath = path.join(dir, 'upgrade-pause.json');
+        const policy = fs.existsSync(safePath(policyPath)) ? obj(readEnvelope(policyPath), 'upgrade policy') : null;
+        if (policy) {
+            this.authorized(policy.authorization, projectId, 'configure_upgrade');
+            if (typeof policy.automatic !== 'boolean')
+                fail('CORRUPT_STORE', 'Invalid automatic upgrade policy.');
+        }
+        const paused = fs.existsSync(safePath(pausePath));
+        if (paused)
+            readEnvelope(pausePath);
+        return { revision, memory_schema: manifest?.schema_version ?? null, projection_version: manifest?.projection_version ?? null, target_schema: '0.3', target_projection: PROJECTION_VERSION, upgrade_required: needsUpgrade, automatic: policy?.automatic === true, entry_confirmation_present: !!policy?.entry_confirmation, required_entry: this.cliEntry(), paused, read_only: true };
+    }
+    configureUpgrade(projectId, request) {
+        this.project(projectId);
+        const r = obj(request, 'upgrade policy');
+        fields(r, ['automatic', 'authorization', 'entry_confirmation'], ['automatic', 'authorization'], 'policy');
+        if (typeof r.automatic !== 'boolean')
+            fail('INVALID_DATA', 'automatic must be boolean.');
+        this.authorized(r.authorization, projectId, 'configure_upgrade');
+        if (r.automatic === true || r.entry_confirmation !== undefined)
+            this.confirmEntry(r.entry_confirmation);
+        return this.locked(projectId, false, () => {
+            this.project(projectId);
+            this.compatibility(projectId);
+            this.atomicJSON(path.join(this.projectDir(projectId), 'upgrade-policy.json'), envelope({ ...r, updated_at: new Date().toISOString() }));
+            const pause = safePath(path.join(this.projectDir(projectId), 'upgrade-pause.json'));
+            if (r.automatic && fs.existsSync(pause)) {
+                fs.unlinkSync(pause);
+                flushDir(this.projectDir(projectId));
+            }
+            return { project_id: projectId, automatic: r.automatic, memory_written: false };
+        });
+    }
+    ensureReady(projectId) {
+        const c = this.compatibility(projectId);
+        if (!c.automatic || c.paused)
+            return { ...c, upgraded: false, memory_written: false };
+        const policy = readEnvelope(path.join(this.projectDir(projectId), 'upgrade-policy.json'));
+        this.confirmEntry(policy.entry_confirmation, true);
+        if (!c.upgrade_required)
+            return { ...c, upgraded: false, memory_written: false };
+        const p = this.planUpgrade(projectId);
+        const result = this.upgradeWithAuthorization(projectId, { base_revision: p.base_revision, plan_id: p.plan_id, authorization: policy.authorization, entry_confirmation: policy.entry_confirmation }, true);
+        return { ...this.compatibility(projectId), upgraded: result.changed, read_only: !result.changed, memory_written: result.changed, backup_id: result.backup_id };
+    }
+    upgradeCandidate(projectId) {
+        const revision = this.current(projectId);
+        if (!revision)
+            fail('NO_MEMORY', 'No committed Memory needs migration.');
+        const previous = this.loadRevision(projectId, revision);
+        const guard = { id: `compatibility-${hash({ projectId, revision }).slice(0, 40)}`, type: 'compatibility_guard', minimum_cli_version: PROJECTION_MIN_CLI_VERSION, source_ref: { uri: 'relay:compatibility', anchor: `original-revision:${revision}` } };
+        const needsGuard = !previous.stream.events.some(e => e.type === 'compatibility_guard');
+        const stream = { ...previous.stream, schema_version: '0.3', projection_version: PROJECTION_VERSION, events: [...previous.stream.events, ...(needsGuard ? [guard] : [])] };
+        if (Buffer.byteLength(canonical(stream), 'utf8') > STREAM_BYTES)
+            fail('STREAM_TOO_LARGE', 'Migration metadata would exceed cumulative capacity; old Memory is retained.');
+        const compiled = compile(stream);
+        if (canonical(compiled.compiled.manifest.active_requirements.map(({ id, feature_id, module_id }) => ({ id, feature_id, module_id }))) !== canonical(previous.manifest.active_requirements.map(({ id, feature_id, module_id }) => ({ id, feature_id, module_id }))))
+            fail('MIGRATION_INVARIANT', 'Migration would change active CR IDs or scopes.');
+        this.verifyRevision(projectId, revision, previous.stream);
+        return { revision, previous, compiled, guard_event_id: needsGuard ? guard.id : null };
+    }
+    planUpgrade(projectId) {
+        this.project(projectId);
+        const { revision, previous, compiled } = this.upgradeCandidate(projectId);
+        const target = hash(compiled.stream);
+        const plan = { project_id: projectId, base_revision: revision, target_revision: target, from_schema: previous.stream.schema_version, to_schema: '0.3', projection_version: PROJECTION_VERSION, events: compiled.stream.events.length, current_requirements: compiled.compiled.manifest.active_requirements.length, unknown_effective_dates: Object.values(compiled.compiled.modules).flatMap(m => m.requirements).filter(r => r.effective_at === null).length, old_event_content_preserved: true, source_uris_preserved: true, required_entry: this.cliEntry(), entry_confirmation_required: true, instructions: ['First switch the Agent/Skill entry to this CLI path and verify its version.', 'Confirm that no other Agent continues using an old installation.'], changed: target !== revision, identity_mapping: { total: compiled.compiled.manifest.requirement_versions.length, sample: compiled.compiled.manifest.requirement_versions.slice(0, 3), derivation: 'explicit replacement chains only' }, lifecycle: { total: Object.values(compiled.compiled.modules).reduce((n, m) => n + (m.lifecycle?.items.length ?? 0), 0), pending: Object.values(compiled.compiled.modules).flatMap(m => m.lifecycle?.items ?? []).filter(i => i.status === 'needs_review').length, follow_up: 'Use reviews with an explicit Feature/Module after migration.' } };
+        return { ...plan, plan_id: hash(plan), memory_written: false };
+    }
+    upgrade(projectId, request) { return this.upgradeWithAuthorization(projectId, request, false); }
+    upgradeWithAuthorization(projectId, request, automatic) {
+        this.project(projectId);
+        const r = obj(request, 'upgrade');
+        fields(r, ['base_revision', 'plan_id', 'authorization', 'entry_confirmation'], ['base_revision', 'plan_id', 'authorization'], 'upgrade');
+        this.authorized(r.authorization, projectId, automatic ? 'configure_upgrade' : 'upgrade_memory');
+        this.confirmEntry(r.entry_confirmation, automatic);
+        if (typeof r.plan_id !== 'string' || !REVISION.test(r.plan_id))
+            fail('STALE_PLAN', 'plan_id must be the SHA-256 from upgrade-plan.');
+        return this.locked(projectId, false, () => {
+            this.project(projectId);
+            if (automatic) {
+                const policy = readEnvelope(path.join(this.projectDir(projectId), 'upgrade-policy.json'));
+                if (!policy.automatic || canonical(policy.authorization) !== canonical(r.authorization))
+                    fail('STALE_POLICY', 'Upgrade policy changed; retry preflight.');
+            }
+            const receiptPath = safePath(path.join(this.projectDir(projectId), 'backups', `upgrade-${r.plan_id}.json`));
+            if (fs.existsSync(receiptPath)) {
+                const receipt = obj(readEnvelope(receiptPath), 'upgrade receipt');
+                if (receipt.kind === 'upgrade' && receipt.project_id === projectId && receipt.plan_id === r.plan_id && receipt.before_revision === r.base_revision && receipt.after_revision === this.current(projectId) && canonical(receipt.authorization) === canonical(r.authorization)) {
+                    const target = this.loadRevision(projectId, receipt.after_revision);
+                    this.verifyRevision(projectId, receipt.after_revision, target.stream);
+                    return { revision: receipt.after_revision, changed: false, backup_id: `upgrade-${r.plan_id}` };
+                }
+            }
+            const plan = this.planUpgrade(projectId);
+            if (r.base_revision !== plan.base_revision)
+                this.revisionConflict(plan.base_revision);
+            if (r.plan_id !== plan.plan_id)
+                fail('STALE_PLAN', 'Upgrade preview changed; run upgrade-plan again.');
+            if (!plan.changed) {
+                const pause = safePath(path.join(this.projectDir(projectId), 'upgrade-pause.json'));
+                if (fs.existsSync(pause)) {
+                    fs.unlinkSync(pause);
+                    flushDir(this.projectDir(projectId));
+                }
+                return { revision: plan.base_revision, changed: false, backup_id: null };
+            }
+            const { compiled, guard_event_id } = this.upgradeCandidate(projectId);
+            const dir = this.projectDir(projectId);
+            const backupId = `upgrade-${plan.plan_id}`;
+            const backupDir = safePath(path.join(dir, 'backups'));
+            fs.mkdirSync(backupDir, { recursive: true });
+            const backupPath = path.join(backupDir, `${backupId}.json`);
+            // Immutable source revision is the retained backup; this durable receipt pins its exact hash.
+            if (!fs.existsSync(backupPath)) {
+                writeJSON(backupPath, envelope({ kind: 'upgrade', project_id: projectId, before_revision: plan.base_revision, after_revision: plan.target_revision, plan_id: plan.plan_id, guard_event_id, recorded_at: new Date().toISOString(), authorization: r.authorization, entry_confirmation: r.entry_confirmation }));
+                flushDir(backupDir);
+            }
+            else {
+                const b = readEnvelope(backupPath);
+                if (b.before_revision !== plan.base_revision || b.after_revision !== plan.target_revision)
+                    fail('CORRUPT_STORE', 'Backup does not match migration.');
+            }
+            this.persistRevision(dir, compiled, randomUUID());
+            this.switchRevision(projectId, plan.target_revision);
+            const pause = safePath(path.join(dir, 'upgrade-pause.json'));
+            if (fs.existsSync(pause)) {
+                fs.unlinkSync(pause);
+                flushDir(dir);
+            }
+            return { revision: plan.target_revision, changed: true, backup_id: backupId };
+        });
+    }
+    rollbackUpgrade(projectId, request) {
+        this.project(projectId);
+        const r = obj(request, 'rollback');
+        fields(r, ['backup_id', 'base_revision', 'authorization'], ['backup_id', 'base_revision', 'authorization'], 'rollback');
+        this.authorized(r.authorization, projectId, 'rollback_upgrade');
+        const backupId = validId(r.backup_id, 'backup_id');
+        return this.locked(projectId, false, () => {
+            this.project(projectId);
+            const b = obj(readEnvelope(path.join(this.projectDir(projectId), 'backups', `${backupId}.json`)), 'backup');
+            if (b.kind !== 'upgrade' || b.project_id !== projectId || typeof b.before_revision !== 'string' || !REVISION.test(b.before_revision) || typeof b.after_revision !== 'string' || !REVISION.test(b.after_revision))
+                fail('CORRUPT_STORE', 'Invalid migration backup.');
+            const revision = this.current(projectId);
+            if (r.base_revision !== revision)
+                this.revisionConflict(revision);
+            if (revision !== b.after_revision)
+                fail('ROLLBACK_HAS_NEW_WRITES', 'CURRENT changed after migration. Keep the newer Memory; direct rollback could discard progress.');
+            const old = this.loadRevision(projectId, b.before_revision);
+            const current = this.loadRevision(projectId, b.after_revision);
+            this.verifyRevision(projectId, b.before_revision, old.stream);
+            this.verifyRevision(projectId, b.after_revision, current.stream);
+            const extra = current.stream.events.slice(old.stream.events.length);
+            if (canonical(old.stream.events) !== canonical(current.stream.events.slice(0, old.stream.events.length)) || (extra.length && !(extra.length === 1 && extra[0].type === 'compatibility_guard' && extra[0].id === b.guard_event_id)))
+                fail('ROLLBACK_HAS_NEW_WRITES', 'Rollback would discard or change business events.');
+            this.atomicJSON(path.join(this.projectDir(projectId), 'upgrade-pause.json'), envelope({ revision: b.before_revision, backup_id: backupId, authorization: r.authorization }));
+            this.switchRevision(projectId, b.before_revision);
+            return { revision: b.before_revision, changed: true, automatic_upgrade_paused: true };
+        });
+    }
+    changeData(projectId, request) {
+        this.project(projectId);
+        const input = obj(request, 'change plan');
+        fields(input, ['change', 'cursor', 'max_bytes'], ['change'], 'change plan');
+        if (this.compatibility(projectId).upgrade_required)
+            fail('UPGRADE_REQUIRED', 'Switch CLI entry and upgrade before lifecycle changes.');
+        const current = this.exportStream(projectId);
+        if (!current.stream || !current.revision)
+            fail('NO_MEMORY', 'No committed Memory.');
+        const before = compile(current.stream), c = obj(input.change, 'change');
+        const operation = str(c.operation, 'operation');
+        source(c.source_ref, 'change.source_ref');
+        const common = { id: `change-${hash({ revision: current.revision, change: c }).slice(0, 40)}`, recorded_at: new Date().toISOString(), source_ref: c.source_ref };
+        let event;
+        if (operation === 'amend_routing' || operation === 'revise_requirement') {
+            fields(c, ['operation', 'requirement_key', 'expected_version_id', 'patch', 'reason', 'source_ref'], ['operation', 'requirement_key', 'expected_version_id', 'patch', 'reason', 'source_ref'], 'change');
+            str(c.reason, 'reason', 4000);
+            const key = validId(c.requirement_key, 'requirement_key');
+            const row = before.compiled.manifest.active_requirements.find(r => r.requirement_key === key);
+            if (!row || row.id !== c.expected_version_id)
+                fail('STALE_REQUIREMENT', 'Key and expected current version must match this project.');
+            const old = before.compiled.modules[moduleKey(row.feature_id, row.module_id)].requirements.find(r => r.id === row.id);
+            const patch = obj(c.patch, 'patch');
+            if (operation === 'amend_routing') {
+                fields(patch, ['concept_groups', 'min_groups'], ['concept_groups', 'min_groups'], 'routing patch');
+                event = { ...common, type: 'amend_requirement_routing', requirement_id: old.id, expected_routing_digest: routingDigest(old), ...patch, reason: c.reason };
+            }
+            else {
+                fields(patch, ['statement', 'acceptance', 'authority', 'source_ref', 'concept_groups', 'min_groups', 'effective_at', 'effective_source_ref'], ['statement', 'acceptance', 'authority', 'source_ref', 'effective_at'], 'requirement patch');
+                const { requirement_key: _key, version_number: _version, effective_source_ref: _time, ...base } = old;
+                event = { ...common, type: 'replace_requirement', replaces: old.id, change_reason: c.reason, requirement: { ...base, ...patch, id: `cr-${hash({ revision: current.revision, change: c }).slice(0, 40)}` } };
+            }
+        }
+        else {
+            const allowed = ['record_requirement_relation', 'review_requirement_relation', 'retire_requirement_relation', 'review_prior_work', 'review_association', 'record_question', 'transition_question'];
+            if (!allowed.includes(operation))
+                fail('INVALID_EVENT', 'Unsupported change operation.');
+            for (const field of ['id', 'type', 'recorded_at', 'at'])
+                if (field in c)
+                    fail('INVALID_DATA', `${field} is generated by change-prepare, not accepted in change.`);
+            const { operation: _operation, ...payload } = c;
+            event = { ...payload, ...common, type: operation };
+        }
+        const candidate = { ...current.stream, events: [...current.stream.events, event] };
+        if (Buffer.byteLength(canonical(candidate), 'utf8') > STREAM_BYTES)
+            fail('STREAM_TOO_LARGE', 'Change exceeds cumulative event capacity; Memory was retained.');
+        const after = compile(candidate);
+        const oldItems = new Map(Object.values(before.compiled.modules).flatMap(m => m.lifecycle?.items ?? []).map(i => [i.id, canonical(i)]));
+        const afterItems = Object.values(after.compiled.modules).flatMap(m => m.lifecycle?.items ?? []);
+        const impacts = afterItems.filter(i => oldItems.get(i.id) !== canonical(i));
+        const afterIds = new Set(afterItems.map(i => i.id)), removed = [...oldItems.keys()].filter(id => !afterIds.has(id));
+        const oldQuestions = new Map((before.compiled.questions ?? []).map(q => [q.id, canonical(q)]));
+        const questionImpacts = (after.compiled.questions ?? []).filter(q => oldQuestions.get(q.id) !== canonical(q)).map(q => ({ id: q.id, status: q.status, version_changed: q.version_changed, current_version_id: q.current_version_id }));
+        const planId = hash({ projectId, revision: current.revision, change: c });
+        const result = this.lifecyclePage(impacts, { project_id: projectId, base_revision: current.revision, plan_id: planId, operation, question_impacts: { total: questionImpacts.length, sample: questionImpacts.slice(0, 3) }, change_summary: { requirement_key: c.requirement_key ?? null, expected_version_id: c.expected_version_id ?? null, record_id: c.record_id ?? c.state_id ?? c.relation_id ?? null, changed_fields: c.patch ? Object.keys(obj(c.patch, 'patch')) : [], source_ref: { uri: c.source_ref.uri, anchor: c.source_ref.anchor } }, removed_items: { total: removed.length, sample: removed.slice(0, 3) }, new_version_id: event.type === 'replace_requirement' ? event.requirement.id : null, default_policy: 'needs_review', verification_inherited: false, memory_written: false }, input, planId);
+        return { plan: result, event, current, planId };
+    }
+    planChange(projectId, request) { return this.changeData(projectId, request).plan; }
+    prepareChange(projectId, request) {
+        const input = obj(request, 'change prepare');
+        fields(input, ['change', 'request_id', 'base_revision', 'plan_id', 'authorization'], ['change', 'request_id', 'base_revision', 'plan_id', 'authorization'], 'change prepare');
+        const requestId = validId(input.request_id, 'request_id');
+        this.authorized(input.authorization, projectId, 'write_memory');
+        const { event, current, planId } = this.changeData(projectId, { change: input.change });
+        if (input.base_revision !== current.revision)
+            this.revisionConflict(current.revision);
+        if (input.plan_id !== planId)
+            fail('STALE_PLAN', 'Change or Memory differs from preview; rerun change-plan.');
+        return { request_id: requestId, base_revision: current.revision, authorization: input.authorization, events: [event] };
+    }
+    lifecyclePage(items, summary, input, key) {
+        const budget = input.max_bytes ?? 16384;
+        if (!Number.isSafeInteger(budget) || budget < 512 || budget > 65536)
+            fail('INVALID_BUDGET', 'max_bytes must be 512–65536.');
+        let offset = 0;
+        if (input.cursor !== undefined) {
+            const cursor = str(input.cursor, 'cursor', 512);
+            let decoded;
+            try {
+                decoded = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+            }
+            catch {
+                fail('INVALID_CURSOR', 'Malformed lifecycle cursor.');
+            }
+            if (decoded.key !== key || !Number.isSafeInteger(decoded.offset) || decoded.offset < 0 || decoded.offset >= items.length)
+                fail('INVALID_CURSOR', 'Cursor belongs to another revision, plan or filter. Restart the query.');
+            offset = decoded.offset;
+        }
+        const compact = (i) => ({ ...i, source_ref: { uri: i.source_ref.uri, anchor: i.source_ref.anchor }, ...(i.review_source_ref ? { review_source_ref: { uri: i.review_source_ref.uri, anchor: i.review_source_ref.anchor } } : {}) });
+        const selected = items.slice(offset, offset + 20).map(compact);
+        const make = () => ({ ...summary, total: items.length, pending: items.filter(i => i.status === 'needs_review').length, items: selected, next_cursor: offset + selected.length < items.length ? Buffer.from(JSON.stringify({ key, offset: offset + selected.length })).toString('base64url') : null });
+        while (Buffer.byteLength(JSON.stringify(make())) > budget && selected.length)
+            selected.pop();
+        const result = make();
+        if ((!selected.length && offset < items.length) || Buffer.byteLength(JSON.stringify(result)) > budget)
+            fail('BUDGET_TOO_SMALL', 'A lifecycle item cannot fit this budget; increase max_bytes.');
+        return result;
+    }
+    reviews(projectId, request) {
+        const input = obj(request, 'reviews');
+        fields(input, ['feature_id', 'module_id', 'requirement_key', 'kind', 'cursor', 'max_bytes'], ['feature_id', 'module_id'], 'reviews');
+        const feature = validId(input.feature_id, 'feature_id'), module = validId(input.module_id, 'module_id');
+        if (input.kind !== undefined)
+            member(input.kind, ['prior_work', 'association', 'relation', 'text_reference'], 'kind');
+        const snapshot = this.snapshot(projectId);
+        if (snapshot.manifest?.schema_version !== '0.3')
+            fail('UPGRADE_REQUIRED', 'Lifecycle reviews require Memory 0.3.');
+        if (!snapshot.manifest.features.some(f => f.id === feature && f.modules.some(m => m.id === module)))
+            fail('INVALID_SCOPE', 'Unknown review scope.');
+        if (input.requirement_key !== undefined && !snapshot.manifest.active_requirements.some(r => r.requirement_key === input.requirement_key && r.feature_id === feature && r.module_id === module))
+            fail('INVALID_REFERENCE', 'Requirement key is outside this current scope.');
+        const memory = snapshot.readModule(feature, module), items = (memory.lifecycle?.items ?? []).filter(i => (!input.kind || i.kind === input.kind) && (!input.requirement_key || i.requirement_key === input.requirement_key));
+        const key = hash({ projectId, revision: snapshot.revision, feature, module, kind: input.kind ?? null, requirement_key: input.requirement_key ?? null });
+        return this.lifecyclePage(items, { project_id: projectId, revision: snapshot.revision, feature_id: feature, module_id: module, reads: snapshot.reads }, input, key);
+    }
+    queryIndex(projectId, name) {
+        const snapshot = this.snapshot(projectId);
+        if (snapshot.manifest?.projection_version !== PROJECTION_VERSION)
+            fail('UPGRADE_REQUIRED', 'Upgrade to the current projection before questions/overview.');
+        const file = path.join(this.projectDir(projectId), 'revisions', snapshot.revision, `${name}.json`);
+        snapshot.reads.push(file);
+        return { snapshot, data: readEnvelope(file) };
+    }
+    questions(projectId, request) {
+        const input = obj(request, 'questions');
+        fields(input, ['feature_id', 'module_id', 'requirement_key', 'status', 'cursor', 'max_bytes'], [], 'questions');
+        for (const k of ['feature_id', 'module_id', 'requirement_key'])
+            if (k in input)
+                validId(input[k], k);
+        const status = input.status ?? 'open';
+        member(status, ['open', 'resolved', 'dismissed', 'all', 'attention'], 'status');
+        const { snapshot, data } = this.queryIndex(projectId, 'questions'), manifest = snapshot.manifest;
+        if (!Array.isArray(data) || data.some(q => !q || q.project_id !== projectId))
+            fail('CORRUPT_STORE', 'Question index project mismatch.');
+        if (input.module_id && !input.feature_id)
+            fail('INVALID_SCOPE', 'Module requires Feature.');
+        if (input.feature_id && !manifest.features.some(f => f.id === input.feature_id && (!input.module_id || f.modules.some(m => m.id === input.module_id))))
+            fail('INVALID_SCOPE', 'Unknown question query scope.');
+        if (input.requirement_key && !manifest.active_requirements.some(r => r.requirement_key === input.requirement_key && (!input.feature_id || r.feature_id === input.feature_id) && (!input.module_id || r.module_id === input.module_id)))
+            fail('INVALID_REFERENCE', 'Key is outside query scope.');
+        const selected = input.requirement_key ? manifest.active_requirements.find(r => r.requirement_key === input.requirement_key) : undefined;
+        const rows = data.filter(q => (!input.feature_id || q.feature_id === null || q.feature_id === input.feature_id) && (!input.module_id || q.module_id === null || q.module_id === input.module_id) &&
+            (!selected || relevantQuestion(q, selected.feature_id, selected.module_id, selected.requirement_key)) &&
+            (status === 'all' || (status === 'attention' ? (q.status === 'open' || q.version_changed) : q.status === status))).map(questionSummary);
+        const key = hash({ projectId, revision: snapshot.revision, feature: input.feature_id ?? null, module: input.module_id ?? null, key: input.requirement_key ?? null, status });
+        return boundedPage(rows, { project_id: projectId, revision: snapshot.revision, status, reads: snapshot.reads }, input, key);
+    }
+    overview(projectId, request) {
+        const input = obj(request, 'overview');
+        fields(input, ['feature_id', 'module_id', 'as_of', 'cursor', 'max_bytes'], [], 'overview');
+        for (const k of ['feature_id', 'module_id'])
+            if (k in input)
+                validId(input[k], k);
+        const { snapshot, data } = this.queryIndex(projectId, 'overview');
+        const index = data;
+        if (index.project_id !== projectId || index.schema_version !== '0.1')
+            fail('CORRUPT_STORE', 'Overview project or schema mismatch.');
+        return queryOverview(index, snapshot.revision, input, snapshot.reads);
+    }
+    memoryReader(projectId) {
+        const { snapshot, data } = this.queryIndex(projectId, 'discovery'), index = data;
+        if (index.project_id !== projectId || index.schema_version !== '0.1' || !Array.isArray(index.rows))
+            fail('CORRUPT_STORE', 'Invalid discovery index.');
+        const read = (id) => { validId(id, 'record_id'); const row = index.rows.find(r => r.id === id); if (!row)
+            fail('RECORD_NOT_FOUND', `No current record ${id}.`); const file = path.join(this.projectDir(projectId), 'revisions', snapshot.revision, 'records', `${id}.json`); snapshot.reads.push(file); const record = readEnvelope(file); if (record.id !== id || record.version !== row.version || record.kind !== row.kind || record.lifecycle !== row.lifecycle)
+            fail('CORRUPT_STORE', 'Current record and discovery index differ.'); return record; };
+        return { snapshot, index, read };
+    }
+    discover(projectId, input) { const { snapshot, index } = this.memoryReader(projectId); return discoverMemory(index, snapshot.revision, input, snapshot.reads); }
+    records(projectId, request) {
+        const input = obj(request, 'records');
+        fields(input, ['ids', 'max_bytes', 'cursor'], ['ids'], 'records');
+        const selected = ids(input.ids, 'ids', 100);
+        const { snapshot, index, read } = this.memoryReader(projectId);
+        const missing = selected.filter(id => !index.rows.some(r => r.id === id));
+        const rows = selected.filter(id => !missing.includes(id)).map(read);
+        return boundedPage(rows, { schema_version: '0.1', project_id: projectId, revision: snapshot.revision, missing, reads: snapshot.reads }, { ...input, max_bytes: input.max_bytes ?? 20000 }, hash({ revision: snapshot.revision, ids: selected }));
+    }
+    sessionReview(projectId, input) {
+        const { snapshot, index } = this.memoryReader(projectId);
+        return planSessionReview(snapshot.project, { revision: snapshot.revision, rows: index.rows }, input);
+    }
+    prepareSessionReview(projectId, input, withdraw = false) {
+        const { snapshot, index } = this.memoryReader(projectId);
+        const memory = { revision: snapshot.revision, rows: index.rows };
+        const request = withdraw ? prepareReviewWithdrawal(memory, input) : prepareReviewChange(snapshot.project, memory, input);
+        return this.prepare(projectId, request);
+    }
+    tasks(projectId, request) {
+        const input = obj(request, 'tasks');
+        fields(input, ['status', 'cursor', 'max_bytes'], [], 'tasks');
+        if (input.status !== undefined)
+            member(input.status, ['active', 'paused', 'completed', 'all'], 'status');
+        const { snapshot, index } = this.memoryReader(projectId);
+        const file = path.join(this.projectDir(projectId), 'revisions', snapshot.revision, 'continuity.json');
+        const continuity = readEnvelope(file);
+        snapshot.reads.push(file);
+        const rows = index.rows.filter(r => r.kind === 'task' && r.lifecycle === 'active' && (input.status === 'all' || (input.status ? r.status === input.status : r.status !== 'completed'))).map(candidate);
+        return boundedPage(rows, { schema_version: '0.1', project_id: projectId, revision: snapshot.revision, active_task_id: continuity.active_task_id, reads: snapshot.reads }, input, hash({ revision: snapshot.revision, status: input.status ?? 'unfinished' }));
+    }
+    resume(projectId, input) {
+        const { snapshot, index, read } = this.memoryReader(projectId), file = path.join(this.projectDir(projectId), 'revisions', snapshot.revision, 'continuity.json');
+        snapshot.reads.push(file);
+        const continuity = readEnvelope(file);
+        if (continuity.project_id !== projectId || continuity.schema_version !== '0.1')
+            fail('CORRUPT_STORE', 'Invalid continuity index.');
+        return resumeMemory(input, { project_id: projectId, revision: snapshot.revision, workspace: snapshot.project.workspace, manifest: snapshot.manifest, index, continuity, read, reads: snapshot.reads });
+    }
+    prepare(projectId, request) {
+        const input = obj(request, 'prepare');
+        fields(input, ['request_id', 'base_revision', 'authorization', 'changes', 'capture_code_baselines'], ['request_id', 'base_revision', 'authorization', 'changes'], 'prepare');
+        validId(input.request_id, 'request_id');
+        if (input.capture_code_baselines !== undefined && typeof input.capture_code_baselines !== 'boolean')
+            fail('INVALID_DATA', 'capture_code_baselines must be boolean.');
+        const project = this.project(projectId), current = this.exportStream(projectId);
+        if (current.revision !== input.base_revision)
+            this.revisionConflict(current.revision);
+        if (current.stream && current.stream.projection_version !== PROJECTION_VERSION)
+            fail('UPGRADE_REQUIRED', 'Upgrade before preparing current Memory.');
+        const auth = structuredClone(obj(input.authorization, 'authorization'));
+        fields(auth, ['action', 'project_id', 'user_text', 'source_ref'], ['action', 'project_id', 'source_ref'], 'authorization');
+        if (auth.user_text === undefined)
+            auth.user_text = obj(auth.source_ref, 'authorization.source_ref').quote;
+        source(auth.source_ref, 'source_ref');
+        str(auth.user_text, 'user_text');
+        if (auth.action !== 'write_memory' || auth.project_id !== projectId)
+            fail('INVALID_AUTHORIZATION', 'Explicit write_memory authorization for this project is required.');
+        matchAuthorizationQuote(auth);
+        const at = new Date().toISOString(), changes = arr(input.changes, 'changes', 100);
+        if (!changes.length)
+            fail('INVALID_DATA', 'At least one change is required.');
+        const events = changes.map((value, i) => {
+            const change = structuredClone(obj(value, 'change'));
+            if (['id', 'recorded_at', 'at'].some(k => k in change))
+                fail('INVALID_DATA', 'prepare generates event IDs and recorded_at; supply actual observed/effective dates inside records only.');
+            source(change.source_ref, 'change.source_ref');
+            for (const key of ['knowledge', 'decision', 'task'])
+                if (change[key] && 'code_refs' in obj(change[key], key))
+                    for (const baseline of arr(change[key].code_refs, 'code_refs', 30)) {
+                        const b = obj(baseline, 'baseline');
+                        if (b.scope !== undefined) {
+                            if (b.scope !== 'file' || (b.symbol !== undefined && b.symbol !== '@file'))
+                                fail('INVALID_DATA', 'File-level input requires scope=file and no function symbol.');
+                            delete b.scope;
+                            b.symbol = '@file';
+                        }
+                    }
+            if (input.capture_code_baselines) {
+                for (const key of ['knowledge', 'decision', 'task'])
+                    if (change[key] && 'code_refs' in obj(change[key], key))
+                        for (const baseline of arr(change[key].code_refs, 'code_refs', 30)) {
+                            const b = obj(baseline, 'baseline');
+                            if (b.sha256 !== null || b.observed_at !== null)
+                                fail('INVALID_DATA', 'Automatic baseline capture requires null hash/date inputs; it must not rewrite old evidence.');
+                            b.sha256 = fileHash(project.workspace, str(b.path, 'path'));
+                            b.observed_at = at;
+                        }
+            }
+            return { ...change, id: `capture-${hash({ request: input.request_id, index: i }).slice(0, 40)}`, recorded_at: at };
+        });
+        const candidate = { ...(current.stream ?? { schema_version: '0.3', projection_version: PROJECTION_VERSION, project_id: projectId }), events: [...(current.stream?.events ?? []), ...events] };
+        compile(candidate);
+        const kinds = { record_requirement_time: 'requirements', correct_requirement_time: 'requirements', amend_requirement_routing: 'requirements', retire_code_pointer: 'pointers', record_requirement: 'requirements', replace_requirement: 'requirements', record_state: 'states', put_scoped_decision: 'decisions', record_decision: 'decisions', record_question: 'questions', transition_question: 'questions', put_knowledge: 'knowledge', record_code_pointer: 'pointers' };
+        const prior = current.stream ? compile(current.stream).compiled.current_records ?? [] : [];
+        const changed = new Set(events.map(e => e.type === 'retire_memory' ? { knowledge: 'knowledge', scoped_decision: 'decisions' }[prior.find(r => r.id === e.record_id)?.kind ?? ''] : kinds[e.type]).filter(Boolean));
+        for (const e of events)
+            if (e.type === 'put_task')
+                for (const [category, review] of Object.entries(e.task.capture)) {
+                    if (review.status === 'changed' && !changed.has(category))
+                        fail('CAPTURE_MISMATCH', `${category} marked changed without a corresponding event.`);
+                    if (changed.has(category) && ['unchanged', 'not_applicable'].includes(review.status))
+                        fail('CAPTURE_MISMATCH', `${category} contains changes but was declared ${review.status}.`);
+                }
+        const prepared = { request_id: input.request_id, base_revision: current.revision, authorization: auth, events };
+        if (Buffer.byteLength(canonical(prepared)) > REQUEST_BYTES)
+            fail('REQUEST_TOO_LARGE', 'Prepared append exceeds 8 MiB.');
+        return prepared;
+    }
+    timePlanData(projectId, request) {
+        this.project(projectId);
+        const input = obj(request, 'time changes');
+        fields(input, ['changes', 'max_bytes'], ['changes'], 'time changes');
+        const budget = input.max_bytes ?? 20000;
+        if (!Number.isSafeInteger(budget) || budget < 512 || budget > 65536)
+            fail('INVALID_BUDGET', 'time-plan max_bytes must be 512–65536.');
+        const compatibility = this.compatibility(projectId);
+        if (compatibility.upgrade_required)
+            fail('UPGRADE_REQUIRED', 'Confirm the new CLI entry and upgrade before preparing dates.');
+        const current = this.exportStream(projectId);
+        if (!current.stream || !current.revision)
+            fail('NO_MEMORY', 'There is no committed Memory.');
+        const compiled = compile(current.stream);
+        const rawChanges = arr(input.changes, 'changes', 100);
+        if (!rawChanges.length)
+            fail('INVALID_DATA', 'Date batch must not be empty.');
+        const requirements = new Map(Object.values(compiled.compiled.modules).flatMap(m => m.requirements).map(r => [r.id, r]));
+        const ids = rawChanges.map(raw => validId(obj(raw, 'change').requirement_id, 'requirement_id'));
+        unique(ids.map(id => id.toLowerCase()), 'change requirement IDs');
+        const changes = rawChanges.map(raw => {
+            const change = obj(raw, 'change');
+            fields(change, ['requirement_id', 'effective_at', 'source_ref', 'reason'], ['requirement_id', 'effective_at', 'source_ref'], 'change');
+            const id = change.requirement_id;
+            const requirement = requirements.get(id);
+            if (!requirement)
+                fail('INVALID_REFERENCE', `Requirement ${id} is missing or no longer current in this project.`);
+            source(change.source_ref, 'change.source_ref');
+            if (change.effective_at !== null && date(change.effective_at, 'effective_at') > Date.now())
+                fail('FUTURE_OBSERVATION', 'Effective dates cannot come from the future.');
+            const before = requirement.effective_at ?? null;
+            const evidence = compiled.time_evidence.get(id);
+            if (before === null && change.effective_at === null)
+                fail('NO_DATE_CHANGE', `Requirement ${id} already has an unknown date.`);
+            if (before !== null) {
+                if (!evidence)
+                    fail('CORRUPT_STORE', 'Known date has no event evidence.');
+                str(change.reason, 'correction.reason', 4000);
+            }
+            else if (change.reason !== undefined)
+                str(change.reason, 'reason', 4000);
+            const states = compiled.compiled.modules[moduleKey(requirement.feature_id, requirement.module_id)].states.filter(s => s.requirement_id === id);
+            const threshold = change.effective_at === null ? null : Date.parse(change.effective_at);
+            const observations = states.flatMap(s => s.verification);
+            return { change, requirement, before, evidence, summary: { requirement_id: id, feature_id: requirement.feature_id, module_id: requirement.module_id, operation: before === null ? 'record_requirement_time' : 'correct_requirement_time', from_effective_at: before, to_effective_at: change.effective_at, current_time_event_id: evidence?.event_id ?? null, source_ref: { uri: change.source_ref.uri, anchor: change.source_ref.anchor }, ...(change.reason !== undefined ? { reason: change.reason } : {}), effects: { states_before_new_date: threshold === null ? 0 : states.filter(s => s.observed_at !== null && Date.parse(s.observed_at) < threshold).length, verification_before_new_date: threshold === null ? 0 : observations.filter(v => v.observed_at !== null && Date.parse(v.observed_at) < threshold).length, passed_before_new_date: threshold === null ? 0 : observations.filter(v => v.outcome === 'passed' && v.observed_at !== null && Date.parse(v.observed_at) < threshold).length, unknown_observation_dates: states.filter(s => s.observed_at === null).length + observations.filter(v => v.observed_at === null).length } } };
+        });
+        const summary = { project_id: projectId, base_revision: current.revision, changes: changes.map(c => c.summary), verification_results_rewritten: false };
+        const plan = { ...summary, plan_id: hash({ projectId, revision: current.revision, changes: rawChanges }), memory_written: false };
+        if (Buffer.byteLength(JSON.stringify(plan), 'utf8') > budget)
+            fail('BUDGET_TOO_SMALL', 'Date preview exceeds max_bytes; use a smaller batch or increase the explicit budget. No history body was returned.');
+        return { plan, changes, current };
+    }
+    planTimeChanges(projectId, request) { return this.timePlanData(projectId, request).plan; }
+    prepareTimeChanges(projectId, request) {
+        const input = obj(request, 'time prepare');
+        fields(input, ['changes', 'max_bytes', 'request_id', 'base_revision', 'plan_id', 'authorization'], ['changes', 'request_id', 'base_revision', 'plan_id', 'authorization'], 'time prepare');
+        const requestId = validId(input.request_id, 'request_id');
+        this.authorized(input.authorization, projectId, 'write_memory');
+        const { plan, changes, current } = this.timePlanData(projectId, { changes: input.changes, ...(input.max_bytes !== undefined ? { max_bytes: input.max_bytes } : {}) });
+        if (input.base_revision !== plan.base_revision)
+            this.revisionConflict(plan.base_revision);
+        if (input.plan_id !== plan.plan_id)
+            fail('STALE_PLAN', 'Date changes or Memory differ from the preview; run time-plan again.');
+        const recorded = new Date().toISOString();
+        const events = changes.map((c, index) => {
+            const common = { id: `time-${hash({ requestId, revision: current.revision, index, change: c.change }).slice(0, 40)}`, recorded_at: recorded, source_ref: c.change.source_ref };
+            return c.before === null
+                ? { ...common, type: 'record_requirement_time', requirement_id: c.requirement.id, effective_at: c.change.effective_at }
+                : { ...common, type: 'correct_requirement_time', requirement_id: c.requirement.id, replaces_time_event_id: c.evidence.event_id, expected_effective_at: c.before, effective_at: c.change.effective_at, reason: c.change.reason };
+        });
+        const result = { request_id: requestId, base_revision: plan.base_revision, authorization: input.authorization, events };
+        if (Buffer.byteLength(canonical(result), 'utf8') > REQUEST_BYTES)
+            fail('REQUEST_TOO_LARGE', 'Prepared date append exceeds the single-request limit; reduce the batch.');
+        const candidate = { ...current.stream, events: [...current.stream.events, ...events] };
+        if (Buffer.byteLength(canonical(candidate), 'utf8') > STREAM_BYTES)
+            fail('STREAM_TOO_LARGE', 'Date batch would exceed cumulative capacity.');
+        compile(candidate);
+        return result;
+    }
+    planProject(projectId, request) {
+        const before = this.project(projectId, true);
+        const r = obj(request, 'project operation');
+        fields(r, ['operation', 'workspace', 'display_name', 'backup_id'], ['operation'], 'project operation');
+        member(r.operation, ['rename', 'rebind', 'unregister', 'reregister', 'rollback'], 'operation');
+        const expectedFields = { rename: ['operation', 'display_name'], rebind: ['operation', 'workspace'], unregister: ['operation'], reregister: ['operation'], rollback: ['operation', 'backup_id'] };
+        fields(r, expectedFields[r.operation], expectedFields[r.operation], 'project operation');
+        let after = { ...before };
+        if (r.operation === 'rename')
+            after.display_name = str(r.display_name, 'display_name', 500);
+        if (r.operation === 'rebind')
+            after.workspace = safePath(str(r.workspace, 'workspace', 4000));
+        if (r.operation === 'unregister')
+            after.registered = false;
+        if (r.operation === 'reregister')
+            after.registered = true;
+        if (r.operation === 'rollback') {
+            const id = validId(r.backup_id, 'backup_id');
+            const backup = obj(readEnvelope(path.join(this.projectDir(projectId), 'backups', `${id}.json`)), 'binding backup');
+            if (backup.kind !== 'binding' || backup.project_id !== projectId || canonical(backup.after) !== canonical(before))
+                fail('STALE_BINDING', 'Binding changed since this backup; preview a new operation.');
+            after = { ...obj(backup.before, 'previous binding') };
+        }
+        if (after.id !== projectId)
+            fail('PROJECT_MISMATCH', 'Stable project IDs cannot be renamed.');
+        if ((r.operation === 'rebind' || r.operation === 'reregister' || r.operation === 'rollback') && (!fs.existsSync(after.workspace) || !fs.statSync(safePath(after.workspace)).isDirectory()))
+            fail('INVALID_WORKSPACE', 'Target workspace must be an existing directory.');
+        if (within(after.workspace, this.root) || within(this.root, after.workspace))
+            fail('STORE_OVERLAPS_WORKSPACE', 'Workspace must remain separate from Memory storage.');
+        const registry = this.list(true);
+        if (after.registered !== false && registry.some(p => p.id !== projectId && p.registered !== false && sameWorkspace(p.workspace, after.workspace)))
+            fail('PROJECT_ALREADY_BOUND', 'Target workspace is registered to another ID.');
+        const revision = this.current(projectId);
+        let checked = 0;
+        const missing = [];
+        if (revision && after.workspace !== before.workspace) {
+            const { stream } = this.loadRevision(projectId, revision);
+            const compiled = compile(stream);
+            for (const m of Object.values(compiled.compiled.modules))
+                for (const p of m.code_pointers) {
+                    checked++;
+                    if (!fs.existsSync(safePath(path.join(after.workspace, p.path))))
+                        missing.push(p.id);
+                }
+        }
+        const plan = { project_id: projectId, operation: r.operation, before, after, memory_revision: revision, source_uris_preserved: true, code_pointer_check: { checked, missing_count: missing.length, missing_ids: missing.slice(0, 3), source_reachability: 'not_verified' } };
+        return { ...plan, plan_id: hash({ plan, registry }), memory_written: false };
+    }
+    manageProject(projectId, request) {
+        this.project(projectId, true);
+        const r = obj(request, 'project apply');
+        fields(r, ['change', 'plan_id', 'authorization'], ['change', 'plan_id', 'authorization'], 'project apply');
+        this.authorized(r.authorization, projectId, 'manage_project');
+        return this.locked(projectId, true, () => {
+            const plan = this.planProject(projectId, r.change);
+            if (plan.plan_id !== r.plan_id)
+                fail('STALE_PLAN', 'Registry, binding or Memory changed since preview; run project-plan again.');
+            if (canonical(plan.before) === canonical(plan.after))
+                return { project: plan.before, changed: false, backup_id: null };
+            const token = randomUUID();
+            const after = { ...plan.after, binding_revision: token };
+            const backupId = `binding-${token}`;
+            const dir = this.projectDir(projectId);
+            const backupDir = safePath(path.join(dir, 'backups'));
+            fs.mkdirSync(backupDir, { recursive: true });
+            writeJSON(path.join(backupDir, `${backupId}.json`), envelope({ kind: 'binding', project_id: projectId, before: plan.before, after, authorization: r.authorization, memory_revision: plan.memory_revision }));
+            flushDir(backupDir);
+            this.beforeCommit?.();
+            this.atomicJSON(path.join(dir, 'binding.json'), after);
+            return { project: after, changed: true, backup_id: backupId, memory_revision: plan.memory_revision };
+        });
+    }
+    revisionConflict(revision) {
+        throw new RelayError('STALE_REVISION', 'base_revision differs from CURRENT. Run inspect for the current revision and related current records, review changes, then prepare a new request ID and base revision. Use export --out FILE only for full-stream recovery.', { current_revision: revision, recovery: ['inspect --store DIR --project ID [--input FILE]', 'export --store DIR --project ID --out FILE'] });
+    }
+    inspect(projectId, request = {}) {
+        const input = obj(request, 'inspect');
+        fields(input, ['feature_id', 'module_id', 'ids', 'max_bytes'], [], 'inspect');
+        if ((input.feature_id === undefined) !== (input.module_id === undefined))
+            fail('INVALID_SCOPE', 'inspect needs both feature_id and module_id, or neither.');
+        const requested = input.ids === undefined ? [] : ids(input.ids, 'inspect.ids', 3);
+        if (requested.length && input.feature_id === undefined)
+            fail('INVALID_SCOPE', 'Record inspection requires one explicit Module.');
+        const budget = input.max_bytes ?? 16000;
+        if (!Number.isSafeInteger(budget) || budget < 512 || budget > 65536)
+            fail('INVALID_BUDGET', 'inspect max_bytes must be 512–65536.');
+        const snapshot = this.snapshot(projectId);
+        const records = [];
+        const missing = [];
+        if (input.feature_id !== undefined) {
+            const memory = snapshot.readModule(validId(input.feature_id, 'feature_id'), validId(input.module_id, 'module_id'));
+            const rows = [...memory.requirements, ...memory.states, ...memory.decision_refs, ...memory.code_pointers];
+            for (const id of requested) {
+                const item = rows.find(r => r.id === id);
+                if (item)
+                    records.push(item);
+                else
+                    missing.push(id);
+            }
+        }
+        const result = { project: snapshot.project, revision: snapshot.revision, compatibility: { memory_schema: snapshot.manifest?.schema_version ?? null, supported: ['0.1', '0.2', '0.3'], migration_required: !!snapshot.manifest && (snapshot.manifest.schema_version !== '0.3' || snapshot.manifest.projection_version !== PROJECTION_VERSION || !snapshot.manifest.legacy_write_guard) }, records, missing, reads: snapshot.reads };
+        if (Buffer.byteLength(JSON.stringify(result), 'utf8') > budget)
+            fail('BUDGET_TOO_SMALL', 'Current record inspection exceeds max_bytes; narrow IDs or increase budget. No history was read.');
+        return result;
+    }
     history(projectId, request) {
+        this.snapshot(projectId); // Check the active format before interpreting any historical payload.
         this.project(projectId);
         const input = obj(request, 'history request');
         fields(input, ['raw_task', 'quote', 'ids', 'max_bytes'], ['raw_task', 'quote', 'ids'], 'history request');

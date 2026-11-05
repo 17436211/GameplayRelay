@@ -105,14 +105,16 @@ export function prepareWrite(doc: CandidateDocument, rawReview: unknown, previou
     if (!existing) features.push({ ...incoming, modules: needed });
     else for (const mod of needed) if (!existing.modules.some(m => m.id === mod.id)) existing.modules.push(mod);
   }
+  const modern = previous.stream && previous.stream.schema_version !== '0.1';
+  const clock = modern ? {recorded_at:now} : {at:now};
   const seed = createHash('sha256').update(JSON.stringify({ doc, review, base: previous.revision })).digest('hex').slice(0,20);
-  if (!oldCatalog || JSON.stringify(features) !== JSON.stringify(oldCatalog.features)) events.push({ id: `catalog-${seed}`, at: now, type: 'define_catalog', source_ref: review.source_ref, features });
+  if (!oldCatalog || JSON.stringify(features) !== JSON.stringify(oldCatalog.features)) events.push({ id: `catalog-${seed}`, ...clock, type: 'define_catalog', source_ref: review.source_ref, features });
   for (const { draft: c, requirement_id } of chosen) {
-    events.push({ id: `requirement-${seed}-${chosen.findIndex(x => x.draft === c)}`, at: now, type: 'record_requirement', source_ref: review.source_ref,
+    events.push({ id: `requirement-${seed}-${chosen.findIndex(x => x.draft === c)}`, ...clock, type: 'record_requirement', source_ref: review.source_ref,
       requirement: { id: requirement_id, feature_id: c.feature_id, module_id: c.module_id, statement: c.statement + (c.boundaries.length ? `\n适用边界：${c.boundaries.join('；')}` : ''), acceptance: c.acceptance,
-        authority: { kind: 'user_confirmed', source_ref: review.source_ref }, source_ref: c.source_ref, concept_groups: c.concept_groups, min_groups: c.min_groups } });
+        authority: { kind: 'user_confirmed', source_ref: review.source_ref }, source_ref: c.source_ref, concept_groups: c.concept_groups, min_groups: c.min_groups, ...(modern ? {effective_at:null} : {}) } });
   }
-  const stream: Stream = { schema_version: '0.1', project_id: doc.project_id, events };
+  const stream: Stream = { ...(previous.stream ?? {schema_version: '0.1', project_id: doc.project_id}), events };
   compileStream(stream);
   return { base_revision: previous.revision, authorization: review.authorization, stream };
 }

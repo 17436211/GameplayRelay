@@ -2,18 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkQuestionResume } from './question-resume-scenario.ts';
+import { runTrialUpgrade } from './trial-upgrade-scenario.ts';
+import { checkFieldFeedback } from './field-feedback-scenario.ts';
 
 const repository = fileURLToPath(new URL('../', import.meta.url));
 const release = join(repository, 'release', 'gameplay-relay');
-const archive = join(repository, 'release', 'GameplayRelay-0.1.0-win-x64.zip');
+const version = JSON.parse(readFileSync(join(repository, 'package.json'), 'utf8')).version;
+const archive = join(repository, 'release', `GameplayRelay-${version}-win-x64.zip`);
 const skipReason = process.platform !== 'win32'
   ? 'Windows x64 portable launcher integration requires Windows.'
   : !existsSync(release) && !existsSync(archive)
-    ? 'Portable release is absent; create GameplayRelay-0.1.0-win-x64.zip before running test:portable.'
+    ? `Portable release is absent; create GameplayRelay-${version}-win-x64.zip before running test:portable.`
     : false;
 
 type Child = { status: number | null; stdout: string; stderr: string };
@@ -128,7 +132,7 @@ test('Windows portable product survives relocation without installed Node, npm o
       : false;
     await t.test(`${launcher.name}: help/version and errors preserve stdout and exit status`, { skip: launcherSkip }, () => {
       const version = successJSON(powerShellProbe ?? launcher.invoke(['--version']));
-      assert.equal(version.version, '0.1.0');
+      assert.equal(version.version, JSON.parse(readFileSync(join(repository, 'package.json'), 'utf8')).version);
       assert.ok(Number(String(version.node).replace(/^v/u, '').split('.')[0]) >= 24);
       const help = launcher.invoke(['--help']);
       assert.equal(help.status, 0, help.stderr);
@@ -170,6 +174,17 @@ test('Windows portable product survives relocation without installed Node, npm o
       assert.equal(result.context.status, 'ready');
       assert.equal(result.context.task_constraints, rawQuery.raw_task, 'Native launchers must preserve Unicode JSON output.');
       assert.equal(result.context.current_requirements.length, 1);
+      const canonicalNested = realpathSync.native(nested);
+      const sameWorkspace = successJSON(launcher.invoke(['build', '--store', memory, '--workspace', canonicalNested, '--query', queryInput]));
+      assert.equal(sameWorkspace.context.scope.project_id, projectId, 'Long and short paths must resolve to the same project.');
+      if (canonicalNested.toLowerCase() !== nested.toLowerCase()) {
+        const duplicate = launcher.invoke(['register', '--store', memory, '--project', 'duplicate-binding', '--workspace', realpathSync.native(workspace)]);
+        assert.equal(duplicate.status, 1);
+        assert.equal(JSON.parse(duplicate.stdout).error.code, 'PROJECT_ALREADY_BOUND');
+        const overlap = launcher.invoke(['register', '--store', join(nested, 'uncreated-memory'), '--project', 'overlap', '--workspace', realpathSync.native(workspace)]);
+        assert.equal(overlap.status, 1);
+        assert.equal(JSON.parse(overlap.stdout).error.code, 'STORE_OVERLAPS_WORKSPACE');
+      }
       assert.equal(result.trace.budget.used_bytes, Buffer.byteLength(JSON.stringify(result.context), 'utf8'));
       assert.ok(result.trace.reads.filter((target: string) => target.includes(`${sep}modules${sep}`)).length <= 1);
       assert.ok(result.trace.reads.every((target: string) => !target.includes(`${sep}history${sep}`) && !target.endsWith('events.json')));
@@ -186,6 +201,144 @@ test('Windows portable product survives relocation without installed Node, npm o
       const listed = successJSON(launcher.invoke(['list', '--store', memory]));
       assert.equal(listed.projects.length, 1);
       assert.equal(resolve(listed.projects[0].workspace), resolve(workspace));
+
+      // Exercise the v0.4 workflow through the extracted launchers, not the source CLI.
+      const projectArgs = ['--store', memory, '--project', projectId];
+      const invoke = (command: string, ...args: string[]) => successJSON(launcher.invoke([command, ...projectArgs, ...args]));
+      const input = (name: string, value: unknown) => {
+        const filename = join(inputs, `${name}.json`);
+        writeFileSync(filename, JSON.stringify(value), { encoding: 'utf8', flag: 'wx' });
+        return filename;
+      };
+      const plan = invoke('upgrade-plan');
+      assert.equal(plan.base_revision, written.revision);
+      assert.equal(plan.required_entry.cli_version, version);
+      assert.equal(realpathSync.native(plan.required_entry.cli_path), realpathSync.native(cli));
+      const bundledPlan = successJSON(launchers[0].invoke(['upgrade-plan', ...projectArgs]));
+      assert.equal(plan.plan_id, bundledPlan.plan_id, 'Launchers for the same CLI must produce the same migration plan.');
+      assert.equal(snapshotFiles(memory), before);
+      const authorization = writeRequest.authorization;
+      const upgraded = invoke('upgrade', '--input', input('升级 请求', {
+        base_revision: plan.base_revision, plan_id: plan.plan_id,
+        authorization: { ...authorization, action: 'upgrade_memory' },
+        entry_confirmation: { ...plan.required_entry, cli_path: cli, source_ref: authorization.source_ref },
+      }));
+      assert.equal(upgraded.revision, plan.target_revision);
+      assert.ok(upgraded.backup_id);
+
+      const source_ref = authorization.source_ref;
+      const common = { scopes: [], requirement_refs: [], source_ref, code_refs: [] };
+      const knowledge = {
+        ...common, id: 'portable-router', summary: '第五天版面切换可复用共享输入路由',
+        kind: 'capability', body: '使用 InputRouter 统一消费输入。',
+        applies_when: ['本地棋盘'], not_for: ['多人同步'], aliases: [],
+        evidence: { kind: 'user_confirmed', source_ref, observed_at: null },
+      };
+      const decision = {
+        ...common, id: 'portable-decision', summary: '由共享路由统一消费输入',
+        status: 'accepted', rationale: '避免视图重复消费。', alternatives: [],
+      };
+      const task = {
+        ...common, id: 'portable-task', summary: '接续棋盘工作', status: 'active',
+        goal: '核对共享输入路由', last_completed: ['已确认复用入口'], in_progress: '等待检查',
+        next_action: '检查 InputRouter 消费标志', preconditions: [],
+        record_refs: [{ id: knowledge.id, version: 1 }, { id: decision.id, version: 1 }],
+        capture: Object.fromEntries(['requirements', 'states', 'decisions', 'questions', 'knowledge', 'pointers'].map(key =>
+          [key, { status: ['decisions', 'knowledge'].includes(key) ? 'changed' : 'unchanged', reason: 'TEST ONLY' }])),
+      };
+      const changes = [
+        { type: 'put_knowledge', expected_version: null, knowledge, source_ref },
+        { type: 'put_scoped_decision', expected_version: null, decision, source_ref },
+        { type: 'put_task', expected_version: null, task, source_ref },
+        { type: 'select_task', task_id: task.id, expected_task_id: null, source_ref },
+      ];
+      const preparedFile = join(inputs, '生成的 追加请求.json');
+      const upgradedSnapshot = snapshotFiles(memory);
+      const prepared = invoke('prepare', '--input', input('交接 输入', {
+        request_id: 'portable-continuation', base_revision: upgraded.revision, authorization, changes,
+      }), '--out', preparedFile);
+      assert.equal(prepared.events, changes.length);
+      assert.equal(prepared.memory_written, false);
+      assert.equal(snapshotFiles(memory), upgradedSnapshot);
+      const appended = invoke('append', '--input', preparedFile);
+      assert.equal(appended.changed, true);
+      const afterAppend = snapshotFiles(memory);
+      const found = invoke('discover', '--input', input('自然 说法', { query: '报纸第 5 天页面换样式', kinds: ['knowledge'] }));
+      assert.ok(found.items.slice(0, 5).some((row: { id: string }) => row.id === knowledge.id));
+      const detail = invoke('records', '--input', input('定点 正文', { ids: [knowledge.id] }));
+      assert.equal(detail.items[0].data.body, knowledge.body);
+      const resumed = invoke('resume');
+      assert.equal(resumed.status, 'ready');
+      assert.equal(resumed.revision, appended.revision);
+      assert.equal(resumed.task.id, task.id);
+      assert.equal(resumed.task.data.next_action, task.next_action);
+      assert.ok(resumed.required_records.some((row: any) => row.id === decision.id && row.data.rationale === decision.rationale));
+      assert.ok(resumed.required_records.some((row: any) => row.id === knowledge.id && row.data.body === knowledge.body));
+      assert.ok(Buffer.byteLength(JSON.stringify(resumed), 'utf8') <= 20_000);
+      assert.equal(snapshotFiles(memory), afterAppend, 'discover, records and resume must be readonly.');
+      checkQuestionResume({
+        invoke, input, output: name => join(inputs, `${name}.json`), query: rawQuery,
+        authorization, revision: appended.revision, selectedTask: task.id,
+      });
+      // The relocated runtime also reads and reviews a selected session without a network or SDK.
+      const session_id = 'portable-review-fixture', file = join(inputs, `${session_id}.jsonl`);
+      const quote = '确认：便携回顾：保留实际原话作为补录证据';
+      writeFileSync(file, JSON.stringify({
+        type: 'user', uuid: 'portable-user', sessionId: session_id, cwd: workspace,
+        message: { role: 'user', content: quote },
+      }) + '\r\n', { flag: 'wx' });
+      const selectedSource = { file, session_id };
+      const unchanged = snapshotFiles(memory);
+      const review = invoke('session-review', '--input', input('会话回顾 输入', selectedSource));
+      const candidate = review.candidates[0];
+      assert.equal(candidate.status, 'missing');
+      assert.equal(candidate.source_ref.quote, quote);
+      const out = join(inputs, '回顾补录 输出.json');
+      invoke('session-review-prepare', '--input', input('确认补录 输入', {
+        source: selectedSource, review_id: review.review_id, candidate_id: candidate.id,
+        request_id: 'portable-review', authorization,
+      }), '--out', out);
+      assert.equal(snapshotFiles(memory), unchanged);
+      assert.equal(invoke('append', '--input', out).changed, true);
+      assert.equal(invoke('append', '--input', out).changed, false);
+      assert.ok(invoke('resume').required_records.some((r: { id: string }) => r.id === candidate.record_id));
+    });
+  }
+
+  for (const oldVersion of ['v021', 'v022'] as const) {
+    await t.test(`CMD and bundled audit: ${oldVersion} upgrades into a fresh A → B → C handoff`, () => {
+      const root = join(temporary, `${oldVersion} 试用验收`);
+      mkdirSync(root);
+      const memory = join(root, '隔离 Memory');
+      const auditScript = join(product, 'scripts', 'audit-trial-upgrade.mjs');
+      assert.ok(existsSync(join(product, 'docs', 'trial-runbook.md')));
+      const report = runTrialUpgrade({
+        oldVersion, root, memory, workspace: join(root, '合成 工作区'),
+        snapshot: () => snapshotFiles(memory),
+        invoke(command, args, expectedError) {
+          const child = launchers[1].invoke([command, ...args]);
+          if (!expectedError) return successJSON(child);
+          assert.equal(child.status, 1, child.stdout + child.stderr);
+          const result = JSON.parse(child.stdout.replace(/^\uFEFF/u, ''));
+          assert.equal(result.error.code, expectedError);
+          return result;
+        },
+        audit(before, after, plan, shouldFail) {
+          const child = execute(runtime, [auditScript, before, after, plan]);
+          assert.equal(child.status, shouldFail ? 1 : 0, child.stdout + child.stderr);
+          return JSON.parse(child.stdout);
+        },
+      });
+      t.diagnostic(JSON.stringify(report));
+      if(oldVersion==='v022') {
+        const projectArgs=['--store',memory,'--project','synthetic-news'];
+        checkFieldFeedback({
+          root,workspace:join(root,'合成 工作区'),revision:report.sessionB,selectedTask:'trial-drag-task',
+          authorization:{action:'write_memory',project_id:'synthetic-news',user_text:'TEST ONLY packaged field acceptance',source_ref:{uri:'fixture:packaged-fields',anchor:'synthetic',quote:'TEST ONLY packaged field acceptance'}},
+          invoke:(command,...args)=>successJSON(launchers[1].invoke([command,...projectArgs,...args])),
+          input:(name,value)=>{const file=join(root,name+'.json');writeFileSync(file,JSON.stringify(value),{flag:'wx'});return file;},
+        });
+      }
     });
   }
 
@@ -202,7 +355,7 @@ test('Windows portable product survives relocation without installed Node, npm o
       assert.ok(existsSync(target), `Broken relocated Skill reference: ${link}`);
     }
     for (const entry of ['runtime/node.exe', 'dist/cli.js', 'relay.cmd', 'relay.ps1']) assert.ok(existsSync(resolve(dirname(skill), entry)), `Skill-local program component is absent: ${entry}`);
-    assert.equal(successJSON(execute(resolve(dirname(skill), 'runtime', 'node.exe'), [resolve(dirname(skill), 'dist', 'cli.js'), '--version'])).version, '0.1.0');
+    assert.equal(successJSON(execute(resolve(dirname(skill), 'runtime', 'node.exe'), [resolve(dirname(skill), 'dist', 'cli.js'), '--version'])).version, version);
   });
 
   await t.test('bundled integrity verification succeeds after relocation and detects local tampering', () => {
@@ -218,3 +371,4 @@ test('Windows portable product survives relocation without installed Node, npm o
     assert.equal(restored.status, 0, `${restored.stdout}\n${restored.stderr}`);
   });
 });
+
