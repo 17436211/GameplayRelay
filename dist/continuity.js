@@ -95,7 +95,8 @@ export class Continuity {
     records = new Map();
     activeTask = null;
     lifecycle;
-    constructor(lifecycle) { this.lifecycle = lifecycle; }
+    currentProjection;
+    constructor(lifecycle, currentProjection = true) { this.lifecycle = lifecycle; this.currentProjection = currentProjection; }
     recordHistory(r, event) {
         const history = this.lifecycle.input.history.get(r.id) ?? [];
         history.push({ event_id: event.id, at: event.recorded_at, type: r.kind, lifecycle: r.lifecycle, source_ref: event.source_ref, record: structuredClone(r), ...(r.replaced_by ? { replaced_by: r.replaced_by } : {}) });
@@ -178,13 +179,28 @@ export class Continuity {
             if (e.supersedes !== undefined) {
                 identifier(e.supersedes);
                 const previous = this.records.get(e.supersedes);
-                if (old || !previous || previous.kind !== kind || previous.lifecycle !== 'active' || previous.id === r.id)
-                    invalid('INVALID_REFERENCE', 'Supersession requires a new decision and an active prior decision.');
-                if (Date.parse(e.recorded_at) < Date.parse(previous.updated_at))
-                    invalid('STALE_RECORD', 'Supersession cannot predate the current decision.');
-                const retired = { ...previous, version: previous.version + 1, lifecycle: 'superseded', updated_at: e.recorded_at, replaced_by: r.id };
-                this.records.set(previous.id, retired);
-                this.recordHistory(retired, e);
+                if (old || e.supersedes === r.id)
+                    invalid('INVALID_REFERENCE', 'Supersession requires a new decision ID.');
+                if (previous) {
+                    if (previous.kind !== kind || previous.lifecycle !== 'active')
+                        invalid('INVALID_REFERENCE', 'Supersession requires an active prior decision.');
+                    if (Date.parse(e.recorded_at) < Date.parse(previous.updated_at))
+                        invalid('STALE_RECORD', 'Supersession cannot predate the current decision.');
+                    const retired = { ...previous, version: previous.version + 1, lifecycle: 'superseded', updated_at: e.recorded_at, replaced_by: r.id };
+                    this.records.set(previous.id, retired);
+                    this.recordHistory(retired, e);
+                }
+                else {
+                    const input = this.lifecycle.input, legacy = input.records.get(e.supersedes);
+                    const history = input.history.get(e.supersedes), latest = history?.at(-1);
+                    if (!this.currentProjection || input.recordTypes.get(e.supersedes) !== 'decision' || legacy?.lifecycle !== 'active' || latest?.type !== 'decision')
+                        invalid('INVALID_REFERENCE', 'Supersession requires an active decision in this project.');
+                    if (Date.parse(e.recorded_at) < Date.parse(latest.at))
+                        invalid('STALE_RECORD', 'Supersession cannot predate the current decision.');
+                    const retired = { ...legacy, lifecycle: 'superseded' };
+                    input.records.set(legacy.id, retired);
+                    history.push({ event_id: e.id, at: e.recorded_at, type: 'decision', lifecycle: 'superseded', source_ref: e.source_ref, record: structuredClone(retired), replaced_by: r.id });
+                }
             }
         }
         else {
@@ -243,7 +259,7 @@ export class Continuity {
             if (latest.type !== 'decision')
                 continue;
             const r = latest.record;
-            add({ id, kind: 'decision', version: history.length, lifecycle: r.lifecycle, summary: r.summary, scopes: [{ feature_id: r.feature_id, module_id: r.module_id }], requirement_refs: r.requirement_ids.map(requirementRef), source_ref: r.source_ref, data: { ...r } });
+            add({ id, kind: 'decision', version: history.length, lifecycle: r.lifecycle, summary: r.summary, scopes: [{ feature_id: r.feature_id, module_id: r.module_id }], requirement_refs: r.requirement_ids.map(requirementRef), source_ref: r.source_ref, data: { ...r }, ...(latest.replaced_by ? { replaced_by: latest.replaced_by } : {}) });
         }
         for (const q of compiled.questions ?? [])
             add({ id: q.id, kind: 'question', version: this.lifecycle.input.history.get(q.id).length, lifecycle: q.status, summary: q.text, scopes: q.feature_id ? [{ feature_id: q.feature_id, module_id: q.module_id }] : [], requirement_refs: q.requirement_key ? [{ key: q.requirement_key, version_id: q.requirement_version_id }] : [], source_ref: q.source_ref, data: { ...q } });
@@ -262,7 +278,9 @@ export class Continuity {
             invalid('CONTINUITY_CAPACITY', 'Derived memory indexes exceed capacity.');
         compiled.discovery = discovery;
         compiled.current_records = records;
-        compiled.continuity = { schema_version: '0.1', project_id: compiled.manifest.project_id, active_task_id: this.activeTask, task_ids: [...this.records.values()].filter(r => r.kind === 'task' && r.lifecycle === 'active').map(r => r.id) };
+        compiled.continuity = { schema_version: '0.1', project_id: compiled.manifest.project_id, active_task_id: this.activeTask, task_ids: [...this.records.values()].filter(r => r.kind === 'task' && r.lifecycle === 'active').map(r => r.id),
+            ...(this.currentProjection ? { recent_completed_task_ids: [...this.records.values()].filter(r => r.kind === 'task' && r.lifecycle === 'active' && r.data.status === 'completed')
+                    .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id)).slice(0, 3).map(r => r.id) } : {}) };
     }
 }
 export function scopesOverlap(a, b) {

@@ -46,4 +46,4 @@ export type DiscoveryRow = Omit<CurrentRecord, 'data'> & {
   refs: RecordRef[]; version_changed?: boolean;
 };
 export type DiscoveryIndex = {schema_version: '0.1'; project_id: string; rows: DiscoveryRow[]};
-export type ContinuityIndex = {schema_version: '0.1'; project_id: string; active_task_id: string | null; task_ids: string[]};
+export type ContinuityIndex = {schema_version: '0.1'; project_id: string; active_task_id: string | null; recent_completed_task_ids?: string[]; task_ids: string[]};

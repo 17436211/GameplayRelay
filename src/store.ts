@@ -1,3 +1,4 @@
+import { planSessionReview, prepareReviewChange, prepareReviewWithdrawal } from './session-review.ts';
 import {discover as discoverMemory, candidate} from './discovery.ts';
 import {resume as resumeMemory} from './resume.ts';
 import {fileHash} from './code-baseline.ts';
@@ -143,20 +144,20 @@ function compile(value: unknown): Compilation {
   const raw = obj(value, 'stream'); fields(raw, ['schema_version', 'project_id', 'events', 'projection_version'], ['schema_version', 'project_id', 'events'], 'stream');
   if (!['0.1', '0.2', '0.3'].includes(raw.schema_version as string)) fail('INVALID_SCHEMA', 'Stream schema_version must be 0.1, 0.2 or 0.3.');
   const lifecycleStream = raw.schema_version === '0.3';
-  const continuityStream=lifecycleStream&&raw.projection_version===PROJECTION_VERSION;
-  const questionStream=lifecycleStream&&['memory-0.3.1',PROJECTION_VERSION].includes(raw.projection_version as string);
+  const continuityStream=lifecycleStream&&['memory-0.4.0',PROJECTION_VERSION].includes(raw.projection_version as string);
+  const questionStream=lifecycleStream&&['memory-0.3.1','memory-0.4.0',PROJECTION_VERSION].includes(raw.projection_version as string);
   const modernStream = raw.schema_version !== '0.1';
-  if (lifecycleStream !== ['memory-0.3.0','memory-0.3.1',PROJECTION_VERSION].includes(raw.projection_version as string)) fail('INVALID_SCHEMA','Memory 0.3 requires a supported memory-0.3.x projection.');
+  if (lifecycleStream !== ['memory-0.3.0','memory-0.3.1','memory-0.4.0',PROJECTION_VERSION].includes(raw.projection_version as string)) fail('INVALID_SCHEMA','Memory 0.3 requires a supported memory-0.3.x projection.');
   if (modernStream && !READABLE_PROJECTIONS.includes(raw.projection_version as string)) fail('UNSUPPORTED_PROJECTION', 'Upgrade the projection with a supported conversion before writing.');
   if (!modernStream && 'projection_version' in raw) fail('INVALID_SCHEMA', 'Legacy streams cannot declare projection_version.');
   const projectId = validId(raw.project_id, 'stream.project_id'); const events = arr(raw.events, 'stream.events', 50000);
-  const currentRules = modernStream && ['memory-0.2.1', 'memory-0.3.0', 'memory-0.3.1', PROJECTION_VERSION].includes(raw.projection_version as string);
-  const timeEvidence = new Map<string, TimeEvidence>(); let guarded = false; let minimumVersion = continuityStream ? PROJECTION_MIN_CLI_VERSION : questionStream ? '0.3.1' : lifecycleStream ? '0.3.0' : '0.2.2';
+  const currentRules = modernStream && ['memory-0.2.1', 'memory-0.3.0', 'memory-0.3.1', 'memory-0.4.0', PROJECTION_VERSION].includes(raw.projection_version as string);
+  const timeEvidence = new Map<string, TimeEvidence>(); let guarded = false; let minimumVersion = continuityStream ? (raw.projection_version === PROJECTION_VERSION ? PROJECTION_MIN_CLI_VERSION : '0.4.0') : questionStream ? '0.3.1' : lifecycleStream ? '0.3.0' : '0.2.2';
   const eventIds = new Set<string>(); const recordCaseIds = new Map<string, string>(); const records = new Map<string, Requirement | StateRecord | Decision | CodePointer>();
   const recordTypes = new Map<string, string>(); const currentReq = new Set<string>(); const currentState = new Set<string>(); const currentPointer = new Set<string>(); const history = new Map<string, HistoryVersion[]>();
   const lifecycle = new Lifecycle(projectId,{records,recordTypes,currentReq,currentState,currentPointer,history});
   const questions=new Questions(lifecycle);
-  const continuity=new Continuity(lifecycle);
+  const continuity=new Continuity(lifecycle,raw.projection_version===PROJECTION_VERSION);
   let features: FeatureDefinition[] = []; let scopes = new Set<string>(); let hasCatalog = false; let lastAt = -Infinity;
   const scoped = (r: { feature_id: string; module_id: string }) => {
     if (!scopes.has(moduleKey(r.feature_id, r.module_id))) fail('INVALID_SCOPE', `Unknown scope ${r.feature_id}/${r.module_id}.`);
@@ -320,6 +321,13 @@ function compile(value: unknown): Compilation {
 }
 export function compileStream(stream: unknown): Compiled { return compile(stream).compiled; }
 
+function matchAuthorizationQuote(auth:Record<string,unknown>) {
+  const quote=(auth.source_ref as SourceRef).quote, actual=auth.user_text as string;
+  if(quote===actual)return;
+  let offset=0;if(typeof quote==='string')while(offset<quote.length&&offset<actual.length&&quote[offset]===actual[offset])offset++;
+  throw new RelayError('INVALID_AUTHORIZATION','Keep the exact current authorization quote; user_text and source_ref.quote differ.',
+    {field:'authorization.source_ref.quote',mismatch_utf16_offset:offset,user_text_length:actual.length,quote_length:typeof quote==='string'?quote.length:null});
+}
 function safePath(target: string): string {
   const absolute = path.resolve(target); let cursor = path.parse(absolute).root;
   for (const part of absolute.slice(cursor.length).split(path.sep).filter(Boolean)) {
@@ -494,7 +502,7 @@ export class Store {
     const auth = obj(input.authorization, 'authorization'); fields(auth, ['action', 'project_id', 'user_text', 'source_ref'], ['action', 'project_id', 'user_text', 'source_ref'], 'authorization');
     if (auth.action !== 'write_memory' || auth.project_id !== projectId) fail('INVALID_AUTHORIZATION', 'Authorization must explicitly bind write_memory to this project.');
     str(auth.user_text, 'authorization.user_text'); source(auth.source_ref, 'authorization.source_ref');
-    if ((auth.source_ref as SourceRef).quote !== auth.user_text) fail('INVALID_AUTHORIZATION', 'authorization.source_ref.quote must exactly equal the current user authorization text.');
+    matchAuthorizationQuote(auth);
     const dir = this.projectDir(projectId); const lock = path.join(dir, 'writer.lock'); const token = randomUUID();
     try { writeJSON(lock, { token, pid: process.pid, created_at: new Date().toISOString() }); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') fail('WRITE_LOCKED', 'A writer lock exists. Confirm that its process has stopped before manually recovering it; locks are never stolen automatically.'); throw error; }
@@ -590,7 +598,7 @@ export class Store {
     const a = obj(value, 'authorization'); fields(a, ['action', 'project_id', 'user_text', 'source_ref'], ['action', 'project_id', 'user_text', 'source_ref'], 'authorization');
     if (a.action !== action || a.project_id !== projectId) fail('INVALID_AUTHORIZATION', `Authorization must bind ${action} to this project.`);
     str(a.user_text, 'authorization.user_text'); source(a.source_ref, 'authorization.source_ref');
-    if ((a.source_ref as SourceRef).quote !== a.user_text) fail('INVALID_AUTHORIZATION', 'Authorization quote must equal user_text.');
+    matchAuthorizationQuote(a);
   }
   private atomicJSON(target: string, value: unknown): void {
     const temp = `${target}.${randomUUID()}.tmp`;
@@ -862,6 +870,16 @@ export class Store {
     const rows=selected.filter(id=>!missing.includes(id)).map(read);
     return boundedPage(rows,{schema_version:'0.1',project_id:projectId,revision:snapshot.revision,missing,reads:snapshot.reads}, {...input,max_bytes:input.max_bytes??20000},hash({revision:snapshot.revision,ids:selected}));
   }
+  sessionReview(projectId: string, input: unknown) {
+    const { snapshot, index } = this.memoryReader(projectId);
+    return planSessionReview(snapshot.project, { revision: snapshot.revision!, rows: index.rows }, input);
+  }
+  prepareSessionReview(projectId: string, input: unknown, withdraw = false) {
+    const { snapshot, index } = this.memoryReader(projectId);
+    const memory = { revision: snapshot.revision!, rows: index.rows };
+    const request = withdraw ? prepareReviewWithdrawal(memory, input) : prepareReviewChange(snapshot.project, memory, input);
+    return this.prepare(projectId, request);
+  }
   tasks(projectId:string,request:unknown){
     const input=obj(request,'tasks');fields(input,['status','cursor','max_bytes'],[],'tasks');if(input.status!==undefined)member(input.status,['active','paused','completed','all'],'status');
     const {snapshot,index}=this.memoryReader(projectId);const file=path.join(this.projectDir(projectId),'revisions',snapshot.revision!,'continuity.json');const continuity=readEnvelope(file) as ContinuityIndex;snapshot.reads.push(file);
@@ -879,12 +897,17 @@ export class Store {
     const project=this.project(projectId),current=this.exportStream(projectId);
     if(current.revision!==input.base_revision)this.revisionConflict(current.revision);
     if(current.stream&&current.stream.projection_version!==PROJECTION_VERSION)fail('UPGRADE_REQUIRED','Upgrade before preparing current Memory.');
-    const auth=obj(input.authorization,'authorization');fields(auth,['action','project_id','user_text','source_ref'],['action','project_id','user_text','source_ref'],'authorization');source(auth.source_ref,'source_ref');str(auth.user_text,'user_text');
-    if(auth.action!=='write_memory'||auth.project_id!==projectId||(auth.source_ref as SourceRef).quote!==auth.user_text)fail('INVALID_AUTHORIZATION','Explicit write_memory authorization and matching user quote are required.');
+    const auth=structuredClone(obj(input.authorization,'authorization'));fields(auth,['action','project_id','user_text','source_ref'],['action','project_id','source_ref'],'authorization');
+    if(auth.user_text===undefined)auth.user_text=obj(auth.source_ref,'authorization.source_ref').quote;source(auth.source_ref,'source_ref');str(auth.user_text,'user_text');
+    if(auth.action!=='write_memory'||auth.project_id!==projectId)fail('INVALID_AUTHORIZATION','Explicit write_memory authorization for this project is required.');
+    matchAuthorizationQuote(auth);
     const at=new Date().toISOString(),changes=arr(input.changes,'changes',100);if(!changes.length)fail('INVALID_DATA','At least one change is required.');
     const events=changes.map((value,i)=>{
       const change=structuredClone(obj(value,'change'));if(['id','recorded_at','at'].some(k=>k in change))fail('INVALID_DATA','prepare generates event IDs and recorded_at; supply actual observed/effective dates inside records only.');
       source(change.source_ref,'change.source_ref');
+      for(const key of ['knowledge','decision','task'])if(change[key]&&'code_refs' in obj(change[key],key))for(const baseline of arr((change[key] as Record<string,unknown>).code_refs,'code_refs',30)){
+        const b=obj(baseline,'baseline');if(b.scope!==undefined){if(b.scope!=='file'||(b.symbol!==undefined&&b.symbol!=='@file'))fail('INVALID_DATA','File-level input requires scope=file and no function symbol.');delete b.scope;b.symbol='@file';}
+      }
       if(input.capture_code_baselines){for(const key of ['knowledge','decision','task'])if(change[key]&&'code_refs' in obj(change[key],key))for(const baseline of arr((change[key] as Record<string,unknown>).code_refs,'code_refs',30)){const b=obj(baseline,'baseline');if(b.sha256!==null||b.observed_at!==null)fail('INVALID_DATA','Automatic baseline capture requires null hash/date inputs; it must not rewrite old evidence.');b.sha256=fileHash(project.workspace,str(b.path,'path'));b.observed_at=at;}}
       return {...change,id:`capture-${hash({request:input.request_id,index:i}).slice(0,40)}`,recorded_at:at} as unknown as Event;
     });

@@ -49,14 +49,22 @@ function factorSourceQuotes(value:unknown,quotes:Record<string,string>){
 export function resume(inputValue:unknown,ctx:{project_id:string;revision:string;workspace:string;manifest:Manifest;index:DiscoveryIndex;continuity:ContinuityIndex;read:(id:string)=>CurrentRecord;reads:string[]}){
   const input=object(inputValue);fields(input,[],['task_id','requested_action','max_bytes','as_of']);
   const action=input.requested_action??'analyze';if(!['analyze','propose','edit','verify'].includes(action as string))throw new RelayError('INVALID_ACTION','Unknown requested action.');
-  const budget=input.max_bytes??20000;if(!Number.isSafeInteger(budget)||(budget as number)<512||(budget as number)>65536)throw new RelayError('INVALID_BUDGET','max_bytes must be 512–65536.');
+  let budget=input.max_bytes??20000;if(!Number.isSafeInteger(budget)||(budget as number)<512||(budget as number)>65536)throw new RelayError('INVALID_BUDGET','max_bytes must be 512–65536.');
   const asOf=input.as_of??new Date().toISOString(),now=typeof asOf==='string'?dateValue(asOf):null;
   if(now===null||now>Date.now())throw new RelayError('INVALID_TIME','as_of must be a real nonfuture UTC time.');
   const taskId=input.task_id??ctx.continuity.active_task_id;
   const tasks=ctx.index.rows.filter(r=>r.kind==='task'&&r.lifecycle==='active'&&r.status!=='completed');
   const base={schema_version:'0.1',project_id:ctx.project_id,revision:ctx.revision,as_of:asOf,requested_action:action,execution_authority:false};
   if(taskId===null){
-    const result={...base,status:tasks.length?'task_selection_required':'no_task',ready_for_requested_action:false,tasks:tasks.slice(0,10).map(candidate),total_tasks:tasks.length,more:tasks.length>10?{command:'tasks',cursor_required:true}:null};
+    const recent=(ctx.continuity.recent_completed_task_ids??[]).slice(0,3).map(id=>{
+      const r=ctx.read(id),t=r.data as TaskCheckpoint;
+      if(r.kind!=='task'||r.lifecycle!=='active'||t.status!=='completed')throw new RelayError('CORRUPT_STORE','Completed handoff index differs from its record.');
+      return {id:r.id,version:r.version,summary:r.summary,status:'completed',last_completed:t.last_completed.slice(-2).map(s=>s.slice(0,300)),handoff_next_action:t.next_action.slice(0,300),
+        source_ref:{uri:r.source_ref.uri,anchor:r.source_ref.anchor},detail_query:{ids:[r.id]},execution_authority:false};
+    });
+    const result={...base,status:tasks.length?'task_selection_required':'no_task',ready_for_requested_action:false,tasks:tasks.slice(0,10).map(candidate),total_tasks:tasks.length,more:tasks.length>10?{command:'tasks',cursor_required:true}:null,
+      recent_completed:recent,omitted:[] as {kind:string;count:number}[],note:'Completed handoffs are read-only history of task position. They do not select or authorize a new task.'};
+    while(bytes(result)>(budget as number)&&recent.length){recent.pop();result.omitted=[{kind:'recent_completed',count:(ctx.continuity.recent_completed_task_ids??[]).slice(0,3).length-recent.length}];}
     if(bytes(result)>(budget as number))throw new RelayError('BUDGET_TOO_SMALL','Task candidates cannot fit. Use tasks with pagination or increase the budget.');return result;
   }
   identifier(taskId);const taskRow=ctx.index.rows.find(r=>r.id===taskId);
@@ -113,13 +121,17 @@ export function resume(inputValue:unknown,ctx:{project_id:string;revision:string
   const readRoot=dirname(ctx.reads.find(p=>p.endsWith('discovery.json'))!);
   const groupedBaselines=[...new Set(baselineResults.map(b=>canonical(b.baseline)))].map(key=>({record_ids:baselineResults.filter(b=>canonical(b.baseline)===key).map(b=>b.record_id),baseline:JSON.parse(key) as ReturnType<typeof checkBaseline>}));
   const shared:SharedContext={scopes:[],requirements:[],sources:[]};
-  const result={...base,status:uniqueGaps.some(g=>g.blocking)?'needs_review':'ready',ready_for_requested_action:!uniqueGaps.some(g=>g.blocking),task:compactRecord(record,groupedBaselines,ctx.project_id,shared),required_records:loaded.filter(r=>r.id!==taskId).map(r=>compactRecord(r,groupedBaselines,ctx.project_id,shared)),shared,verification,code_baselines:groupedBaselines,code_baseline_coverage:baselineResults.length?'recorded_files_only':'unknown',knowledge_candidates:knowledge,gaps:uniqueGaps,omitted,required_count:required.size,restored_count:loaded.length,read_root:readRoot,reads:ctx.reads.map(p=>relative(readRoot,p).replaceAll('\\','/')),budget:{limit_bytes:budget,used_bytes:0},source_quotes:{} as Record<string,string>,metadata_details:{command:'records',fields:['question.latest_event_id','task.capture.reason unless incomplete'],question_created_at:'equals updated_at when omitted'},note:'Compact: scope_ref/requirement_refs_ref/source_ref_id index shared.scopes/requirements/sources; common data fields are on envelope, statement/fact/text equal summary; code_baseline_refs index code_baselines; quote_ref indexes source_quotes. Use records for full editable data. Candidates are not authority; unchanged hashes are not tests.'};
+  const result={...base,status:uniqueGaps.some(g=>g.blocking)?'needs_review':'ready',ready_for_requested_action:!uniqueGaps.some(g=>g.blocking),task:compactRecord(record,groupedBaselines,ctx.project_id,shared),required_records:loaded.filter(r=>r.id!==taskId).map(r=>compactRecord(r,groupedBaselines,ctx.project_id,shared)),shared,verification,code_baselines:groupedBaselines,code_baseline_coverage:baselineResults.length?'recorded_files_only':'unknown',knowledge_candidates:knowledge,gaps:uniqueGaps,omitted,required_count:required.size,restored_count:loaded.length,read_root:readRoot,reads:ctx.reads.map(p=>relative(readRoot,p).replaceAll('\\','/')),budget:{limit_bytes:budget as number,used_bytes:0} as {limit_bytes:number;used_bytes:number;auto_expanded_from?:number},source_quotes:{} as Record<string,string>,metadata_details:{command:'records',fields:['question.latest_event_id','task.capture.reason unless incomplete'],question_created_at:'equals updated_at when omitted'},note:'Compact: scope_ref/requirement_refs_ref/source_ref_id index shared.scopes/requirements/sources; common data fields are on envelope, statement/fact/text equal summary; code_baseline_refs index code_baselines; quote_ref indexes source_quotes. Use records for full editable data. Candidates are not authority; unchanged hashes are not tests.'};
   factorSourceQuotes(result.task,result.source_quotes);factorSourceQuotes(result.required_records,result.source_quotes);factorSourceQuotes(result.verification,result.source_quotes);
   // A matching current hash is identical to sha256; retain one copy without losing evidence.
   for(const row of result.code_baselines)if(row.baseline.status==='unchanged')delete (row.baseline as Partial<typeof row.baseline>).current_sha256;
   result.note+=' For unchanged baselines, current_sha256 equals sha256.';
   while(bytes(result)>(budget as number)&&result.knowledge_candidates.length){result.knowledge_candidates.pop();if(!omitted.some(o=>o.kind==='knowledge_candidates'))omitted.push({kind:'knowledge_candidates',count:1,reason:'budget; use discover for more'});else omitted.find(o=>o.kind==='knowledge_candidates')!.count++;}
   if(bytes(result)>(budget as number)&&result.reads.length){omitted.push({kind:'read_path_trace',count:result.reads.length,reason:'budget; rerun resume with more max_bytes for paths only; all mandatory records remain'});result.reads=[];result.read_root="";}
+  if(input.max_bytes===undefined&&required.size<=100&&bytes(result)>20000){
+    budget=Math.min(65536,Math.ceil((bytes(result)+256)/4096)*4096);
+    result.budget.limit_bytes=budget as number;result.budget.auto_expanded_from=20000;
+  }
   if(bytes(result)>(budget as number)||required.size>100){
     const diagnostic={...base,status:'incomplete',ready_for_requested_action:false,task_id:taskId,task_version:record.version,goal:task.goal.slice(0,300),required_count:required.size,restored_count:0,omitted:[{kind:'mandatory_context',count:required.size,reason:required.size>100?'record_limit':'budget'}],gaps:[{code:'mandatory_context_omitted',blocking:true,message:'Required task context cannot fit together. Increase max_bytes or narrow task references. Do not execute with partial context.'}],recovery:{command:'resume',task_id:taskId,max_bytes:65536},budget:{limit_bytes:budget,used_bytes:0}};
     for(let i=0;i<3;i++)diagnostic.budget.used_bytes=bytes(diagnostic);

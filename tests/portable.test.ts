@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkQuestionResume } from './question-resume-scenario.ts';
+import { runTrialUpgrade } from './trial-upgrade-scenario.ts';
+import { checkFieldFeedback } from './field-feedback-scenario.ts';
 
 const repository = fileURLToPath(new URL('../', import.meta.url));
 const release = join(repository, 'release', 'gameplay-relay');
@@ -278,6 +280,65 @@ test('Windows portable product survives relocation without installed Node, npm o
         invoke, input, output: name => join(inputs, `${name}.json`), query: rawQuery,
         authorization, revision: appended.revision, selectedTask: task.id,
       });
+      // The relocated runtime also reads and reviews a selected session without a network or SDK.
+      const session_id = 'portable-review-fixture', file = join(inputs, `${session_id}.jsonl`);
+      const quote = '确认：便携回顾：保留实际原话作为补录证据';
+      writeFileSync(file, JSON.stringify({
+        type: 'user', uuid: 'portable-user', sessionId: session_id, cwd: workspace,
+        message: { role: 'user', content: quote },
+      }) + '\r\n', { flag: 'wx' });
+      const selectedSource = { file, session_id };
+      const unchanged = snapshotFiles(memory);
+      const review = invoke('session-review', '--input', input('会话回顾 输入', selectedSource));
+      const candidate = review.candidates[0];
+      assert.equal(candidate.status, 'missing');
+      assert.equal(candidate.source_ref.quote, quote);
+      const out = join(inputs, '回顾补录 输出.json');
+      invoke('session-review-prepare', '--input', input('确认补录 输入', {
+        source: selectedSource, review_id: review.review_id, candidate_id: candidate.id,
+        request_id: 'portable-review', authorization,
+      }), '--out', out);
+      assert.equal(snapshotFiles(memory), unchanged);
+      assert.equal(invoke('append', '--input', out).changed, true);
+      assert.equal(invoke('append', '--input', out).changed, false);
+      assert.ok(invoke('resume').required_records.some((r: { id: string }) => r.id === candidate.record_id));
+    });
+  }
+
+  for (const oldVersion of ['v021', 'v022'] as const) {
+    await t.test(`CMD and bundled audit: ${oldVersion} upgrades into a fresh A → B → C handoff`, () => {
+      const root = join(temporary, `${oldVersion} 试用验收`);
+      mkdirSync(root);
+      const memory = join(root, '隔离 Memory');
+      const auditScript = join(product, 'scripts', 'audit-trial-upgrade.mjs');
+      assert.ok(existsSync(join(product, 'docs', 'trial-runbook.md')));
+      const report = runTrialUpgrade({
+        oldVersion, root, memory, workspace: join(root, '合成 工作区'),
+        snapshot: () => snapshotFiles(memory),
+        invoke(command, args, expectedError) {
+          const child = launchers[1].invoke([command, ...args]);
+          if (!expectedError) return successJSON(child);
+          assert.equal(child.status, 1, child.stdout + child.stderr);
+          const result = JSON.parse(child.stdout.replace(/^\uFEFF/u, ''));
+          assert.equal(result.error.code, expectedError);
+          return result;
+        },
+        audit(before, after, plan, shouldFail) {
+          const child = execute(runtime, [auditScript, before, after, plan]);
+          assert.equal(child.status, shouldFail ? 1 : 0, child.stdout + child.stderr);
+          return JSON.parse(child.stdout);
+        },
+      });
+      t.diagnostic(JSON.stringify(report));
+      if(oldVersion==='v022') {
+        const projectArgs=['--store',memory,'--project','synthetic-news'];
+        checkFieldFeedback({
+          root,workspace:join(root,'合成 工作区'),revision:report.sessionB,selectedTask:'trial-drag-task',
+          authorization:{action:'write_memory',project_id:'synthetic-news',user_text:'TEST ONLY packaged field acceptance',source_ref:{uri:'fixture:packaged-fields',anchor:'synthetic',quote:'TEST ONLY packaged field acceptance'}},
+          invoke:(command,...args)=>successJSON(launchers[1].invoke([command,...projectArgs,...args])),
+          input:(name,value)=>{const file=join(root,name+'.json');writeFileSync(file,JSON.stringify(value),{flag:'wx'});return file;},
+        });
+      }
     });
   }
 

@@ -7,6 +7,7 @@ import { RelayError } from "./model.js";
 import { Store, canonical } from "./store.js";
 import { REQUEST_BYTES, FULL_REQUEST_BYTES } from "./limits.js";
 import { build } from "./builder.js";
+import { readClaudeSession } from "./session-source.js";
 import { candidateDigest, prepareWrite, reviewMarkdown, validateCandidates } from "./importer.js";
 const HELP = `GameplayRelay ${CLI_VERSION} — CLI + Skill (Node.js 24+)
 Usage: node dist/cli.js <command> [options]
@@ -38,6 +39,10 @@ Usage: node dist/cli.js <command> [options]
   inspect       --store DIR --project ID [--input FILE]
   export        --store DIR --project ID --out FILE
   get-history   --store DIR --project ID --input FILE
+  session-source --store DIR --project ID --input FILE
+  session-review --store DIR --project ID --input FILE
+  session-review-prepare --store DIR --project ID --input FILE --out FILE
+  session-review-withdraw --store DIR --project ID --input FILE --out FILE
   review-import --input FILE --out DIR
   promote       --store DIR --project ID --input FILE --review FILE --out FILE [--base-revision HASH]
 Store may also be set by GAMEPLAY_RELAY_HOME. Paths are resolved from current directory.
@@ -78,7 +83,8 @@ export function run(argv) {
         build: ['store', 'project', 'workspace', 'query', 'budget-bytes', 'context-only'],
         write: ['store', 'project', 'input'], 'get-history': ['store', 'project', 'input'],
         append: ['store', 'project', 'input'], inspect: ['store', 'project', 'input'], export: ['store', 'project', 'out'],
-        'review-import': ['input', 'out'], promote: ['store', 'project', 'input', 'review', 'out', 'base-revision']
+        'review-import': ['input', 'out'], 'session-source': ['store', 'project', 'input'], 'session-review': ['store', 'project', 'input'],
+        'session-review-prepare': ['store', 'project', 'input', 'out'], 'session-review-withdraw': ['store', 'project', 'input', 'out'], promote: ['store', 'project', 'input', 'review', 'out', 'base-revision']
     };
     // Allow global flags before the command, as well as flags after it.
     let commandIndex = -1;
@@ -145,6 +151,16 @@ export function run(argv) {
         return flags['context-only'] ? result.context : result;
     }
     const projectId = required('project');
+    if (command === 'session-source')
+        return readClaudeSession(store.resolveProject(projectId), readJSON(required('input'), 8192));
+    if (command === 'session-review')
+        return store.sessionReview(projectId, readJSON(required('input'), 32_768));
+    if (command === 'session-review-prepare' || command === 'session-review-withdraw') {
+        const out = resolve(required('out'));
+        const request = store.prepareSessionReview(projectId, readJSON(required('input'), 32_768), command === 'session-review-withdraw');
+        writeFileSync(out, canonical(request) + '\n', { flag: 'wx' });
+        return { file: out, request_id: request.request_id, base_revision: request.base_revision, events: request.events.length, memory_written: false };
+    }
     if (command === 'compatibility')
         return store.compatibility(projectId);
     if (command === 'ensure-ready')
