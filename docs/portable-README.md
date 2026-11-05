@@ -1,5 +1,7 @@
 # GameplayRelay 便携版 · CLI + Skill
 
+本包是 **GameplayRelay 0.4.1 · Windows x64**。修复说明见 [现场反馈修复](docs/field-feedback-041.md)。
+
 这个目录是完整的 **Windows x64** 产品包。已经包含 Node.js、编译后的 CLI、PowerShell/CMD 启动器和配套 Skill；目标电脑不需要安装 Node、npm、Python、TypeScript 或下载依赖。
 
 解压后保留整个 `gameplay-relay` 文件夹。可以放到有空格、中文的路径，启动器不会改变当前工作目录。
@@ -99,6 +101,6 @@ ZIP 旁提供 `.sha256` 校验文件。解压后的文件可用包内 Node 检�
 
 ## 试用新版入口前的核对
 
-在试用会话中显式使用本目录的 CLI 与 Skill，用本目录的 relay.cmd --version 核对 0.4.0。upgrade-plan.required_entry 显示实际 CLI 路径；升级或开启自动政策要附有来源的 entry_confirmation。直接 build 会提示 upgrade_required，但不会自动写入。批量日期补录与纠错用 time-plan、time-prepare、append；格式与来源要求见 references/cli.md 和 docs/upgrade-design.md。
+在试用会话中显式使用本目录的 CLI 与 Skill，用本目录的 relay.cmd --version 核对 0.4.1。upgrade-plan.required_entry 显示实际 CLI 路径；升级或开启自动政策要附有来源的 entry_confirmation。直接 build 会提示 upgrade_required，但不会自动写入。批量日期补录与纠错用 time-plan、time-prepare、append；格式与来源要求见 references/cli.md 和 docs/upgrade-design.md。
 
 本试用包包含稳定需求 key、需求修订与复核、待确认事项和跨模块概览。跨会话继续用 resume；项目知识候选用 discover，当前正文用 records，完整更新用 prepare/append。指定 Claude Code 会话的手动回顾见 references/session-review.md。

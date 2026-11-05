@@ -82,7 +82,7 @@ export function resume(inputValue, ctx) {
     const action = input.requested_action ?? 'analyze';
     if (!['analyze', 'propose', 'edit', 'verify'].includes(action))
         throw new RelayError('INVALID_ACTION', 'Unknown requested action.');
-    const budget = input.max_bytes ?? 20000;
+    let budget = input.max_bytes ?? 20000;
     if (!Number.isSafeInteger(budget) || budget < 512 || budget > 65536)
         throw new RelayError('INVALID_BUDGET', 'max_bytes must be 512–65536.');
     const asOf = input.as_of ?? new Date().toISOString(), now = typeof asOf === 'string' ? dateValue(asOf) : null;
@@ -92,7 +92,19 @@ export function resume(inputValue, ctx) {
     const tasks = ctx.index.rows.filter(r => r.kind === 'task' && r.lifecycle === 'active' && r.status !== 'completed');
     const base = { schema_version: '0.1', project_id: ctx.project_id, revision: ctx.revision, as_of: asOf, requested_action: action, execution_authority: false };
     if (taskId === null) {
-        const result = { ...base, status: tasks.length ? 'task_selection_required' : 'no_task', ready_for_requested_action: false, tasks: tasks.slice(0, 10).map(candidate), total_tasks: tasks.length, more: tasks.length > 10 ? { command: 'tasks', cursor_required: true } : null };
+        const recent = (ctx.continuity.recent_completed_task_ids ?? []).slice(0, 3).map(id => {
+            const r = ctx.read(id), t = r.data;
+            if (r.kind !== 'task' || r.lifecycle !== 'active' || t.status !== 'completed')
+                throw new RelayError('CORRUPT_STORE', 'Completed handoff index differs from its record.');
+            return { id: r.id, version: r.version, summary: r.summary, status: 'completed', last_completed: t.last_completed.slice(-2).map(s => s.slice(0, 300)), handoff_next_action: t.next_action.slice(0, 300),
+                source_ref: { uri: r.source_ref.uri, anchor: r.source_ref.anchor }, detail_query: { ids: [r.id] }, execution_authority: false };
+        });
+        const result = { ...base, status: tasks.length ? 'task_selection_required' : 'no_task', ready_for_requested_action: false, tasks: tasks.slice(0, 10).map(candidate), total_tasks: tasks.length, more: tasks.length > 10 ? { command: 'tasks', cursor_required: true } : null,
+            recent_completed: recent, omitted: [], note: 'Completed handoffs are read-only history of task position. They do not select or authorize a new task.' };
+        while (bytes(result) > budget && recent.length) {
+            recent.pop();
+            result.omitted = [{ kind: 'recent_completed', count: (ctx.continuity.recent_completed_task_ids ?? []).slice(0, 3).length - recent.length }];
+        }
         if (bytes(result) > budget)
             throw new RelayError('BUDGET_TOO_SMALL', 'Task candidates cannot fit. Use tasks with pagination or increase the budget.');
         return result;
@@ -221,6 +233,11 @@ export function resume(inputValue, ctx) {
         omitted.push({ kind: 'read_path_trace', count: result.reads.length, reason: 'budget; rerun resume with more max_bytes for paths only; all mandatory records remain' });
         result.reads = [];
         result.read_root = "";
+    }
+    if (input.max_bytes === undefined && required.size <= 100 && bytes(result) > 20000) {
+        budget = Math.min(65536, Math.ceil((bytes(result) + 256) / 4096) * 4096);
+        result.budget.limit_bytes = budget;
+        result.budget.auto_expanded_from = 20000;
     }
     if (bytes(result) > budget || required.size > 100) {
         const diagnostic = { ...base, status: 'incomplete', ready_for_requested_action: false, task_id: taskId, task_version: record.version, goal: task.goal.slice(0, 300), required_count: required.size, restored_count: 0, omitted: [{ kind: 'mandatory_context', count: required.size, reason: required.size > 100 ? 'record_limit' : 'budget' }], gaps: [{ code: 'mandatory_context_omitted', blocking: true, message: 'Required task context cannot fit together. Increase max_bytes or narrow task references. Do not execute with partial context.' }], recovery: { command: 'resume', task_id: taskId, max_bytes: 65536 }, budget: { limit_bytes: budget, used_bytes: 0 } };

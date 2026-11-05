@@ -8,6 +8,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath } from 'node:url';
 import { checkQuestionResume } from './question-resume-scenario.ts';
 import { runTrialUpgrade } from './trial-upgrade-scenario.ts';
+import { checkFieldFeedback } from './field-feedback-scenario.ts';
 
 const repository = fileURLToPath(new URL('../', import.meta.url));
 const release = join(repository, 'release', 'gameplay-relay');
@@ -329,6 +330,15 @@ test('Windows portable product survives relocation without installed Node, npm o
         },
       });
       t.diagnostic(JSON.stringify(report));
+      if(oldVersion==='v022') {
+        const projectArgs=['--store',memory,'--project','synthetic-news'];
+        checkFieldFeedback({
+          root,workspace:join(root,'合成 工作区'),revision:report.sessionB,selectedTask:'trial-drag-task',
+          authorization:{action:'write_memory',project_id:'synthetic-news',user_text:'TEST ONLY packaged field acceptance',source_ref:{uri:'fixture:packaged-fields',anchor:'synthetic',quote:'TEST ONLY packaged field acceptance'}},
+          invoke:(command,...args)=>successJSON(launchers[1].invoke([command,...projectArgs,...args])),
+          input:(name,value)=>{const file=join(root,name+'.json');writeFileSync(file,JSON.stringify(value),{flag:'wx'});return file;},
+        });
+      }
     });
   }
 

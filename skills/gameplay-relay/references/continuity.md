@@ -13,7 +13,7 @@
 | prepare | 下节完整请求 | 校验全部变更并生成原子 append 请求，不修改 Memory |
 | append | prepare 输出文件原样 | 并发 CAS、幂等请求、一次提交 |
 
-前三个列表支持 cursor、max_bytes，默认 discover/records 为 20,000、tasks 为 16,384 UTF-8 字节，每页最多 20 条。恢复默认 20,000，范围 512–65,536。写入后所有查询游标重新开始。resume 的 mandatory_context 遗漏不允许靠忽略 gaps 继续；按 recovery 扩预算或缩小任务依赖。超出 100 个必要记录须拆分任务。
+前三个列表支持 cursor、max_bytes，默认 discover/records 为 20,000、tasks 为 16,384 UTF-8 字节，每页最多 20 条。恢复未指定 max_bytes 时优先使用 20,000；必要记录放不下则在同次调用内自动扩大，最高 65,536，并在 budget.auto_expanded_from 标明。显式 max_bytes 仍为硬上限，范围 512–65,536。写入后所有查询游标重新开始。resume 的 mandatory_context 遗漏不允许靠忽略 gaps 继续；按 recovery 扩预算或缩小任务依赖。超出 100 个必要记录须拆分任务。
 
 resume 使用紧凑表示：外层 scope_ref / requirement_refs_ref / source_ref_id 分别是 shared.scopes / shared.requirements / shared.sources 的数组索引，正文不重复这些对象。来源 quote_ref 对应同一响应 source_quotes 的完整引文。data 中与外层 envelope 重复的 id/summary/source_ref/scopes/requirement_refs 不重复出现；statement/fact/text 与外层 summary 相同；code_baseline_refs 指向同一响应 code_baselines 数组。Question.created_at 缺省时等于 updated_at，审计用 latest_event_id 及非 incomplete 的 task.capture.reason 通过 records 查看（incomplete 原因始终保留），metadata_details 会明确标注。更新记录前用 records 取完整负载，不直接把紧凑 data 原样回写。reads 是相对 read_root 的实际读取路径。仅诊断路径列表装不下时可省略 reads/read_root，并在 omitted.read_path_trace 明示数量；业务必需记录仍完整保留，扩大预算仅用于复查路径。unchanged 基线的 current_sha256 等于 sha256，不重复输出；verification.criteria.gaps 保留判定代码和 blocking，实际依据在对应 State 正文。
 
@@ -87,4 +87,11 @@ capture 必须包含 requirements/states/decisions/questions/knowledge/pointers 
 
 prepare 自动生成 ID/记录时间；结果未知时重试原 append 文件，不重新 prepare 生成不同时间。STALE_REVISION 时读取当前相关记录，合并后以新 request_id 重新准备。expected_version 不能只自增绕过冲突。prepare 回执列出 counts 和 task_capture；append 成功证明整批提交，不证明语义提取没有遗漏。调用方仍对六类核对的真实性负责。
 
-新格式为 schema 0.3 + projection memory-0.4.0，minimum_cli_version=0.4.0。旧 0.3.1 及更早受支持存储须按 cli.md 的真实迁移授权升级；旧入口不能向新投影写入。不要手动编辑 revisions 或 CURRENT。
+新格式为 schema 0.3 + projection memory-0.4.1，minimum_cli_version=0.4.1。0.4.0 及更早受支持存储须按 cli.md 的真实迁移授权升级；旧入口不能向新投影写入。不要手动编辑 revisions 或 CURRENT。
+
+## 0.4.1 写入与接续
+
+- put_scoped_decision.supersedes 可以指向当前 active 的旧 decision 或新 scoped_decision；必须使用新 ID。旧正文、理由、来源与全部旧事件保留，退役历史记录 replaced_by。旧任务若仍钉住旧版本会提示 record_changed 并带出替代记录，不能自动当作已复核。
+- prepare.authorization 允许省略 user_text，由当前 source_ref.quote 原样填充；同时填写时仍逐字比较。不一致错误只给字段、长度和首个 UTF-16 差异位置，不输出授权全文。直接 append 仍要求完整、相等的授权字段。
+- 文件级引用在 prepare 输入使用 `{path,scope:"file",sha256:null,observed_at:null}`；工具去除 scope、保存 `symbol:"@file"`，表示整个文件，不是假造函数名。capture_code_baselines=true 时仍实际读取文件并计算哈希。
+- no_task / task_selection_required 可附 recent_completed（最多三项），仅包含已完成交接摘要和 records 入口；ready_for_requested_action 与 execution_authority 仍为 false，当前任务指针不变。

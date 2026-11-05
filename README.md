@@ -1,12 +1,12 @@
-# GameplayRelay v0.3.1（需求生命周期、待确认事项与整体盘点）
+# GameplayRelay v0.4.1（跨会话连续性与现场反馈修复）
 
 为持续开发中的 Gameplay 任务恢复当前有效事实，生成有界 Task Context，并通过 Context Trace 解释信息选择。部署形式为 CLI + Skill。`ready` 表示资料足以开始当前任务；实际完成条件由 Requirement 的 Verification Contract 定义。
 
 ## Windows 便携安装
 
-本支线源码与 dist 为 v0.3.1；本轮未发布新便携包。已有 v0.2.2 ZIP 不包含本轮能力，不能将支线完成理解为本机已升级。旧 v0.1 发布包不包含新命令。
+本支线提供 CLI、Skill 和 Windows x64 试用包；以 PR #5 最新通过验收的工作流产物为准。[0.4.1 修复说明](docs/field-feedback-041.md)与[升级手册](docs/trial-runbook.md)包含预算、跨格式决定替代、入口核对和迁移边界。
 
-现有 v0.1 可从 [Releases](https://github.com/17436211/GameplayRelay/releases) 下载 `GameplayRelay-0.1.0-win-x64.zip` 并解压。Windows 10/11 x64 包自带 Node.js，无需安装 Node、npm 或 Python。
+Windows x64 包自带 Node.js，无需安装 Node、npm 或 Python。旧 Releases 中的包不包含本轮能力，安装新包后仍须核对实际 Agent 入口和 Memory 投影。
 
 在解压后的 `gameplay-relay` 目录打开终端：
 

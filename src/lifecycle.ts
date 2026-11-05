@@ -12,7 +12,7 @@ const excerpt=(value:string)=>({excerpt:[...value].slice(0,240).join(''),excerpt
 const outcome=(v:unknown):ReviewOutcome=>{if(!['confirmed_applicable','needs_changes','not_applicable'].includes(v as string))fail('INVALID_DATA','Invalid review outcome.');return v as ReviewOutcome;};
 type Fact=Requirement|StateRecord|Decision|CodePointer;
 type Review={event_id:string;source_ref:SourceRef;outcome:ReviewOutcome;reason:string;expected_ids?:string[]};
-type HistoryRow={event_id:string;at:string;type:string;lifecycle:string;source_ref:SourceRef;record:unknown;change_reason?:string};
+type HistoryRow={event_id:string;at:string;type:string;lifecycle:string;source_ref:SourceRef;record:unknown;change_reason?:string;replaced_by?:string};
 export type LifecycleInputs={records:Map<string,Fact>;recordTypes:Map<string,string>;currentReq:Set<string>;currentState:Set<string>;currentPointer:Set<string>;history:Map<string,HistoryRow[]>};
 export class Lifecycle {
   versions=new Map<string,RequirementVersion>();
