@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { RelayError } from './model.ts';
 import type { Authorization, Criterion, FeatureDefinition, SourceRef, Stream, WriteRequest } from './model.ts';
-import { canonical, compileStream } from './store.ts';
+import { canonical, compileStream, normalizeAuthorization } from './store.ts';
 
 export type CandidateDraft = {
   temp_id: string; classification: 'requirement' | 'suggestion' | 'background' | 'conflict';
@@ -77,14 +77,11 @@ export const candidateDigest = (doc: CandidateDocument): string => createHash('s
 export function prepareWrite(doc: CandidateDocument, rawReview: unknown, previous: { revision: string | null; stream: Stream | null }, now = new Date().toISOString()): WriteRequest {
   if (!object(rawReview) || rawReview.schema_version !== '0.1' || !str(rawReview.user_text) || !Array.isArray(rawReview.approvals) || !rawReview.approvals.length) fail('Review requires user_text, source_ref and explicit nonempty approvals.');
   source(rawReview.source_ref);
-  const review = rawReview as unknown as Review;
+  const review = structuredClone(rawReview) as unknown as Review;
   keys(review,['schema_version','candidate_digest','user_text','source_ref','approvals','authorization'],'review');
   if (review.candidate_digest !== candidateDigest(doc)) fail('candidate_digest is missing or stale; review the exact current candidate document again.');
   if (review.source_ref.quote !== review.user_text) fail('Review source quote must exactly preserve the reviewer user_text.');
-  if (!object(review.authorization) || review.authorization.action !== 'write_memory' || review.authorization.project_id !== doc.project_id || !str(review.authorization.user_text)) fail('Separate explicit write_memory authorization is required.');
-  source(review.authorization.source_ref);
-  keys(review.authorization,['action','project_id','user_text','source_ref'],'authorization');
-  if (review.authorization.source_ref.quote !== review.authorization.user_text) fail('Authorization source quote must exactly preserve user_text.');
+  review.authorization=normalizeAuthorization(review.authorization,doc.project_id,'write_memory') as Authorization;
   if (previous.stream && previous.stream.project_id !== doc.project_id) fail('Project mismatch.');
   const chosen: { draft: CandidateDraft; requirement_id: string }[] = [];
   const approved = new Set<string>(); const ids = new Set<string>();

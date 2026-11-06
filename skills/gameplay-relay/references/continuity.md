@@ -89,9 +89,11 @@ prepare 自动生成 ID/记录时间；结果未知时重试原 append 文件，
 
 新格式为 schema 0.3 + projection memory-0.4.1，minimum_cli_version=0.4.1。0.4.0 及更早受支持存储须按 cli.md 的真实迁移授权升级；旧入口不能向新投影写入。不要手动编辑 revisions 或 CURRENT。
 
-## 0.4.1 写入与接续
+## 0.4.1 / 0.4.2 写入与接续
 
 - put_scoped_decision.supersedes 可以指向当前 active 的旧 decision 或新 scoped_decision；必须使用新 ID。旧正文、理由、来源与全部旧事件保留，退役历史记录 replaced_by。旧任务若仍钉住旧版本会提示 record_changed 并带出替代记录，不能自动当作已复核。
-- prepare.authorization 允许省略 user_text，由当前 source_ref.quote 原样填充；同时填写时仍逐字比较。不一致错误只给字段、长度和首个 UTF-16 差异位置，不输出授权全文。直接 append 仍要求完整、相等的授权字段。
+- 0.4.2 所有授权入口均允许省略 authorization.user_text，由当前 source_ref.quote 原样填充，包括直接 write/append、升级、项目管理、promote 与会话回顾准备；action/project_id/真实来源仍必填。同时填写时仍逐字比较，规范化后的请求与审计保留完整字段。promote 顶层 review.user_text 仍必填，属于独立的候选审阅批准。不一致错误只给字段、长度和首个 UTF-16 差异位置，不输出授权全文。
 - 文件级引用在 prepare 输入使用 `{path,scope:"file",sha256:null,observed_at:null}`；工具去除 scope、保存 `symbol:"@file"`，表示整个文件，不是假造函数名。capture_code_baselines=true 时仍实际读取文件并计算哈希。
 - no_task / task_selection_required 可附 recent_completed（最多三项），仅包含已完成交接摘要和 records 入口；ready_for_requested_action 与 execution_authority 仍为 false，当前任务指针不变。
+
+0.4.2 的 code_refs 报错包含 details.field / record_id，并在 message 前标路径，如 `changes[1].decision.code_refs[0].symbol`。未填 scope 的 symbol 仍须非空；直接 append 的 events[N] 使用完整流绝对下标。完整错误样例及各入口 action 见 [CLI 参考](cli.md#v042-当前授权与跨会话契约)。CLI 0.4.2 沿用 memory-0.4.1，不需为本次修复再次迁移。

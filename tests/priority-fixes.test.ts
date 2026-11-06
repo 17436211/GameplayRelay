@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {fixture,state,source,now,code,fileDigest} from './batch2-helpers.ts';
 import {Store,canonical} from '../src/store.ts';
 import {build} from '../src/builder.ts';
-import {CLI_VERSION,PROJECTION_VERSION} from '../src/version.ts';
+import {CLI_VERSION,PROJECTION_MIN_CLI_VERSION,PROJECTION_VERSION} from '../src/version.ts';
 const cliPath=fileURLToPath(new URL('../dist/cli.js',import.meta.url));
 type DateChange = {requirement_id:string;effective_at:string|null;source_ref:{uri:string;anchor:string;quote?:string};reason?:string};
 const changes=(date:string|null='2026-09-20T00:00:00Z'):DateChange[]=>[{requirement_id:'layout-v2',effective_at:date,source_ref:source},{requirement_id:'layout-drag',effective_at:date,source_ref:source}];
@@ -40,7 +40,7 @@ test('the unmodified v0.1 writer cannot silently downgrade a guarded migrated st
   const before=fileDigest(s.store.root);assert.throws(()=>old.snapshot(s.id));
   const candidate={schema_version:'0.1',project_id:s.id,events:[...current.stream!.events,{id:'old-client-progress',at:now,type:'record_state',source_ref:source,state:state('old-client')} ]};
   assert.throws(()=>old.write(s.id,{base_revision:current.revision,authorization:s.auth('write_memory'),stream:candidate}));assert.equal(fileDigest(s.store.root),before);assert.equal(s.store.compatibility(s.id).memory_schema,'0.3');
-  assert.equal(s.store.snapshot(s.id).manifest!.minimum_cli_version,CLI_VERSION);
+  assert.equal(s.store.snapshot(s.id).manifest!.minimum_cli_version,PROJECTION_MIN_CLI_VERSION);
 });
 test('original v0.2.1 Memory remains readable with an upgrade gap and migrates without changing passed facts or dates',t=>{
   const s=fixture(t);const meta=JSON.parse(readFileSync(new URL('fixtures/v021/metadata.json',import.meta.url),'utf8'));cpSync(new URL('fixtures/v021/revision',import.meta.url),join(s.projectDir,'revisions',meta.revision),{recursive:true});writeFileSync(join(s.projectDir,'CURRENT'),meta.revision+'\n');

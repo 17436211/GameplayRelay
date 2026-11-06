@@ -104,10 +104,18 @@ test('RV01/RV03/RV04: recover missed project decisions and feedback, reject conf
   s.cli('session-review-prepare', prepare(first, missing.id, 'old-auth', { authorization: {
     ...s.authorization, user_text: missing.source_ref.quote, source_ref: missing.source_ref,
   } }), denied, 'INVALID_AUTHORIZATION');
+  // Omitting the duplicated text must not bypass the historical-text self-authorization guard.
+  s.cli('session-review-prepare', prepare(first, missing.id, 'short-old-auth', { authorization: {
+    action: 'write_memory', project_id: s.id,
+    source_ref: { ...s.authorization.source_ref, quote: missing.source_ref.quote },
+  } }), denied, 'INVALID_AUTHORIZATION');
   assert.equal(existsSync(denied), false);
 
   const prepared = join(s.dir, '补录决定.json');
-  assert.equal(s.cli('session-review-prepare', prepare(first, missing.id, 'review-recover'), prepared).memory_written, false);
+  const shortAuth={ ...s.authorization };
+  delete (shortAuth as Partial<typeof s.authorization>).user_text;
+  assert.equal(s.cli('session-review-prepare', prepare(first, missing.id, 'review-recover', { authorization: shortAuth }), prepared).memory_written, false);
+  assert.equal(JSON.parse(readFileSync(prepared, 'utf8')).authorization.user_text, s.authorization.source_ref.quote);
   assert.equal(fileDigest(s.store.root), before);
   assert.equal(s.cli('append', undefined, undefined, 'invalid_arguments').error.code, 'invalid_arguments');
   const append = (file: string) => s.cli('append', JSON.parse(readFileSync(file, 'utf8')));

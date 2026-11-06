@@ -1,4 +1,4 @@
-export const CLI_VERSION = '0.4.1';
+export const CLI_VERSION = '0.4.2';
 export const PROJECTION_MIN_CLI_VERSION = '0.4.1';
 export const PROJECTION_VERSION = 'memory-0.4.1';
 export const READABLE_PROJECTIONS = ['memory-0.2.0', 'memory-0.2.1', 'memory-0.3.0', 'memory-0.3.1', 'memory-0.4.0', PROJECTION_VERSION];

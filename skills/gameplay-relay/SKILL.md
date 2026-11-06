@@ -32,7 +32,7 @@ description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前任�
 
 用户说“更新 Relay 记忆”且已有本项目授权时，对当前会话完成一次完整交接：逐项检查需求、状态、决定及否定方向、问题/反馈、项目知识、代码入口六类，把影响下一步的事实分别保存，再更新任务位置、下一步、前置条件及 record_refs。不能只写 Requirement/State 或把整个会话塞进一条摘要。每类 capture 明确 changed / unchanged / not_applicable / incomplete 及原因，未解决反馈存成 question。任务的 record_refs 显式关联此次交接必须保留的知识、决策、问题与指针；项目级已接受决定会自动按范围恢复。
 
-prepare.authorization 可以只填写当前 source_ref.quote，由工具逐字生成 user_text；不得改写授权原话，若显式填写两处仍须一致。文件级 code_refs 在 prepare 中用 scope=file 且不填 symbol，工具保存为明确的 @file 标记，不冒充函数名。替代旧 record_decision 可用 put_scoped_decision.supersedes 指向旧 ID，一次提交退役旧决定并记录新决定。
+所有授权入口均可省略 authorization.user_text，由工具按当前 source_ref.quote 逐字补齐（含直接 write/append、升级与项目管理）；action、project_id 和真实来源仍必填。promote 顶层 review.user_text 是独立的候选批准，仍须填写。不得改写授权原话，若显式填写两处仍须一致。字段校验错误先读 details.field / record_id 定位，不反复猜测整批输入。文件级 code_refs 在 prepare 中用 scope=file 且不填 symbol，工具保存为明确的 @file 标记，不冒充函数名。替代旧 record_decision 可用 put_scoped_decision.supersedes 指向旧 ID，一次提交退役旧决定并记录新决定。
 
 优先用通用 `prepare --out` 生成一次完整 append 请求，再 append 原文件；prepare 自动填写事件 ID 和 recorded_at，可读取指定代码文件生成真实基线，不填造业务生效/观察/验证时间。一批内先保存被引用记录再存 task，第一次选择任务单独附 select_task。更新任务与知识要带从 records 得到的 expected_version。用户不需要手写事件。写入回执汇报各类新增/更新、未完整项与当前任务；不把“已写入”表述成“所有未来问法都能命中”。仅在明确授权范围内写真实 Memory。
 
