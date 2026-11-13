@@ -1,6 +1,7 @@
 import { RelayError, bytes } from "./model.js";
 import { assessCriterion, stateEligibility, dateValue } from "./evidence.js";
 import { hash } from "./data.js";
+import { crStatusDefinitions, UNSET_CR_STATUS_BUCKET } from "./cr-status.js";
 export function overviewIndex(compiled) {
     const requirements = Object.values(compiled.modules).flatMap(m => m.requirements.map(r => {
         const items = m.lifecycle?.items.filter(i => i.target_version_id === r.id) ?? [];
@@ -89,5 +90,84 @@ export function queryOverview(index, revision, input, reads) {
             index.features.map(f => ({ type: 'feature', id: f.id, name: f.name, counts: count(scopeRows.filter(r => r.feature_id === f.id), f.id), query: { feature_id: f.id } }));
     const key = hash({ project: index.project_id, revision, feature: input.feature_id ?? null, module: input.module_id ?? null, as_of: asOf });
     return boundedPage(rows, { project_id: index.project_id, revision, as_of: asOf, counts: count(scopeRows, input.feature_id, input.module_id), counting_note: 'Counts overlap. with_current_state means a recorded current fact, not proven implementation. Ancestor questions appear in child scopes; do not sum child question counts. No completion percentage.', reads }, input, key, { as_of: asOf });
+}
+export function queryCrStatuses(index, revision, input, reads) {
+    const { feature_id, module_id, status_id, requirement_key } = input;
+    const mode = input.status_mode === undefined ? 'all' : input.status_mode;
+    if (!['all', 'unfinished', 'unset', 'definitions'].includes(mode))
+        throw new RelayError('INVALID_DATA', 'status_mode must be all, unfinished, unset or definitions.');
+    if (status_id !== undefined && input.status_mode !== undefined)
+        throw new RelayError('INVALID_DATA', 'Use status_id or status_mode.');
+    if (input.as_of !== undefined)
+        throw new RelayError('INVALID_DATA', 'CR status filters query the current revision. Omit as_of.');
+    const feature = index.features.find(item => item.id === feature_id);
+    if (feature_id !== undefined && !feature)
+        throw new RelayError('INVALID_SCOPE', 'Unknown Feature.');
+    if (module_id !== undefined && !feature?.modules.includes(module_id))
+        throw new RelayError('INVALID_SCOPE', 'Module requires its Feature and must belong to it.');
+    const cursorKey = hash({ project: index.project_id, revision, feature_id: feature_id ?? null, module_id: module_id ?? null,
+        requirement_key: requirement_key ?? null, status_id: status_id ?? null, mode });
+    const summary = { project_id: index.project_id, revision, feature_id: feature_id ?? null, module_id: module_id ?? null, reads };
+    if (mode === 'definitions') {
+        if (!feature || module_id !== undefined || requirement_key !== undefined)
+            throw new RelayError('INVALID_SCOPE', 'Status definitions require a Feature only.');
+        return boundedPage([...crStatusDefinitions(feature)], {
+            ...summary, status_mode: 'definitions', status_set: feature.customstate ? 'customstate' : 'default',
+        }, input, cursorKey);
+    }
+    if (status_id !== undefined) {
+        if (!feature)
+            throw new RelayError('INVALID_SCOPE', 'An exact status ID requires a Feature.');
+        if (!crStatusDefinitions(feature).some(state => state.id === status_id))
+            throw new RelayError('UNKNOWN_CR_STATUS', 'Status is outside this Feature’s effective set.');
+    }
+    const selected = typeof requirement_key === 'string' && Object.hasOwn(index.rows, requirement_key) ? index.rows[requirement_key] : undefined;
+    if (requirement_key !== undefined && (!selected || (feature && feature.id !== selected.feature_id) || (module_id && module_id !== selected.module_id)))
+        throw new RelayError('INVALID_REFERENCE', 'Requirement key is outside the current scope.');
+    const features = feature ? [feature] : index.features;
+    let unsetCount = 0;
+    const withoutUnfinishedStates = [];
+    const rows = features.flatMap(scope => {
+        if (selected && scope.id !== selected.feature_id)
+            return [];
+        const definitions = crStatusDefinitions(scope);
+        const byId = new Map(definitions.map(state => [state.id, state]));
+        const unfinished = definitions.filter(state => state.unfinished).map(state => state.id);
+        if (mode === 'unfinished' && !unfinished.length)
+            withoutUnfinishedStates.push(scope.id);
+        const buckets = scope.by_status;
+        const keysFor = (id) => Object.hasOwn(buckets, id) ? buckets[id] : [];
+        const unsetKeys = keysFor(UNSET_CR_STATUS_BUCKET);
+        if (selected)
+            unsetCount += selected.assignment ? 0 : 1;
+        else if (module_id === undefined)
+            unsetCount += unsetKeys.length;
+        else
+            unsetCount += unsetKeys.filter(key => index.rows[key].module_id === module_id).length;
+        let statusIds;
+        if (status_id !== undefined)
+            statusIds = [status_id];
+        else if (mode === 'unfinished')
+            statusIds = unfinished;
+        else if (mode === 'unset')
+            statusIds = [UNSET_CR_STATUS_BUCKET];
+        else
+            statusIds = Object.keys(buckets);
+        const keys = selected
+            ? (statusIds.includes(selected.assignment?.status_id ?? UNSET_CR_STATUS_BUCKET) ? [selected.requirement_key] : [])
+            : statusIds.flatMap(keysFor);
+        return keys.filter(key => module_id === undefined || index.rows[key].module_id === module_id).map(key => {
+            const { assignment, ...row } = index.rows[key];
+            const definition = assignment ? byId.get(assignment.status_id) : undefined;
+            if (assignment && !definition)
+                throw new RelayError('CORRUPT_STORE', 'Indexed CR status is outside its effective set.');
+            return { type: 'requirement', ...row, cr_status: assignment ? { ...assignment, label: definition.label } : null,
+                selection: { project_id: index.project_id, revision, feature_id: row.feature_id, module_id: row.module_id, requirement_key: key } };
+        });
+    }).sort((a, b) => a.id.localeCompare(b.id, 'en'));
+    const filter = status_id !== undefined ? { status_id } : { status_mode: mode };
+    return boundedPage(rows, { ...summary, ...filter, unset_count: unsetCount,
+        ...(mode === 'unfinished' ? { features_without_unfinished_states: { total: withoutUnfinishedStates.length, sample: withoutUnfinishedStates.slice(0, 3) } } : {}),
+    }, input, cursorKey);
 }
 //# sourceMappingURL=overview.js.map

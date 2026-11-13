@@ -5,7 +5,8 @@ export type RequirementRef = {key: string; version_id: string};
 export type RecordRef = {id: string; version: number};
 export type CodeBaseline = {path: string; symbol: string; sha256: string | null; observed_at: string | null};
 export type CaptureCategory = 'requirements' | 'states' | 'decisions' | 'questions' | 'knowledge' | 'pointers';
-export type CaptureReview = Record<CaptureCategory, {status: 'changed' | 'unchanged' | 'not_applicable' | 'incomplete'; reason: string}>;
+type CaptureEntry = {status: 'changed' | 'unchanged' | 'not_applicable' | 'incomplete'; reason: string};
+export type CaptureReview = Record<CaptureCategory, CaptureEntry> & {cr_statuses?: CaptureEntry};
 export type SharedRecord = {
   id: string; summary: string; scopes: Scope[]; requirement_refs: RequirementRef[];
   source_ref: SourceRef; code_refs: CodeBaseline[];

@@ -145,7 +145,7 @@ export function resume(inputValue, ctx) {
     }
     for (const [category, review] of Object.entries(task.capture))
         if (review.status === 'incomplete')
-            gap('capture_incomplete', `${category}: ${review.reason}`);
+            gap('capture_incomplete', `${category}: ${review.reason}`, category !== 'cr_statuses');
     const loaded = [];
     // Avoid unbounded body reads. Report incomplete explicitly instead of silently dropping dependencies.
     if (required.size > 100)

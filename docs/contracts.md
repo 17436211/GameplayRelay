@@ -304,7 +304,7 @@ time-prepare 对未知日期生成 record_requirement_time；对已有日期生�
 
 ## v0.3 第一批：需求版本、引用及既有实现
 
-第一批 CLI 0.3.0 使用 Memory 0.3 / `memory-0.3.0`；当前版本见末尾 v0.4.2 章节。0.1、0.2 的旧投影保持只读兼容；使用新能力先走既有升级流程。上述 v0.2.2 入口确认示例的 cli_version 应替换为实际 `upgrade-plan.required_entry`，不可继续填旧版本号。新格式根据明确替代链派生 `requirement_key`（链首版本 ID）和 `version_number`；原始业务事件不变。升级预览提供映射数量、最多三个样例与复核数量；完整映射在工具内部校验，迁移后按 Module 用 inspect/reviews 查看当前身份与影响。没有明确替代链的需求不会按文本相似度合并。
+第一批 CLI 0.3.0 使用 Memory 0.3 / `memory-0.3.0`；当前版本见末尾 v0.5.0 章节。0.1、0.2 的旧投影保持只读兼容；使用新能力先走既有升级流程。上述 v0.2.2 入口确认示例的 cli_version 应替换为实际 `upgrade-plan.required_entry`，不可继续填旧版本号。新格式根据明确替代链派生 `requirement_key`（链首版本 ID）和 `version_number`；原始业务事件不变。升级预览提供映射数量、最多三个样例与复核数量；完整映射在工具内部校验，迁移后按 Module 用 inspect/reviews 查看当前身份与影响。没有明确替代链的需求不会按文本相似度合并。
 
 Query 0.4 返回 Context 0.2，可在 selection 中使用 `requirement_key`，与 `requirement_id` 二选一。其他项目、修订、来源和范围校验不变。`requirement_id` 永远是精确版本，不自动跟随替代。旧 Query 0.2/0.3 仍返回 Context 0.1，不增加身份和 lifecycle 字段；有复核事项时以 lifecycle_review gap 提醒使用新查询。
 
@@ -459,7 +459,7 @@ Query 0.5 返回 Context 0.3，支持全部 0.4 selection 语义，增加 `quest
 
 ## v0.4.2 当前授权与跨会话契约
 
-CLI 版本为 `0.4.2`；Memory schema 仍为 `0.3`，投影仍为 `memory-0.4.1`，最低 CLI 为 `0.4.1`。从 0.4.1 使用本次源码修复不需要迁移 Memory；旧投影仍按 upgrade-plan / upgrade 或已有授权政策下的 ensure-ready 升级。前文 v0.3 / v0.3.1 是对应版本的兼容说明，不代表当前版本。
+CLI 0.4.2 沿用 Memory schema `0.3` 和投影 `memory-0.4.1`，最低 CLI 为 `0.4.1`。本节说明该版本的授权与兼容契约；使用 CR 状态需升级到 v0.5.0 的投影。
 
 ### 统一授权输入
 
@@ -541,3 +541,13 @@ CLI 错误退出 1，输出 `{error:{code,message,details?}}`。code_refs 校验
 数组下标从 0 开始。直接 write / append 的同类错误路径为 `events[N].decision.code_refs[0].symbol`，N 是完整事件流中的绝对下标（含已有前缀），不是 append 增量中的局部下标；knowledge/task 使用对应负载名。路径、sha256、observed_at 与 scope 校验也定位到具体字段。授权引文不一致只返回字段、长度及首个 UTF-16 差异位置，不回显授权全文。失败 prepare 不创建请求输出、不提交部分 Memory；CLI 退出 0 的 incomplete 等业务状态仍须读取 gaps，不能当作验收通过。
 
 详细负载见 [当前知识与任务参考](../skills/gameplay-relay/references/continuity.md)，来源与回顾分页见 [手动回顾参考](../skills/gameplay-relay/references/session-review.md)。
+
+## v0.5.0 CR 状态
+
+CR 状态由 `set_cr_status` 事件保存，绑定精确的当前版本 ID。已有 `record_state` 事件继续记录实现事实及逐项验证。CR 状态本身不参与验证统计或 `resume` 的完成判定。CR 换版后，新版本等待单独记录。状态变更和显式迁移可在旧版本历史中追溯。
+
+产品默认状态集使用模板版本 1。玩法可以追加状态、改显示名或以 `configure_cr_status_set` 完全替换状态集。完全替换时只有显式映射的当前 CR 保留状态。状态集和已有 CR 映射一起发布。可在注册新项目时通过 `register --input` 初始化玩法目录和状态配置。
+
+`overview` 的状态筛选读取按玩法和状态 ID 建立的当前索引。返回稳定需求 ID、当前版本、状态原因、已记录的缺口与分页游标。原盘点输入维持现有输出。`status_mode: "unfinished"` 按玩法声明的 `unfinished` 属性匹配，并返回状态未设置数量。状态写入和配置的完整字段见随 Skill 提供的 `references/cr-status.md`。
+
+新功能使用 schema `0.3`、投影 `memory-0.5.0` 和最低 CLI `0.5.0`。迁移保留现有事件并重新构建索引。现有命令仍可读写 `memory-0.4.1`。需要 CR 状态时用 `ensure-ready --cr-statuses`，或先 `upgrade-plan` 再授权执行 `upgrade`。已有 CR 没有结构化状态时返回 `cr_status: null`。

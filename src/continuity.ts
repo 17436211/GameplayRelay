@@ -87,7 +87,12 @@ export class Continuity {
   activeTask: string | null = null;
   readonly lifecycle: Lifecycle;
   readonly currentProjection: boolean;
-  constructor(lifecycle: Lifecycle, currentProjection = true) {this.lifecycle = lifecycle;this.currentProjection=currentProjection;}
+  readonly supportsCrStatuses: boolean;
+  constructor(lifecycle: Lifecycle, currentProjection = true, supportsCrStatuses = false) {
+    this.lifecycle = lifecycle;
+    this.currentProjection = currentProjection;
+    this.supportsCrStatuses = supportsCrStatuses;
+  }
   private recordHistory(r: ContinuityRecord, event: Record<string, unknown>) {
     const history = this.lifecycle.input.history.get(r.id) ?? [];
     history.push({event_id: event.id as string, at: event.recorded_at as string, type: r.kind, lifecycle: r.lifecycle, source_ref: event.source_ref as SourceRef, record: structuredClone(r), ...(r.replaced_by ? {replaced_by: r.replaced_by} : {})});
@@ -165,8 +170,15 @@ export class Continuity {
         const linked = this.records.get(ref.id); const history = this.lifecycle.input.history.get(ref.id);
         if (linked?.kind === 'task' || (!linked && !history) || (linked ? linked.version : history!.length) !== ref.version) invalid('INVALID_REFERENCE', 'Task references require an existing record and its current version; task cycles are not allowed.');
       }
-      const capture = object(r.capture); const categories = ['requirements', 'states', 'decisions', 'questions', 'knowledge', 'pointers']; fields(capture, categories);
-      for (const category of categories) {const review = object(capture[category]); fields(review, ['status', 'reason']); enumeration(review.status, ['changed', 'unchanged', 'not_applicable', 'incomplete']); text(review.reason, 2000);}
+      const capture = object(r.capture);
+      const categories = ['requirements', 'states', 'decisions', 'questions', 'knowledge', 'pointers'];
+      fields(capture, categories, this.supportsCrStatuses ? ['cr_statuses'] : []);
+      for (const value of Object.values(capture)) {
+        const review = object(value);
+        fields(review, ['status', 'reason']);
+        enumeration(review.status, ['changed', 'unchanged', 'not_applicable', 'incomplete']);
+        text(review.reason, 2000);
+      }
     }
     const next: ContinuityRecord = {id: r.id as string, kind, version: (old?.version ?? 0) + 1, lifecycle: 'active', updated_at: e.recorded_at as string, data: r as unknown as ContinuityData};
     this.records.set(next.id, next); this.recordHistory(next, e);

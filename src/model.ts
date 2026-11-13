@@ -1,4 +1,5 @@
 import type {ContinuityEvent, DiscoveryIndex, ContinuityIndex, CurrentRecord} from './continuity-model.ts';
+import type {CrStatusEvent, CrStatusIndex} from './cr-status.ts';
 export type SourceRef = { uri: string; anchor: string; quote?: string };
 export type ModuleDefinition = { id: string; name: string; terms: string[]; entities: string[]; source_ref: SourceRef };
 export type FeatureDefinition = { id: string; name: string; terms: string[]; modules: ModuleDefinition[]; source_ref: SourceRef };
@@ -34,7 +35,7 @@ export type TimedEvent = { id: string; source_ref: SourceRef } & ({ at: string; 
   { type: 'record_requirement_time'; requirement_id: string; effective_at: string } |
   { type: 'correct_requirement_time'; requirement_id: string; replaces_time_event_id: string; expected_effective_at: string; effective_at: string | null; reason: string }
 );
-export type Event = ContinuityEvent | TimedEvent | LifecycleEvent | QuestionEvent | { id: string; type: 'compatibility_guard'; source_ref: SourceRef; minimum_cli_version: string; at?: never; recorded_at?: never };
+export type Event = ContinuityEvent | TimedEvent | LifecycleEvent | QuestionEvent | CrStatusEvent | { id: string; type: 'compatibility_guard'; source_ref: SourceRef; minimum_cli_version: string; at?: never; recorded_at?: never };
 export type EntryConfirmation = { cli_version: string; cli_path: string; source_ref: SourceRef };
 export type Stream = { schema_version: '0.1' | '0.2' | '0.3'; projection_version?: string; project_id: string; events: Event[] };
 export type Authorization = { action: 'write_memory'; project_id: string; user_text: string; source_ref: SourceRef };
@@ -52,7 +53,7 @@ export type Manifest = {
   requirement_versions?: RequirementVersion[]; scope_questions?: QuestionSummary[];
   active_requirements: { id: string; feature_id: string; module_id: string; requirement_key?: string; version_number?: number }[];
 };
-export type Compiled = { manifest: Manifest; modules: Record<string, ModuleMemory>; questions?:QuestionRecord[]; overview?:OverviewIndex; discovery?:DiscoveryIndex; continuity?:ContinuityIndex; current_records?:CurrentRecord[] };
+export type Compiled = { manifest: Manifest; modules: Record<string, ModuleMemory>; questions?:QuestionRecord[]; overview?:OverviewIndex; discovery?:DiscoveryIndex; continuity?:ContinuityIndex; current_records?:CurrentRecord[]; cr_statuses?:CrStatusIndex };
 export type QueryHint = { value: string; origin: 'inferred' | 'raw_task'; quote?: string };
 export type ExplicitSelection = {
   project_id: string; revision: string; feature_id?: string; module_id?: string; requirement_id?: string; requirement_key?: string; source_ref: SourceRef;

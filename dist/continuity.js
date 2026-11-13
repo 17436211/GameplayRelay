@@ -121,7 +121,12 @@ export class Continuity {
     activeTask = null;
     lifecycle;
     currentProjection;
-    constructor(lifecycle, currentProjection = true) { this.lifecycle = lifecycle; this.currentProjection = currentProjection; }
+    supportsCrStatuses;
+    constructor(lifecycle, currentProjection = true, supportsCrStatuses = false) {
+        this.lifecycle = lifecycle;
+        this.currentProjection = currentProjection;
+        this.supportsCrStatuses = supportsCrStatuses;
+    }
     recordHistory(r, event) {
         const history = this.lifecycle.input.history.get(r.id) ?? [];
         history.push({ event_id: event.id, at: event.recorded_at, type: r.kind, lifecycle: r.lifecycle, source_ref: event.source_ref, record: structuredClone(r), ...(r.replaced_by ? { replaced_by: r.replaced_by } : {}) });
@@ -250,9 +255,9 @@ export class Continuity {
             }
             const capture = object(r.capture);
             const categories = ['requirements', 'states', 'decisions', 'questions', 'knowledge', 'pointers'];
-            fields(capture, categories);
-            for (const category of categories) {
-                const review = object(capture[category]);
+            fields(capture, categories, this.supportsCrStatuses ? ['cr_statuses'] : []);
+            for (const value of Object.values(capture)) {
+                const review = object(value);
                 fields(review, ['status', 'reason']);
                 enumeration(review.status, ['changed', 'unchanged', 'not_applicable', 'incomplete']);
                 text(review.reason, 2000);

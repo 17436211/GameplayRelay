@@ -9,12 +9,13 @@ import { REQUEST_BYTES, FULL_REQUEST_BYTES } from "./limits.js";
 import { build } from "./builder.js";
 import { readClaudeSession } from "./session-source.js";
 import { candidateDigest, prepareWrite, reviewMarkdown, validateCandidates } from "./importer.js";
+const BOOLEAN_FLAGS = ['context-only', 'include-unregistered', 'cr-statuses'];
 const HELP = `GameplayRelay ${CLI_VERSION} — CLI + Skill (Node.js 24+)
 Usage: node dist/cli.js <command> [options]
-  register      --store DIR --project ID --workspace DIR
+  register      --store DIR --project ID --workspace DIR [--input FILE]
   list          --store DIR [--include-unregistered]
   compatibility --store DIR --project ID
-  ensure-ready  --store DIR --project ID
+  ensure-ready  --store DIR --project ID [--cr-statuses]
   upgrade-plan  --store DIR --project ID
   upgrade       --store DIR --project ID --input FILE
   upgrade-policy --store DIR --project ID --input FILE
@@ -23,7 +24,8 @@ Usage: node dist/cli.js <command> [options]
   change-prepare --store DIR --project ID --input FILE --out FILE
   reviews       --store DIR --project ID --input FILE
   questions     --store DIR --project ID [--input FILE]
-  overview      --store DIR --project ID [--input FILE | --feature ID --module ID --as-of UTC --cursor CURSOR --max-bytes N]
+  overview      --store DIR --project ID [--input FILE | [--feature ID] [--module ID] [--cursor CURSOR] [--max-bytes N]]
+                Evidence: [--as-of UTC]. CR status: [--status ID | --status-mode all|unfinished|unset|definitions] [--requirement-key KEY]
   discover      --store DIR --project ID --input FILE
   records       --store DIR --project ID --input FILE
   tasks         --store DIR --project ID [--input FILE]
@@ -72,11 +74,11 @@ export function run(argv) {
     if (argv[0] === '--version')
         return { version: CLI_VERSION, node: process.version };
     const commands = {
-        register: ['store', 'project', 'workspace'], list: ['store', 'include-unregistered'],
-        compatibility: ['store', 'project'], 'ensure-ready': ['store', 'project'], 'upgrade-plan': ['store', 'project'],
+        register: ['store', 'project', 'workspace', 'input'], list: ['store', 'include-unregistered'],
+        compatibility: ['store', 'project'], 'ensure-ready': ['store', 'project', 'cr-statuses'], 'upgrade-plan': ['store', 'project'],
         upgrade: ['store', 'project', 'input'], 'upgrade-policy': ['store', 'project', 'input'], 'rollback-upgrade': ['store', 'project', 'input'],
         discover: ['store', 'project', 'input'], records: ['store', 'project', 'input'], tasks: ['store', 'project', 'input'], resume: ['store', 'project', 'input'], prepare: ['store', 'project', 'input', 'out'],
-        questions: ['store', 'project', 'input'], overview: ['store', 'project', 'input', 'feature', 'module', 'as-of', 'cursor', 'max-bytes'],
+        questions: ['store', 'project', 'input'], overview: ['store', 'project', 'input', 'feature', 'module', 'as-of', 'cursor', 'max-bytes', 'status', 'status-mode', 'requirement-key'],
         'change-plan': ['store', 'project', 'input'], 'change-prepare': ['store', 'project', 'input', 'out'], reviews: ['store', 'project', 'input'],
         'time-plan': ['store', 'project', 'input'], 'time-prepare': ['store', 'project', 'input', 'out'],
         'project-plan': ['store', 'project', 'input'], 'project-apply': ['store', 'project', 'input'],
@@ -90,7 +92,7 @@ export function run(argv) {
     let commandIndex = -1;
     for (let i = 0; i < argv.length; i++) {
         if (argv[i].startsWith('--')) {
-            if (!['--context-only', '--include-unregistered'].includes(argv[i]))
+            if (!BOOLEAN_FLAGS.includes(argv[i].slice(2)))
                 i++;
         }
         else {
@@ -107,7 +109,7 @@ export function run(argv) {
         const key = args[i].replace(/^--/, '');
         if (!args[i].startsWith('--') || !commands[command].includes(key) || Object.hasOwn(flags, key))
             throw new RelayError('invalid_arguments', `Unknown or duplicate option: ${args[i]}`);
-        if (['context-only', 'include-unregistered'].includes(key))
+        if (BOOLEAN_FLAGS.includes(key))
             flags[key] = 'true';
         else {
             const value = args[++i];
@@ -135,7 +137,7 @@ export function run(argv) {
         throw new RelayError('store_required', 'Specify --store or GAMEPLAY_RELAY_HOME; Memory location is never guessed.');
     const store = new Store(resolve(root));
     if (command === 'register')
-        return store.register(required('project'), resolve(required('workspace')));
+        return store.register(required('project'), resolve(required('workspace')), flags.input ? readJSON(flags.input) : undefined);
     if (command === 'list')
         return { projects: store.list(flags['include-unregistered'] === 'true') };
     if (command === 'build') {
@@ -164,7 +166,7 @@ export function run(argv) {
     if (command === 'compatibility')
         return store.compatibility(projectId);
     if (command === 'ensure-ready')
-        return store.ensureReady(projectId);
+        return store.ensureReady(projectId, { cr_statuses: flags['cr-statuses'] === 'true' });
     if (command === 'upgrade-plan')
         return store.planUpgrade(projectId);
     if (command === 'upgrade')
@@ -192,7 +194,7 @@ export function run(argv) {
     if (command === 'questions')
         return store.questions(projectId, flags.input ? readJSON(flags.input) : {});
     if (command === 'overview') {
-        const aliases = { 'feature': 'feature_id', 'module': 'module_id', 'as-of': 'as_of', 'cursor': 'cursor', 'max-bytes': 'max_bytes' };
+        const aliases = { 'feature': 'feature_id', 'module': 'module_id', 'as-of': 'as_of', 'cursor': 'cursor', 'max-bytes': 'max_bytes', 'status': 'status_id', 'status-mode': 'status_mode', 'requirement-key': 'requirement_key' };
         if (flags.input && Object.keys(aliases).some(k => flags[k]))
             throw new RelayError('invalid_arguments', 'Use either an input file or overview flags.');
         const request = flags.input ? readJSON(flags.input) : Object.fromEntries(Object.entries(aliases).filter(([k]) => flags[k]).map(([k, v]) => [v, k === 'max-bytes' ? Number(flags[k]) : flags[k]]));

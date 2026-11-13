@@ -1,12 +1,12 @@
-# GameplayRelay v0.4.2（授权输入与校验定位修复）
+# GameplayRelay v0.5.0（CR 状态与筛选）
 
 为持续开发中的 Gameplay 任务恢复当前有效事实，生成有界 Task Context，并通过 Context Trace 解释信息选择。部署形式为 CLI + Skill。`ready` 表示资料足以开始当前任务；实际完成条件由 Requirement 的 Verification Contract 定义。
 
-本次修复及验收范围见 [0.4.2 复验记录](docs/input-validation-042.md)，准确输入见 [数据契约](docs/contracts.md#v042-当前授权与跨会话契约)。
+每个玩法可使用产品默认 CR 状态、扩充一份自定义状态集，或完全自定义。说「更新 Relay」时，Agent 会检查受影响的 CR，记录有依据的状态变化。查询由 CLI 从当前版本索引返回。命令和写入示例见 [CR 状态参考](skills/gameplay-relay/references/cr-status.md)。
 
 ## Windows 便携安装
 
-本次 0.4.2 仅修源码与文档，不生成试用 ZIP。已有 Windows x64 便携包仍为 0.4.1，不包含本次修复。[0.4.1 修复说明](docs/field-feedback-041.md)与[升级手册](docs/trial-runbook.md)包含预算、跨格式决定替代、入口核对和迁移边界。
+当前版本提供源码、可运行的 dist 和 Skill。已有 Windows x64 便携包为 0.4.1。该版本的入口和升级步骤见 [0.4.1 试用手册](docs/trial-runbook.md)。
 
 Windows x64 包自带 Node.js，无需安装 Node、npm 或 Python。旧 Releases 中的包不包含本轮能力，安装新包后仍须核对实际 Agent 入口和 Memory 投影。
 
@@ -35,7 +35,7 @@ Memory 和工程工作区必须互不包含。以下路径仅为示例：
 
 ## 已有 Memory 升级
 
-先切换 Agent/Skill 常用入口并核对实际 CLI 版本，再确认升级入口。0.4.2 沿用 memory-0.4.1，已升级到该投影的 Memory 不需要再次迁移。支持旧 0.1 及旧 0.2 投影继续读取，并在 build 中明确提示待升级；使用本轮能力时迁移为 0.3，旧 CR ID、原事件、来源和替代关系保留。`upgrade-plan` 提供预览；可一次授权 `upgrade-policy`，由 Skill 每次先 `ensure-ready` 自动处理已知升级。build 本身仍只读。迁移后有新业务写入时禁止直接回退丢失进度。
+启用 CR 状态前，先核对 CLI 0.5.0 入口，再用 `upgrade-plan` 预览升级到 `memory-0.5.0`。Memory schema 仍为 0.3，原 CR ID、事件、来源和替代关系保留，已有 CR 的状态从「未设置」开始。0.4.1 投影上的原有命令可继续使用。升级后的库需要 CLI 0.5.0 或更新版本。已有有效的 `upgrade-policy` 时，`ensure-ready --cr-statuses` 可按授权执行迁移。迁移后若已有新业务写入，直接回滚会被拒绝。
 
 `time-plan / time-prepare` 提供有界批量日期预览与新请求文件；通过 append 原子补录或纠错，不换 CR ID、不改实测结果。
 
@@ -43,7 +43,16 @@ Memory 和工程工作区必须互不包含。以下路径仅为示例：
 
 ## 需求持续修订
 
-稳定 requirement_key 跟踪同一逻辑需求，原 CR id 保留为版本 ID。change-plan → change-prepare --out → append 支持路由词修正、业务修订、结构化引用及实现/关联复核；reviews 返回一个 Module 的有界摘要。旧实现和失败记录保留，新版不自动继承旧验收。待确认事项与跨 Module overview 留在第二批。详见 [契约](docs/contracts.md) 与 [实施方案](docs/requirement-lifecycle-plan.md)。
+稳定 requirement_key 跟踪同一逻辑需求，原 CR id 保留为版本 ID。change-plan → change-prepare --out → append 支持路由词修正、业务修订、结构化引用及实现/关联复核。reviews 返回一个 Module 的有界摘要。旧版的实现、CR 状态和验证证据可按历史追溯，新版状态待重新核对。详见 [契约](docs/contracts.md) 与 [实施方案](docs/requirement-lifecycle-plan.md)。
+
+## 按 CR 状态盘点
+
+```powershell
+node dist/cli.js overview --store "<store>" --project my-game --feature alchemy --status-mode unfinished
+node dist/cli.js overview --store "<store>" --project my-game --feature alchemy --status-mode definitions
+```
+
+`unfinished` 按玩法状态集的配置筛选，结果包含稳定 CR ID、当前版本、状态原因和已记录的缺口。另用 `unset` 查尚无状态记录的 CR。
 
 ## 开发与检查
 

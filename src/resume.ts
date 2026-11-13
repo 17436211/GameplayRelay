@@ -83,7 +83,7 @@ export function resume(inputValue:unknown,ctx:{project_id:string;revision:string
     if(row.kind==='question'&&(row.lifecycle==='open'||row.version_changed))required.add(row.id);
   }
   for(const ref of task.record_refs){const row=ctx.index.rows.find(r=>r.id===ref.id);if(!row||row.version!==ref.version||!['active','open','resolved','dismissed'].includes(row.lifecycle))gap('record_changed',`${ref.id}: checkpoint v${ref.version}, current ${row?`v${row.version} ${row.lifecycle}`:'missing'}; revalidate the association.`);if(row?.replaced_by)required.add(row.replaced_by);}
-  for(const [category,review] of Object.entries(task.capture))if(review.status==='incomplete')gap('capture_incomplete',`${category}: ${review.reason}`);
+  for(const [category,review] of Object.entries(task.capture))if(review.status==='incomplete')gap('capture_incomplete',`${category}: ${review.reason}`,category!=='cr_statuses');
   const loaded:CurrentRecord[]=[];
   // Avoid unbounded body reads. Report incomplete explicitly instead of silently dropping dependencies.
   if(required.size>100)gap('required_record_limit',`${required.size} mandatory records exceed the 100-record restore limit; narrow task dependencies.`);

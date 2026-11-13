@@ -5,13 +5,15 @@ import {fileHash} from './code-baseline.ts';
 import type {DiscoveryIndex, ContinuityIndex, CurrentRecord, CodeBaseline} from './continuity-model.ts';
 import {Continuity,atField,validateCodeReferences} from './continuity.ts';
 import {Questions,questionSummary,relevantQuestion} from './questions.ts';
-import {overviewIndex,queryOverview,boundedPage} from './overview.ts';
+import {overviewIndex,queryOverview,queryCrStatuses,boundedPage} from './overview.ts';
+import {CrStatuses, isCrStatusEvent, pinDefaultStatusTemplate, registrationStatusChanges} from './cr-status.ts';
+import type {CrStatusIndex} from './cr-status.ts';
 import {canonical,hash} from './data.ts';
 import {Lifecycle,routingDigest} from './lifecycle.ts';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CLI_VERSION, PROJECTION_MIN_CLI_VERSION, PROJECTION_VERSION, READABLE_PROJECTIONS, compareVersions } from './version.ts';
+import { CLI_VERSION, PRE_STATUS_PROJECTION, PROJECTION_MIN_CLI_VERSION, PROJECTION_VERSION, READABLE_PROJECTIONS, compareVersions, supportsContinuityCommands } from './version.ts';
 import { randomUUID } from 'node:crypto';
 import { RelayError, moduleKey } from './model.ts';
 import { REQUEST_BYTES, STREAM_BYTES, FILE_BYTES } from './limits.ts';
@@ -20,6 +22,8 @@ import type { SourceRef, FeatureDefinition, Requirement, StateRecord, Decision, 
 export { PROJECTION_VERSION } from './version.ts';
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 const REVISION = /^[a-f0-9]{64}$/;
+const DERIVED_INDEXES = ['questions', 'overview', 'discovery', 'continuity', 'cr_statuses'] as const;
+const LIFECYCLE_PROJECTIONS = ['memory-0.3.0', 'memory-0.3.1', 'memory-0.4.0', PRE_STATUS_PROJECTION, PROJECTION_VERSION];
 function fail(code: string, message: string): never { throw new RelayError(code, message); }
 const validId = (value: unknown, label: string): string => {
   if (typeof value !== 'string' || !ID.test(value) || value.endsWith('.') || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value)) fail('INVALID_ID', `${label} must be a portable safe identifier (1–80 ASCII letters, digits, _, -, .).`);
@@ -144,20 +148,27 @@ function compile(value: unknown): Compilation {
   const raw = obj(value, 'stream'); fields(raw, ['schema_version', 'project_id', 'events', 'projection_version'], ['schema_version', 'project_id', 'events'], 'stream');
   if (!['0.1', '0.2', '0.3'].includes(raw.schema_version as string)) fail('INVALID_SCHEMA', 'Stream schema_version must be 0.1, 0.2 or 0.3.');
   const lifecycleStream = raw.schema_version === '0.3';
-  const continuityStream=lifecycleStream&&['memory-0.4.0',PROJECTION_VERSION].includes(raw.projection_version as string);
-  const questionStream=lifecycleStream&&['memory-0.3.1','memory-0.4.0',PROJECTION_VERSION].includes(raw.projection_version as string);
+  const projection = raw.projection_version as string;
+  const hasCrStatuses = lifecycleStream && projection === PROJECTION_VERSION;
+  const continuityStream = lifecycleStream && (projection === 'memory-0.4.0' || supportsContinuityCommands(projection));
+  const questionStream = continuityStream || (lifecycleStream && projection === 'memory-0.3.1');
   const modernStream = raw.schema_version !== '0.1';
-  if (lifecycleStream !== ['memory-0.3.0','memory-0.3.1','memory-0.4.0',PROJECTION_VERSION].includes(raw.projection_version as string)) fail('INVALID_SCHEMA','Memory 0.3 requires a supported memory-0.3.x projection.');
+  if (lifecycleStream !== LIFECYCLE_PROJECTIONS.includes(projection))
+    fail('INVALID_SCHEMA','Memory 0.3 requires a supported lifecycle projection.');
   if (modernStream && !READABLE_PROJECTIONS.includes(raw.projection_version as string)) fail('UNSUPPORTED_PROJECTION', 'Upgrade the projection with a supported conversion before writing.');
   if (!modernStream && 'projection_version' in raw) fail('INVALID_SCHEMA', 'Legacy streams cannot declare projection_version.');
   const projectId = validId(raw.project_id, 'stream.project_id'); const events = arr(raw.events, 'stream.events', 50000);
-  const currentRules = modernStream && ['memory-0.2.1', 'memory-0.3.0', 'memory-0.3.1', 'memory-0.4.0', PROJECTION_VERSION].includes(raw.projection_version as string);
-  const timeEvidence = new Map<string, TimeEvidence>(); let guarded = false; let minimumVersion = continuityStream ? (raw.projection_version === PROJECTION_VERSION ? PROJECTION_MIN_CLI_VERSION : '0.4.0') : questionStream ? '0.3.1' : lifecycleStream ? '0.3.0' : '0.2.2';
+  const currentRules = lifecycleStream || (modernStream && projection === 'memory-0.2.1');
+  const timeEvidence = new Map<string, TimeEvidence>();
+  let guarded = false;
+  let minimumVersion = hasCrStatuses ? PROJECTION_MIN_CLI_VERSION : projection === PRE_STATUS_PROJECTION ? '0.4.1'
+    : continuityStream ? '0.4.0' : questionStream ? '0.3.1' : lifecycleStream ? '0.3.0' : '0.2.2';
   const eventIds = new Set<string>(); const recordCaseIds = new Map<string, string>(); const records = new Map<string, Requirement | StateRecord | Decision | CodePointer>();
   const recordTypes = new Map<string, string>(); const currentReq = new Set<string>(); const currentState = new Set<string>(); const currentPointer = new Set<string>(); const history = new Map<string, HistoryVersion[]>();
   const lifecycle = new Lifecycle(projectId,{records,recordTypes,currentReq,currentState,currentPointer,history});
   const questions=new Questions(lifecycle);
-  const continuity=new Continuity(lifecycle,raw.projection_version===PROJECTION_VERSION);
+  const continuity = new Continuity(lifecycle, supportsContinuityCommands(projection), hasCrStatuses);
+  const crStatuses = hasCrStatuses ? new CrStatuses(lifecycle) : undefined;
   let features: FeatureDefinition[] = []; let scopes = new Set<string>(); let hasCatalog = false; let lastAt = -Infinity;
   const scoped = (r: { feature_id: string; module_id: string }) => {
     if (!scopes.has(moduleKey(r.feature_id, r.module_id))) fail('INVALID_SCOPE', `Unknown scope ${r.feature_id}/${r.module_id}.`);
@@ -191,6 +202,11 @@ function compile(value: unknown): Compilation {
       features = next; scopes = nextScopes; hasCatalog = true; continue;
     }
     if (!hasCatalog) fail('MISSING_CATALOG', 'The stream must define its catalog before recording facts.');
+    if (isCrStatusEvent(e.type)) {
+      if (!crStatuses) fail('UPGRADE_REQUIRED', 'CR statuses require the current Memory projection.');
+      atField(`events[${index}]`, () => crStatuses.handle(e, features));
+      continue;
+    }
     if(continuityStream && atField('events['+index+']',()=>continuity.handle(e,features)))continue;
     if(questionStream && questions.handle(e,features))continue;
     if (lifecycleStream && lifecycle.handle(e)) continue;
@@ -317,6 +333,18 @@ function compile(value: unknown): Compilation {
   const compiled:Compiled={manifest,modules};
   if(questionStream){compiled.questions=questions.project(manifest,modules);compiled.overview=overviewIndex(compiled);}
   if(continuityStream)continuity.project(compiled);
+  if (crStatuses) {
+    compiled.cr_statuses = crStatuses.project(compiled.overview!);
+    if (crStatuses.history.size) {
+      // Add status history after building record versions and task references.
+      const positions = new Map(events.map((event, index) => [(event as Event).id, index]));
+      for (const [id, entries] of crStatuses.history) {
+        const combined = [...history.get(id)!, ...entries];
+        combined.sort((a, b) => positions.get(a.event_id)! - positions.get(b.event_id)!);
+        history.set(id, combined);
+      }
+    }
+  }
   return { stream: raw as Stream, compiled, history, time_evidence:timeEvidence };
 }
 export function compileStream(stream: unknown): Compiled { return compile(stream).compiled; }
@@ -424,10 +452,11 @@ export class Store {
     if (fs.statSync(target).size > 100) fail('CORRUPT_STORE', 'Invalid CURRENT pointer.');
     const revision = fs.readFileSync(target, 'utf8').trim(); if (!REVISION.test(revision)) fail('CORRUPT_STORE', 'Invalid CURRENT revision.'); return revision;
   }
-  register(id: string, workspace: string): Project {
+  register(id: string, workspace: string, request?: unknown): Project & {revision?: string} {
     const dir = this.projectDir(id); str(workspace, 'workspace', 4000); const location = safePath(workspace);
     if (!fs.existsSync(location) || !fs.statSync(location).isDirectory()) fail('INVALID_WORKSPACE', 'Project workspace must be an existing directory.');
     if (within(location, this.root) || within(this.root, location)) fail('STORE_OVERLAPS_WORKSPACE', 'Memory storage and the registered project workspace must be separate directories.');
+    const initial = request === undefined ? undefined : this.registrationMemory(id, request);
     fs.mkdirSync(safePath(this.root), { recursive: true }); const token = randomUUID(); const lock = path.join(this.root, 'registry.lock');
     try { writeJSON(lock, { token, pid: process.pid, created_at: new Date().toISOString() }); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') fail('REGISTRY_LOCKED', 'Project registry is locked by another operation. Existing locks are never stolen.'); throw error; }
@@ -436,13 +465,67 @@ export class Store {
       const registered = this.list(true); const existing = registered.find(p => p.registered !== false && sameWorkspace(p.workspace, location));
       if (existing && existing.id !== id) fail('PROJECT_ALREADY_BOUND', `Workspace is already bound to ${existing.id}.`);
       if (registered.some(p => p.id !== id && p.id.toLowerCase() === id.toLowerCase())) fail('PROJECT_ALREADY_BOUND', 'Project identifiers may not differ only in case.');
-      if (fs.existsSync(path.join(dir, 'binding.json'))) { const p = this.project(id); if (!sameWorkspace(p.workspace, location)) fail('PROJECT_ALREADY_BOUND', `Project ${id} is already bound to another workspace.`); return p; }
-      fs.mkdirSync(dir, { recursive: true }); const project = { id, workspace: location };
+      if (fs.existsSync(path.join(dir, 'binding.json'))) {
+        const project = this.project(id);
+        if (!sameWorkspace(project.workspace, location)) fail('PROJECT_ALREADY_BOUND', `Project ${id} is already bound to another workspace.`);
+        if (!initial) return project;
+        const audit = safePath(path.join(dir, 'audits', 'registration.json'));
+        if (!fs.existsSync(audit) || (readJSON(audit) as {request_digest?: string}).request_digest !== initial.requestDigest)
+          fail('PROJECT_ALREADY_BOUND', 'Configure statuses on an existing project with prepare and append.');
+        const revision = this.current(id);
+        if (!revision) fail('CORRUPT_STORE', 'Registration audit has no current revision.');
+        return {...project, revision};
+      }
+      const project = {id, workspace: location};
+      if (initial) return this.registerWithMemory(dir, project, token, initial);
+      fs.mkdirSync(dir, { recursive: true });
       writeJSON(temporary, project); fs.renameSync(temporary, path.join(dir, 'binding.json')); flushDir(dir); flushDir(path.dirname(dir));
       return project;
     } finally {
       if (fs.existsSync(temporary)) fs.unlinkSync(safePath(temporary));
       if (fs.existsSync(lock) && (readJSON(lock) as { token?: string }).token === token) fs.unlinkSync(lock);
+    }
+  }
+  private registrationMemory(projectId: string, request: unknown) {
+    const input = obj(request, 'registration');
+    const allowed = ['features', 'status_sets', 'source_ref', 'authorization'];
+    fields(input, allowed, allowed, 'registration');
+    const {authorization: rawAuthorization, ...settings} = input;
+    const authorization = this.authorized(rawAuthorization, projectId, 'write_memory');
+    const changes = registrationStatusChanges(settings);
+    const requestDigest = hash({projectId, authorization, changes});
+    const recorded_at = new Date().toISOString();
+    const events = changes.map((change, index) => ({
+      ...change, recorded_at, id: `registration-${hash({requestDigest, index}).slice(0, 40)}`,
+    }));
+    const stream = {schema_version: '0.3', projection_version: PROJECTION_VERSION, project_id: projectId, events};
+    if (Buffer.byteLength(canonical(stream), 'utf8') > STREAM_BYTES) fail('STREAM_TOO_LARGE', 'Registration exceeds cumulative event capacity.');
+    const compiled = compile(stream);
+    return {compiled, revision: hash(compiled.stream), authorization, requestDigest, recorded_at};
+  }
+  private registerWithMemory(dir: string, project: Project, token: string, initial: ReturnType<Store['registrationMemory']>) {
+    if (fs.existsSync(dir)) fail('PROJECT_ALREADY_BOUND', 'Project directory already exists. Inspect the registration before initializing Memory.');
+    const stage = safePath(path.join(this.root, `.registration-${token}`));
+    fs.mkdirSync(stage);
+    try {
+      this.persistRevision(stage, initial.compiled, token);
+      const audits = path.join(stage, 'audits');
+      fs.mkdirSync(audits);
+      writeJSON(path.join(audits, 'registration.json'), {
+        revision: initial.revision, base_revision: null, request_digest: initial.requestDigest,
+        authorization: initial.authorization, recorded_at: initial.recorded_at,
+      });
+      flushDir(audits);
+      writeFile(path.join(stage, 'CURRENT'), `${initial.revision}\n`);
+      writeJSON(path.join(stage, 'binding.json'), project);
+      flushDir(stage);
+      fs.mkdirSync(path.dirname(dir), {recursive: true});
+      this.beforeCommit?.();
+      fs.renameSync(stage, dir);
+      flushDir(path.dirname(dir)); flushDir(this.root);
+      return {...project, revision: initial.revision};
+    } finally {
+      if (fs.existsSync(stage)) fs.rmSync(stage, {recursive: true});
     }
   }
   list(includeUnregistered = false): Project[] {
@@ -519,7 +602,8 @@ export class Store {
     try {
       this.snapshot(projectId); // Recheck after acquiring the lock, before publishing anything.
       const current = this.exportStream(projectId);
-      if (current.stream && current.stream.schema_version !== '0.1' && current.stream.projection_version !== PROJECTION_VERSION) fail('UPGRADE_REQUIRED','Run upgrade-plan and upgrade before writing this older projection.');
+      if (current.stream && current.stream.schema_version !== '0.1' && !supportsContinuityCommands(current.stream.projection_version))
+        fail('UPGRADE_REQUIRED','Run upgrade-plan and upgrade before writing this older projection.');
       const requestDigest = incremental ? hash(input) : undefined;
       // Audit is prepared before CURRENT; verify its event prefix is actually committed.
       if (incremental) {
@@ -567,7 +651,7 @@ export class Store {
       const revision = hash(compiled.stream);
       const revisions = safePath(path.join(dir, 'revisions')); fs.mkdirSync(revisions, { recursive: true });
       staging = path.join(revisions, `.staging-${token}`); fs.mkdirSync(staging); writeJSON(path.join(staging, 'events.json'), compiled.stream); writeJSON(path.join(staging, 'manifest.json'), envelope(compiled.compiled.manifest));
-      for(const name of ['questions','overview','discovery','continuity'] as const)if(compiled.compiled[name]!==undefined)writeJSON(path.join(staging,`${name}.json`),envelope(compiled.compiled[name]));
+      for(const name of DERIVED_INDEXES)if(compiled.compiled[name]!==undefined)writeJSON(path.join(staging,`${name}.json`),envelope(compiled.compiled[name]));
       if(compiled.compiled.current_records){const recordsDir=path.join(staging,'records');fs.mkdirSync(recordsDir);for(const r of compiled.compiled.current_records)writeJSON(path.join(recordsDir,`${r.id}.json`),envelope(r));flushDir(recordsDir);}
       const modulesDir = path.join(staging, 'modules'); fs.mkdirSync(modulesDir);
       for (const memory of Object.values(compiled.compiled.modules)) {
@@ -580,7 +664,7 @@ export class Store {
       if (fs.existsSync(finalDir)) {
         const existing = readJSON(path.join(finalDir, 'events.json'));
         if (hash(existing) !== revision || canonical(readEnvelope(path.join(finalDir, 'manifest.json'))) !== canonical(compiled.compiled.manifest)) fail('CORRUPT_STORE', 'An existing revision differs from its canonical stream or compiled manifest.');
-        for(const name of ['questions','overview','discovery','continuity'] as const)if(compiled.compiled[name]!==undefined&&canonical(readEnvelope(path.join(finalDir,`${name}.json`)))!==canonical(compiled.compiled[name]))fail('CORRUPT_STORE','Derived query index differs from events.');
+        for(const name of DERIVED_INDEXES)if(compiled.compiled[name]!==undefined&&canonical(readEnvelope(path.join(finalDir,`${name}.json`)))!==canonical(compiled.compiled[name]))fail('CORRUPT_STORE','Derived query index differs from events.');
         for(const r of compiled.compiled.current_records??[])if(canonical(readEnvelope(path.join(finalDir,'records',`${r.id}.json`)))!==canonical(r))fail('CORRUPT_STORE','Current record differs from events.');
         for (const memory of Object.values(compiled.compiled.modules)) if (canonical(readEnvelope(path.join(finalDir, 'modules', memory.feature_id, `${memory.module_id}.json`))) !== canonical(memory)) fail('CORRUPT_STORE', 'An existing revision has a different compiled Module.');
         for (const [id, versions] of compiled.history) if (canonical(readEnvelope(path.join(finalDir, 'history', `${id}.json`))) !== canonical(versions)) fail('CORRUPT_STORE', 'An existing revision has different history entries.');
@@ -628,7 +712,7 @@ export class Store {
   private verifyRevision(projectId: string, revision: string, stream: Stream): void {
     const compiled = compile(stream); const dir = path.join(this.projectDir(projectId), 'revisions', revision);
     if (canonical(readEnvelope(path.join(dir, 'manifest.json'))) !== canonical(compiled.compiled.manifest)) fail('CORRUPT_STORE', 'Stored manifest differs from the event-derived view.');
-    for(const name of ['questions','overview','discovery','continuity'] as const)if(compiled.compiled[name]!==undefined&&canonical(readEnvelope(path.join(dir,`${name}.json`)))!==canonical(compiled.compiled[name]))fail('CORRUPT_STORE','Derived query index differs from events.');
+    for(const name of DERIVED_INDEXES)if(compiled.compiled[name]!==undefined&&canonical(readEnvelope(path.join(dir,`${name}.json`)))!==canonical(compiled.compiled[name]))fail('CORRUPT_STORE','Derived query index differs from events.');
     for(const r of compiled.compiled.current_records??[])if(canonical(readEnvelope(path.join(dir,'records',`${r.id}.json`)))!==canonical(r))fail('CORRUPT_STORE','Current record differs from events.');
     for (const m of Object.values(compiled.compiled.modules)) if (canonical(readEnvelope(path.join(dir,'modules',m.feature_id,`${m.module_id}.json`))) !== canonical(m)) fail('CORRUPT_STORE', 'Stored Module differs from the event-derived view.');
     for (const [id, versions] of compiled.history) if (canonical(readEnvelope(path.join(dir,'history',`${id}.json`))) !== canonical(versions)) fail('CORRUPT_STORE', 'Stored history differs from the event-derived view.');
@@ -650,19 +734,21 @@ export class Store {
     if (!samePath || !versionOK) throw new RelayError('ENTRY_NOT_CONFIRMED','Confirmation does not match this CLI installation. Switch the usual Agent/Skill entry and verify again.',{required_entry:expected});
     return entry as EntryConfirmation;
   }
-  compatibility(projectId: string) {
+  compatibility(projectId: string, options: {cr_statuses?: boolean} = {}) {
     this.project(projectId); const revision = this.current(projectId);
     const manifest = revision ? readEnvelope(path.join(this.projectDir(projectId), 'revisions', revision, 'manifest.json')) as Manifest : null;
     if (manifest && (!['0.1','0.2','0.3'].includes(manifest.schema_version))) fail('UNSUPPORTED_SCHEMA', 'Unknown Memory format.');
     if (manifest && manifest.project_id !== projectId) fail('CORRUPT_STORE', 'Manifest project mismatch.');
     if (manifest && manifest.schema_version !== '0.1' && !READABLE_PROJECTIONS.includes(manifest.projection_version ?? '')) fail('UNSUPPORTED_PROJECTION', 'Unknown projection version.');
-    const needsUpgrade = !!manifest && (manifest.schema_version !== '0.3' || manifest.projection_version !== PROJECTION_VERSION || !manifest.legacy_write_guard);
+    const supportsStatus = manifest === null || manifest.projection_version === PROJECTION_VERSION;
+    const needsUpgrade = !!manifest && (manifest.schema_version !== '0.3' || !supportsContinuityCommands(manifest.projection_version) ||
+      !manifest.legacy_write_guard || (options.cr_statuses && !supportsStatus));
     const dir = this.projectDir(projectId); const policyPath = path.join(dir, 'upgrade-policy.json'); const pausePath = path.join(dir, 'upgrade-pause.json');
     const policy = fs.existsSync(safePath(policyPath)) ? obj(readEnvelope(policyPath), 'upgrade policy') : null;
     if (policy) { this.authorized(policy.authorization, projectId, 'configure_upgrade'); if (typeof policy.automatic !== 'boolean') fail('CORRUPT_STORE', 'Invalid automatic upgrade policy.'); }
     const paused = fs.existsSync(safePath(pausePath));
     if (paused) readEnvelope(pausePath);
-    return { revision, memory_schema: manifest?.schema_version ?? null, projection_version: manifest?.projection_version ?? null, target_schema: '0.3', target_projection: PROJECTION_VERSION, upgrade_required: needsUpgrade, automatic: policy?.automatic === true, entry_confirmation_present:!!policy?.entry_confirmation, required_entry:this.cliEntry(), paused, read_only: true };
+    return { revision, memory_schema: manifest?.schema_version ?? null, projection_version: manifest?.projection_version ?? null, target_schema: '0.3', target_projection: PROJECTION_VERSION, upgrade_required: !!needsUpgrade, cr_status_upgrade_required: !supportsStatus, automatic: policy?.automatic === true, entry_confirmation_present:!!policy?.entry_confirmation, required_entry:this.cliEntry(), paused, read_only: true };
   }
   configureUpgrade(projectId: string, request: unknown) {
     this.project(projectId); const r = {...obj(request, 'upgrade policy')}; fields(r, ['automatic','authorization','entry_confirmation'], ['automatic','authorization'], 'policy');
@@ -677,15 +763,15 @@ export class Store {
       return { project_id: projectId, automatic: r.automatic, memory_written: false };
     });
   }
-  ensureReady(projectId: string) {
-    const c = this.compatibility(projectId);
+  ensureReady(projectId: string, options: {cr_statuses?: boolean} = {}) {
+    const c = this.compatibility(projectId, options);
     if (!c.automatic || c.paused) return { ...c, upgraded: false, memory_written: false };
     const policy = readEnvelope(path.join(this.projectDir(projectId), 'upgrade-policy.json')) as { authorization: unknown; entry_confirmation?: unknown };
     this.confirmEntry(policy.entry_confirmation,true);
     if (!c.upgrade_required) return { ...c, upgraded: false, memory_written: false };
     const p = this.planUpgrade(projectId);
     const result = this.upgradeWithAuthorization(projectId, { base_revision: p.base_revision, plan_id: p.plan_id, authorization: policy.authorization, entry_confirmation:policy.entry_confirmation }, true);
-    return { ...this.compatibility(projectId), upgraded: result.changed, read_only: !result.changed, memory_written: result.changed, backup_id: result.backup_id };
+    return { ...this.compatibility(projectId, options), upgraded: result.changed, read_only: !result.changed, memory_written: result.changed, backup_id: result.backup_id };
   }
   private upgradeCandidate(projectId: string) {
     const revision = this.current(projectId); if (!revision) fail('NO_MEMORY', 'No committed Memory needs migration.');
@@ -835,8 +921,11 @@ export class Store {
     const key=hash({projectId,revision:snapshot.revision,feature,module,kind:input.kind??null,requirement_key:input.requirement_key??null});
     return this.lifecyclePage(items,{project_id:projectId,revision:snapshot.revision,feature_id:feature,module_id:module,reads:snapshot.reads},input,key);
   }
-  private queryIndex(projectId:string,name:'questions'|'overview'|'discovery'|'continuity'){
-    const snapshot=this.snapshot(projectId);if(snapshot.manifest?.projection_version!==PROJECTION_VERSION)fail('UPGRADE_REQUIRED','Upgrade to the current projection before questions/overview.');
+  private queryIndex(projectId:string,name:typeof DERIVED_INDEXES[number]){
+    const snapshot = this.snapshot(projectId);
+    const projection = snapshot.manifest?.projection_version;
+    if (name === 'cr_statuses' ? projection !== PROJECTION_VERSION : !supportsContinuityCommands(projection))
+      fail('UPGRADE_REQUIRED', name === 'cr_statuses' ? 'Upgrade to the current projection before using CR status filters.' : 'Upgrade Memory before reading this index.');
     const file=path.join(this.projectDir(projectId),'revisions',snapshot.revision!,`${name}.json`);snapshot.reads.push(file);return {snapshot,data:readEnvelope(file)};
   }
   questions(projectId:string,request:unknown){
@@ -856,9 +945,20 @@ export class Store {
     const key=hash({projectId,revision:snapshot.revision,feature:input.feature_id??null,module:input.module_id??null,key:input.requirement_key??null,status});
     return boundedPage(rows,{project_id:projectId,revision:snapshot.revision,status,reads:snapshot.reads},input,key);
   }
-  overview(projectId:string,request:unknown){
-    const input=obj(request,'overview');fields(input,['feature_id','module_id','as_of','cursor','max_bytes'],[],'overview');
-    for(const k of ['feature_id','module_id'])if(k in input)validId(input[k],k);
+  overview(projectId: string, request: {status_id?: never; status_mode?: never; requirement_key?: never; [key: string]: unknown}): ReturnType<typeof queryOverview>;
+  overview(projectId: string, request: {status_mode: 'definitions'} & Record<string, unknown>): Extract<ReturnType<typeof queryCrStatuses>, {status_set: string}>;
+  overview(projectId: string, request: ({status_id: string} | {status_mode: 'all' | 'unfinished' | 'unset'} | {requirement_key: string}) & Record<string, unknown>): Extract<ReturnType<typeof queryCrStatuses>, {unset_count: number}>;
+  overview(projectId: string, request: unknown): ReturnType<typeof queryOverview> | ReturnType<typeof queryCrStatuses>;
+  overview(projectId: string, request: unknown) {
+    const input = obj(request, 'overview');
+    fields(input, ['feature_id', 'module_id', 'as_of', 'cursor', 'max_bytes', 'status_id', 'status_mode', 'requirement_key'], [], 'overview');
+    for (const field of ['feature_id', 'module_id', 'status_id', 'requirement_key']) if (field in input) validId(input[field], field);
+    if (['status_id', 'status_mode', 'requirement_key'].some(field => field in input)) {
+      const {snapshot, data} = this.queryIndex(projectId, 'cr_statuses');
+      const index = data as CrStatusIndex;
+      if (index.project_id !== projectId || index.schema_version !== '0.1') fail('CORRUPT_STORE', 'Invalid CR status index.');
+      return queryCrStatuses(index, snapshot.revision!, input, snapshot.reads);
+    }
     const {snapshot,data}=this.queryIndex(projectId,'overview');const index=data as import('./model.ts').OverviewIndex;
     if(index.project_id!==projectId||index.schema_version!=='0.1')fail('CORRUPT_STORE','Overview project or schema mismatch.');
     return queryOverview(index,snapshot.revision!,input,snapshot.reads);
@@ -904,12 +1004,14 @@ export class Store {
     if(input.capture_code_baselines!==undefined&&typeof input.capture_code_baselines!=='boolean')fail('INVALID_DATA','capture_code_baselines must be boolean.');
     const project=this.project(projectId),current=this.exportStream(projectId);
     if(current.revision!==input.base_revision)this.revisionConflict(current.revision);
-    if(current.stream&&current.stream.projection_version!==PROJECTION_VERSION)fail('UPGRADE_REQUIRED','Upgrade before preparing current Memory.');
+    if(current.stream&&!supportsContinuityCommands(current.stream.projection_version))fail('UPGRADE_REQUIRED','Upgrade before preparing current Memory.');
     const auth=this.authorized(input.authorization,projectId,'write_memory');
     const at=new Date().toISOString(),changes=arr(input.changes,'changes',100);if(!changes.length)fail('INVALID_DATA','At least one change is required.');
+    const checkedEvents=new Map<string, string>();
     const events=changes.map((value,i)=>atField('changes['+i+']',()=>{
       const change=structuredClone(obj(value,'change'));if(['id','recorded_at','at'].some(k=>k in change))fail('INVALID_DATA','prepare generates event IDs and recorded_at; supply actual observed/effective dates inside records only.');
       source(change.source_ref,'change.source_ref');
+      pinDefaultStatusTemplate(change);
       for(const key of ['knowledge','decision','task'])if(change[key]&&'code_refs' in obj(change[key],key)){
         const record=obj(change[key],key);
         atField(key+'.code_refs',()=>{
@@ -935,10 +1037,22 @@ export class Store {
           });
         },{record_id:record.id});
       }
-      return {...change,id:`capture-${hash({request:input.request_id,index:i}).slice(0,40)}`,recorded_at:at} as unknown as Event;
+      const id = `capture-${hash({request:input.request_id,index:i}).slice(0,40)}`;
+      if (isCrStatusEvent(change.type)) checkedEvents.set(`events[${(current.stream?.events.length ?? 0) + i}]`, `changes[${i}]`);
+      return {...change,id,recorded_at:at} as unknown as Event;
     }));
-    const candidate={...(current.stream??{schema_version:'0.3',projection_version:PROJECTION_VERSION,project_id:projectId}),events:[...(current.stream?.events??[]),...events]};compile(candidate);
-    const kinds:Record<string,string>={record_requirement_time:'requirements',correct_requirement_time:'requirements',amend_requirement_routing:'requirements',retire_code_pointer:'pointers',record_requirement:'requirements',replace_requirement:'requirements',record_state:'states',put_scoped_decision:'decisions',record_decision:'decisions',record_question:'questions',transition_question:'questions',put_knowledge:'knowledge',record_code_pointer:'pointers'};
+    const candidate={...(current.stream??{schema_version:'0.3',projection_version:PROJECTION_VERSION,project_id:projectId}),events:[...(current.stream?.events??[]),...events]};
+    if (Buffer.byteLength(canonical(candidate), 'utf8') > STREAM_BYTES) fail('STREAM_TOO_LARGE', 'Prepared change exceeds cumulative event capacity.');
+    try { compile(candidate); }
+    catch (error) {
+      if (error instanceof RelayError && typeof error.details?.field === 'string') {
+        const prefix = error.details.field.split('.')[0];
+        const change = checkedEvents.get(prefix);
+        if (change) throw new RelayError(error.code, error.message.replace(prefix, change), {...error.details, field: error.details.field.replace(prefix, change)});
+      }
+      throw error;
+    }
+    const kinds:Record<string,string>={record_requirement_time:'requirements',correct_requirement_time:'requirements',amend_requirement_routing:'requirements',retire_code_pointer:'pointers',record_requirement:'requirements',replace_requirement:'requirements',record_state:'states',put_scoped_decision:'decisions',record_decision:'decisions',record_question:'questions',transition_question:'questions',put_knowledge:'knowledge',record_code_pointer:'pointers',set_cr_status:'cr_statuses',configure_cr_status_set:'cr_statuses'};
     const prior=current.stream?compile(current.stream).compiled.current_records??[]:[];
     const changed=new Set(events.map(e=>e.type==='retire_memory'?({knowledge:'knowledge',scoped_decision:'decisions'} as Record<string,string>)[prior.find(r=>r.id===e.record_id)?.kind??'']:kinds[e.type]).filter(Boolean));
     for(const e of events)if(e.type==='put_task')for(const [category,review] of Object.entries(e.task.capture)){
@@ -1063,7 +1177,7 @@ export class Store {
       const rows = [...memory.requirements, ...memory.states, ...memory.decision_refs, ...memory.code_pointers];
       for (const id of requested) { const item = rows.find(r => r.id === id); if (item) records.push(item); else missing.push(id); }
     }
-    const result = { project: snapshot.project, revision: snapshot.revision, compatibility: { memory_schema: snapshot.manifest?.schema_version ?? null, supported: ['0.1', '0.2', '0.3'], migration_required: !!snapshot.manifest && (snapshot.manifest.schema_version !== '0.3' || snapshot.manifest.projection_version !== PROJECTION_VERSION || !snapshot.manifest.legacy_write_guard) }, records, missing, reads: snapshot.reads };
+    const result = { project: snapshot.project, revision: snapshot.revision, compatibility: { memory_schema: snapshot.manifest?.schema_version ?? null, supported: ['0.1', '0.2', '0.3'], migration_required: !!snapshot.manifest && (snapshot.manifest.schema_version !== '0.3' || !supportsContinuityCommands(snapshot.manifest.projection_version) || !snapshot.manifest.legacy_write_guard) }, records, missing, reads: snapshot.reads };
     if (Buffer.byteLength(JSON.stringify(result), 'utf8') > (budget as number)) fail('BUDGET_TOO_SMALL', 'Current record inspection exceeds max_bytes; narrow IDs or increase budget. No history was read.');
     return result;
   }

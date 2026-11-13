@@ -1,6 +1,6 @@
 ---
 name: gameplay-relay
-description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前任务、项目知识、决策和需求状态，进行玩法进度盘点、追踪待确认事项、诊断路由缺口，或整理经审核授权的 Memory 变更。适用于已指定 Relay 项目与存储的任务，不代替代码搜索、UE 验证或一般笔记管理。
+description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前任务、项目知识、决策和需求状态。用于「更新 Relay」「记录 Relay 记忆」、按 CR 状态盘点未完成需求、追踪待确认事项、诊断路由缺口和保存经授权的 Memory 变更。适用于已指定 Relay 项目与存储的任务。
 ---
 
 # GameplayRelay
@@ -30,7 +30,11 @@ description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前任�
 
 执行前阅读知识的 applies_when/not_for/evidence、决定的 status/lifecycle、gap 和 omitted。假设不作为事实。requirement_changed / record_changed / code_changed / code_unavailable 等须核对并更新真实关联，不能只刷新版本号。基线未记录表示未知，哈希相同只证明文件内容相同。status=incomplete 或必要上下文遗漏时不得直接执行；先按 recovery 补齐。无关候选不进入必需依赖。
 
-用户说“更新 Relay 记忆”且已有本项目授权时，对当前会话完成一次完整交接：逐项检查需求、状态、决定及否定方向、问题/反馈、项目知识、代码入口六类，把影响下一步的事实分别保存，再更新任务位置、下一步、前置条件及 record_refs。不能只写 Requirement/State 或把整个会话塞进一条摘要。每类 capture 明确 changed / unchanged / not_applicable / incomplete 及原因，未解决反馈存成 question。任务的 record_refs 显式关联此次交接必须保留的知识、决策、问题与指针；项目级已接受决定会自动按范围恢复。
+用户说「更新 Relay」「记录 Relay 记忆」且已有本项目授权时，对当前会话完成一次完整交接。检查需求、State 中的实现事实与验证、CR 状态、决定及否定方向、问题/反馈、项目知识和代码入口。保存影响下一步的变化，更新任务位置、下一步、前置条件和 record_refs。每类 capture 标明 changed / unchanged / not_applicable / incomplete 及原因。未解决反馈存成 question。record_refs 关联交接必须保留的记录。
+
+每次更新都检查本轮涉及的 CR 状态。用 `overview --feature ID --status-mode definitions` 读取玩法当前状态集，用 `overview --requirement-key KEY` 核对当前版本和已存状态。根据用户指定或本轮有依据的进展提交 `set_cr_status`，写状态 ID、原因及具体未完成项。有新缺口时即使状态 ID 相同也要更新。需求换版后核对新版本再写。无法确认时使用玩法定义中的待核对状态或保留未设置，在 capture.cr_statuses 标记 incomplete 并说明缺口。无需逐条检查未涉及的 CR。
+
+将 `set_cr_status` 和本轮其他记忆一起 prepare / append。回执分别说明 CR 状态变化、仍缺的实现和验证结果。若 CR 状态尚未启用，先用 `ensure-ready --cr-statuses` 检查。仍在 memory-0.4.1 时可用兼容的六项 capture 保存其余事实，并在回执说明 CR 状态未入库。更早投影沿用各自的升级流程。状态配置和完整写入格式见 [references/cr-status.md](references/cr-status.md)。
 
 所有授权入口均可省略 authorization.user_text，由工具按当前 source_ref.quote 逐字补齐（含直接 write/append、升级与项目管理）；action、project_id 和真实来源仍必填。promote 顶层 review.user_text 是独立的候选批准，仍须填写。不得改写授权原话，若显式填写两处仍须一致。字段校验错误先读 details.field / record_id 定位，不反复猜测整批输入。文件级 code_refs 在 prepare 中用 scope=file 且不填 symbol，工具保存为明确的 @file 标记，不冒充函数名。替代旧 record_decision 可用 put_scoped_decision.supersedes 指向旧 ID，一次提交退役旧决定并记录新决定。
 
@@ -103,7 +107,7 @@ Context.lifecycle 是既有实现、共同关联和引用的复核摘要。total
 
 ## 整体进度与待确认事项（v0.3.1）
 
-用户问整体玩法盘点时，先 ensure-ready，再 overview；继续具体工作或交接后恢复先 resume；明确玩法时带 feature，项目级可先查看 Feature 摘要。按问题需要查看一个有界页，再沿 query 下钻。不要直接解析 revisions、拼全部 Module 正文，或创建假的模块/需求存进度快照。盘点只汇总已记录证据，不能代替核对代码，不能把 with_current_state 或 user_tested 当作完成。
+用户问整体玩法盘点时，先 ensure-ready，再 overview。查 CR 状态先用 `ensure-ready --cr-statuses`。问「还有哪些没做」时用 `overview --status-mode unfinished`，汇报已记录的未完成项、`unset_count` 和未配置未完成状态的玩法。要确认是否全部做完，还须核对「待核对」或玩法定义的等效状态。问指定状态时先解析状态 ID，再用 `overview --feature ID --status ID`。沿返回的游标翻页，用 `--status-mode unset` 列出未设置项。继续具体工作或交接后恢复先 resume。验证盘点仍以验收证据为准。
 
 从 overview 的需求行继续任务时，selection 还需真实本轮选择来源。已有用户明确范围可继续；机器返回的候选本身不代表用户选中。查询修订变化后重新核对，不能只刷新旧选择。Context 仍最多展开一个 Module。
 
@@ -111,4 +115,4 @@ Context.lifecycle 是既有实现、共同关联和引用的复核摘要。total
 
 有本项目此类写入授权时，经 change-plan、change-prepare --out、append 新增事项或关闭/撤回/重开；字段与完整例子见 references/cli.md 的“v0.3.1 第二批”。系统填写 recorded_at，提出来源、解决依据必须真实。关闭本身不改变需求、不产生 passed；若口径改变需求，走 revise_requirement，保留事项提出时版本并核对 current_version_id。旧 State 正文里的不确定项只能经审阅转为事项，不自动推断已解决。
 
-盘点返回 as_of 和修订号；验证过期按该时间解释。翻页沿用返回游标，写入后重新开始查询。各计数会重叠，上级事项会作用于子范围；不要相加生成虚假的完成百分比。字段、预算、兼容升级和定点历史读取见同一参考。
+验证盘点返回 as_of 和修订号，证据过期按该时间解释。CR 状态筛选使用当前修订。翻页沿用返回游标，写入后重新开始查询。上级待确认事项会作用于子范围，计数不可直接相加为完成百分比。

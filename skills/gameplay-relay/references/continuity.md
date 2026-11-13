@@ -73,11 +73,11 @@ decision 额外必需字段：status = accepted/proposed/rejected，rationale �
 
 `{"type":"put_task","expected_version":null,"source_ref":来源,"task":{共享字段,...}}`
 
-task 额外必需字段：status = active/paused/completed，goal，last_completed 字符串数组，in_progress，next_action，preconditions 字符串数组，record_refs=`[{"id":"knowledge-id","version":1}]`，capture 六类核对表。新记录 version=1，每次更新递增；record_refs 引用准确当前版本且不能引用另一任务。
+task 额外必需字段：status = active/paused/completed，goal，last_completed 字符串数组，in_progress，next_action，preconditions 字符串数组，record_refs=`[{"id":"knowledge-id","version":1}]`，capture 核对表。新记录 version=1，每次更新递增。record_refs 引用准确当前版本且不能引用另一任务。
 
-capture 必须包含 requirements/states/decisions/questions/knowledge/pointers 六个键，各值为 `{ "status":"unchanged", "reason":"本次没有新增需求" }`。status 只能 changed/unchanged/not_applicable/incomplete；changed 必须在同一批有该类事件，实际有变更不能标 unchanged。未完整事项进入缺口，不能默认为无变化。
+capture 必须包含 requirements/states/decisions/questions/knowledge/pointers 六个键，各值为 `{ "status":"unchanged", "reason":"本次没有新增需求" }`。0.5.0 的更新流程在当前投影还填写 cr_statuses，旧任务记录可以省略该键。status 为 changed/unchanged/not_applicable/incomplete。changed 须在同一批有对应事件。cr_statuses 不完整时，resume 会提示缺口，执行许可与验收仍按各自证据判定。[CR 状态参考](cr-status.md)
 
-不要把记录类型名当任意字符串字段；全部输入严格检查未知字段。第一次可使用空 record_refs，但任务依赖的知识、决定、反馈及入口应显式关联。先写被引用记录，后写 task。纯更新任务位置时，其余六类可有依据地标 unchanged。
+全部输入严格检查未知字段。第一次可使用空 record_refs，但任务依赖的知识、决定、反馈及入口应显式关联。先写被引用记录，后写 task。纯更新任务位置时，依据本轮核对填写其他 capture 项。
 
 选择持久任务：`{"type":"select_task","task_id":"task-id","expected_task_id":null,"source_ref":来源}`。后续切换 expected_task_id 必须等于查询中的当前选择；null 可清空选择。修改另一个任务不会自动切换。完成当前任务会清空选择。
 
@@ -85,9 +85,9 @@ capture 必须包含 requirements/states/decisions/questions/knowledge/pointers 
 
 ## 冲突与回执
 
-prepare 自动生成 ID/记录时间；结果未知时重试原 append 文件，不重新 prepare 生成不同时间。STALE_REVISION 时读取当前相关记录，合并后以新 request_id 重新准备。expected_version 不能只自增绕过冲突。prepare 回执列出 counts 和 task_capture；append 成功证明整批提交，不证明语义提取没有遗漏。调用方仍对六类核对的真实性负责。
+prepare 自动生成 ID/记录时间；结果未知时重试原 append 文件，不重新 prepare 生成不同时间。STALE_REVISION 时读取当前相关记录，合并后以新 request_id 重新准备。expected_version 不能只自增绕过冲突。prepare 回执列出 counts 和 task_capture；append 成功证明整批提交。调用方仍需核对本轮事实是否完整入库。
 
-新格式为 schema 0.3 + projection memory-0.4.1，minimum_cli_version=0.4.1。0.4.0 及更早受支持存储须按 cli.md 的真实迁移授权升级；旧入口不能向新投影写入。不要手动编辑 revisions 或 CURRENT。
+当前 CR 状态使用 schema 0.3 和投影 memory-0.5.0，最低 CLI 0.5.0。0.4.1 投影可继续原有接续操作，使用 CR 状态时通过 `ensure-ready --cr-statuses` 或预览后的 `upgrade` 升级。迁移及授权见 [CLI 参考](cli.md)。
 
 ## 0.4.1 / 0.4.2 写入与接续
 

@@ -10,12 +10,13 @@ import { build } from './builder.ts';
 import { readClaudeSession } from './session-source.ts';
 import { candidateDigest, prepareWrite, reviewMarkdown, validateCandidates } from './importer.ts';
 
+const BOOLEAN_FLAGS = ['context-only', 'include-unregistered', 'cr-statuses'];
 const HELP = `GameplayRelay ${CLI_VERSION} — CLI + Skill (Node.js 24+)
 Usage: node dist/cli.js <command> [options]
-  register      --store DIR --project ID --workspace DIR
+  register      --store DIR --project ID --workspace DIR [--input FILE]
   list          --store DIR [--include-unregistered]
   compatibility --store DIR --project ID
-  ensure-ready  --store DIR --project ID
+  ensure-ready  --store DIR --project ID [--cr-statuses]
   upgrade-plan  --store DIR --project ID
   upgrade       --store DIR --project ID --input FILE
   upgrade-policy --store DIR --project ID --input FILE
@@ -24,7 +25,8 @@ Usage: node dist/cli.js <command> [options]
   change-prepare --store DIR --project ID --input FILE --out FILE
   reviews       --store DIR --project ID --input FILE
   questions     --store DIR --project ID [--input FILE]
-  overview      --store DIR --project ID [--input FILE | --feature ID --module ID --as-of UTC --cursor CURSOR --max-bytes N]
+  overview      --store DIR --project ID [--input FILE | [--feature ID] [--module ID] [--cursor CURSOR] [--max-bytes N]]
+                Evidence: [--as-of UTC]. CR status: [--status ID | --status-mode all|unfinished|unset|definitions] [--requirement-key KEY]
   discover      --store DIR --project ID --input FILE
   records       --store DIR --project ID --input FILE
   tasks         --store DIR --project ID [--input FILE]
@@ -67,11 +69,11 @@ export function run(argv: string[]): unknown {
   if (!argv.length || argv.includes('--help') || argv[0] === 'help') return HELP;
   if (argv[0] === '--version') return { version: CLI_VERSION, node: process.version };
   const commands: Record<string, string[]> = {
-    register: ['store','project','workspace'], list: ['store','include-unregistered'],
-    compatibility: ['store','project'], 'ensure-ready': ['store','project'], 'upgrade-plan': ['store','project'],
+    register: ['store','project','workspace','input'], list: ['store','include-unregistered'],
+    compatibility: ['store','project'], 'ensure-ready': ['store','project','cr-statuses'], 'upgrade-plan': ['store','project'],
     upgrade: ['store','project','input'], 'upgrade-policy': ['store','project','input'], 'rollback-upgrade': ['store','project','input'],
     discover:['store','project','input'],records:['store','project','input'],tasks:['store','project','input'],resume:['store','project','input'],prepare:['store','project','input','out'],
-    questions:['store','project','input'],overview:['store','project','input','feature','module','as-of','cursor','max-bytes'],
+    questions:['store','project','input'],overview:['store','project','input','feature','module','as-of','cursor','max-bytes','status','status-mode','requirement-key'],
     'change-plan':['store','project','input'], 'change-prepare':['store','project','input','out'], reviews:['store','project','input'],
     'time-plan': ['store','project','input'], 'time-prepare': ['store','project','input','out'],
     'project-plan': ['store','project','input'], 'project-apply': ['store','project','input'],
@@ -84,7 +86,7 @@ export function run(argv: string[]): unknown {
   // Allow global flags before the command, as well as flags after it.
   let commandIndex = -1;
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i].startsWith('--')) { if (!['--context-only','--include-unregistered'].includes(argv[i])) i++; }
+    if (argv[i].startsWith('--')) { if (!BOOLEAN_FLAGS.includes(argv[i].slice(2))) i++; }
     else { commandIndex = i; break; }
   }
   if (commandIndex < 0 || !Object.hasOwn(commands, argv[commandIndex])) throw new RelayError('invalid_command', 'Unknown command. Use --help.');
@@ -93,7 +95,7 @@ export function run(argv: string[]): unknown {
   for (let i = 0; i < args.length; i++) {
     const key = args[i].replace(/^--/, '');
     if (!args[i].startsWith('--') || !commands[command].includes(key) || Object.hasOwn(flags,key)) throw new RelayError('invalid_arguments', `Unknown or duplicate option: ${args[i]}`);
-    if (['context-only','include-unregistered'].includes(key)) flags[key] = 'true';
+    if (BOOLEAN_FLAGS.includes(key)) flags[key] = 'true';
     else { const value = args[++i]; if (value === undefined || value.startsWith('--')) throw new RelayError('invalid_arguments', `Missing value for --${key}`); flags[key] = value; }
   }
   const required = (key: string): string => { if (!flags[key]) throw new RelayError('invalid_arguments', `--${key} is required.`); return flags[key]; };
@@ -108,7 +110,7 @@ export function run(argv: string[]): unknown {
   const root = flags.store || process.env.GAMEPLAY_RELAY_HOME;
   if (!root) throw new RelayError('store_required','Specify --store or GAMEPLAY_RELAY_HOME; Memory location is never guessed.');
   const store = new Store(resolve(root));
-  if (command === 'register') return store.register(required('project'), resolve(required('workspace')));
+  if (command === 'register') return store.register(required('project'), resolve(required('workspace')), flags.input ? readJSON(flags.input) : undefined);
   if (command === 'list') return { projects:store.list(flags['include-unregistered'] === 'true') };
   if (command === 'build') {
     const project = store.resolveProject(flags.project, flags.workspace ? resolve(flags.workspace) : flags.project ? undefined : process.cwd());
@@ -128,7 +130,7 @@ export function run(argv: string[]): unknown {
     return { file: out, request_id: request.request_id, base_revision: request.base_revision, events: request.events.length, memory_written: false };
   }
   if (command === 'compatibility') return store.compatibility(projectId);
-  if (command === 'ensure-ready') return store.ensureReady(projectId);
+  if (command === 'ensure-ready') return store.ensureReady(projectId, {cr_statuses: flags['cr-statuses'] === 'true'});
   if (command === 'upgrade-plan') return store.planUpgrade(projectId);
   if (command === 'upgrade') return store.upgrade(projectId, readJSON(required('input')));
   if (command === 'upgrade-policy') return store.configureUpgrade(projectId, readJSON(required('input')));
@@ -145,7 +147,7 @@ export function run(argv: string[]): unknown {
   }
   if(command==='questions')return store.questions(projectId,flags.input?readJSON(flags.input):{});
   if(command==='overview'){
-    const aliases={'feature':'feature_id','module':'module_id','as-of':'as_of','cursor':'cursor','max-bytes':'max_bytes'};
+    const aliases={'feature':'feature_id','module':'module_id','as-of':'as_of','cursor':'cursor','max-bytes':'max_bytes','status':'status_id','status-mode':'status_mode','requirement-key':'requirement_key'};
     if(flags.input&&Object.keys(aliases).some(k=>flags[k]))throw new RelayError('invalid_arguments','Use either an input file or overview flags.');
     const request=flags.input?readJSON(flags.input):Object.fromEntries(Object.entries(aliases).filter(([k])=>flags[k]).map(([k,v])=>[v,k==='max-bytes'?Number(flags[k]):flags[k]]));return store.overview(projectId,request);
   }
