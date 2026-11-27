@@ -1,0 +1,7 @@
+{
+  "project_id": "synthetic-orbit",
+  "revision": "e91846a868e9bf06c81f3f6e5f79c5f1455b99a2faf8cb93f5365167de70e69c",
+  "source_commit": "sanitized-legacy-fixture",
+  "generated_by": "Sanitized independent fixture with legacy projection format",
+  "synthetic_only": true
+}

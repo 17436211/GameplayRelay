@@ -1,0 +1,15 @@
+import { mkdirSync,readFileSync,writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { Store } from '../dist/store.js';
+import { build } from '../dist/builder.js';
+const out=new URL('../.test-output/demo/',import.meta.url);
+const workspace=new URL('workspace/',out),memory=new URL('memory/',out);
+mkdirSync(workspace,{recursive:true});
+const store=new Store(fileURLToPath(memory));
+const request=JSON.parse(readFileSync(new URL('../examples/synthetic-write.json',import.meta.url),'utf8'));
+const project=store.register(request.stream.project_id,fileURLToPath(workspace));
+const written=store.write(project.id,request);
+const query=JSON.parse(readFileSync(new URL('../examples/query-layout.json',import.meta.url),'utf8'));
+const result=build({...store.snapshot(project.id),query});
+writeFileSync(new URL('build-result.json',out),JSON.stringify(result,null,2)+'\n');
+console.log(JSON.stringify({dataset:'SYNTHETIC ONLY',project,revision:written.revision,context_status:result.context.status,selected:result.context.current_requirements.map(r=>r.id),result:fileURLToPath(new URL('build-result.json',out))},null,2));

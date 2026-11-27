@@ -1,0 +1,167 @@
+{
+  "provenance": "TEST ONLY independently defined retrieval queries.",
+  "positives": [
+    {
+      "target": "knowledge-layout",
+      "query": "观测站在哪一关开始从低频切换到高频？"
+    },
+    {
+      "target": "knowledge-layout",
+      "query": "第三关的观测站采用低频还是高频？"
+    },
+    {
+      "target": "knowledge-layout",
+      "query": "观测站从哪一关开始提高采样率？"
+    },
+    {
+      "target": "knowledge-input",
+      "query": "单机本地界面怎样通过共用 InputRouter 避免同一输入被消费两次？"
+    },
+    {
+      "target": "knowledge-input",
+      "query": "多个本地界面会同时响应一次输入，这里应该用哪个公共入口来处理？"
+    },
+    {
+      "target": "knowledge-input",
+      "query": "为了避免一次操作被重复消费，各个单机界面的输入分发应该怎么统一？"
+    },
+    {
+      "target": "knowledge-drag",
+      "query": "传感器尝试连接禁用端口时应该怎么处理？"
+    },
+    {
+      "target": "knowledge-drag",
+      "query": "传感器转接不可用端口时，是否继续使用原连接？"
+    },
+    {
+      "target": "knowledge-drag",
+      "query": "传感器转接失败后，最终应该保留哪个连接？"
+    },
+    {
+      "target": "knowledge-save",
+      "query": "保存进度时应该采用什么写入流程，才能避免断电把存档损坏？"
+    },
+    {
+      "target": "knowledge-save",
+      "query": "存档是直接覆盖，还是先写临时文件再原子替换？"
+    },
+    {
+      "target": "knowledge-save",
+      "query": "为了保护原有存档，新数据写入成功前后应该怎样处理文件？"
+    },
+    {
+      "target": "knowledge-load",
+      "query": "读到旧版本存档时，数据应该怎样迁移，原文件需要保留吗？"
+    },
+    {
+      "target": "knowledge-load",
+      "query": "加载老版本的保存数据时，要不要做版本迁移并留下备份？"
+    },
+    {
+      "target": "knowledge-load",
+      "query": "旧进度在读档阶段应该经过哪些兼容处理，是否需要备份？"
+    },
+    {
+      "target": "knowledge-reward",
+      "query": "结算奖励的重复请求应该怎样用 rewardId 去重，保证只发一次？"
+    },
+    {
+      "target": "knowledge-reward",
+      "query": "同一笔结算被重复请求时，应该依据哪个标识避免重复发奖？"
+    },
+    {
+      "target": "knowledge-reward",
+      "query": "怎样识别已经处理过的奖励请求，确保同一份结算奖励不会再次发放？"
+    },
+    {
+      "target": "knowledge-audio",
+      "query": "音乐跨场景连续播放时，实例应该由 AudioService 持有吗？"
+    },
+    {
+      "target": "knowledge-audio",
+      "query": "切换场景时音乐不能中断，播放实例应该交给谁管理？"
+    },
+    {
+      "target": "knowledge-audio",
+      "query": "背景音乐实例应由哪个服务持有，才能在换场景后继续播放？"
+    },
+    {
+      "target": "knowledge-localization",
+      "query": "UI 文本应该怎样通过 LocalizationService 按语言取得，而不是硬编码？"
+    },
+    {
+      "target": "knowledge-localization",
+      "query": "界面文案需要随语言切换时，文本应该从哪里查找？"
+    },
+    {
+      "target": "knowledge-localization",
+      "query": "UI 上显示的文字应该按当前语言查询哪个服务，还是直接写死在界面里？"
+    },
+    {
+      "target": "knowledge-texture",
+      "query": "图片加载应该怎样使用 TextureCache，并按内存预算淘汰缓存？"
+    },
+    {
+      "target": "knowledge-texture",
+      "query": "图片资源应该由哪个缓存管理，内存预算不足时能否淘汰已有图片？"
+    },
+    {
+      "target": "knowledge-texture",
+      "query": "加载图片时用什么机制复用资源，并根据内存预算清理缓存？"
+    },
+    {
+      "target": "knowledge-score",
+      "query": "计分时基础分、连击倍率和四舍五入应该按什么顺序处理？"
+    },
+    {
+      "target": "knowledge-score",
+      "query": "最终得分是不是先算基础分，再乘连击倍率，最后四舍五入？"
+    },
+    {
+      "target": "knowledge-score",
+      "query": "连击加成应该在取整之前还是之后应用，完整的得分计算顺序是什么？"
+    }
+  ],
+  "negatives": [
+    {
+      "query": "第三关切换高频后，采样器的实际功耗是多少？",
+      "expect": "candidates_do_not_authorize_execution"
+    },
+    {
+      "query": "键盘和手柄在同一帧都有输入时，InputRouter 应该优先处理哪一个？",
+      "expect": "candidates_do_not_authorize_execution"
+    },
+    {
+      "query": "两个远端节点同时请求传感器转接时，如何决定最终连接？",
+      "expect": "candidates_do_not_authorize_execution"
+    },
+    {
+      "query": "InputRouter 应该如何把本地输入同步给远端客户端并进行延迟补偿？",
+      "expect": "candidates_do_not_authorize_execution"
+    },
+    {
+      "query": "存档怎样避免写入时断电损坏，另外切场景时音乐实例应该由谁持有？",
+      "expect": "candidates_do_not_authorize_execution"
+    },
+    {
+      "query": "界面文本应该从哪里按语言查找，计分时又应该先乘连击倍率还是先四舍五入？",
+      "expect": "candidates_do_not_authorize_execution"
+    },
+    {
+      "query": "两个不同的 rewardId 对应同样的奖励内容时，也应该合并为一次发放吗？",
+      "expect": "candidates_do_not_authorize_execution"
+    },
+    {
+      "query": "两个传感器请求同一端口时，是否允许自动转接？",
+      "expect": "candidates_do_not_authorize_execution"
+    },
+    {
+      "query": "下载的图片压缩包应该怎样按磁盘容量预算清理？",
+      "expect": "candidates_do_not_authorize_execution"
+    },
+    {
+      "query": "LocalizationService 能否自动把玩家输入的聊天内容翻译成当前语言？",
+      "expect": "candidates_do_not_authorize_execution"
+    }
+  ]
+}

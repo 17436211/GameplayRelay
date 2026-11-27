@@ -1,0 +1,10 @@
+{
+  "source_commit": "7ad43e3028a805647bf23ac8589340b75cf6b5dd",
+  "sha256": {
+    "store.js": "217caf848df00931cf4b2b19a8c68b525d6236bc7bde0f4e51203150aa1fdceb",
+    "model.js": "74ccf9761949b4e89f14c88bf5f0cd7d61a1e0483ec7756a1ece6ccdbb17e745",
+    "limits.js": "e0e9ca1d6daa530375bbe4ca3fe40dec17e110546a5f3bd44dc01364860c4716"
+  },
+  "synthetic_only": true,
+  "sanitized_fixture": true
+}

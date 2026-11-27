@@ -1,0 +1,104 @@
+{
+  "request_id": "synthetic-progress-1",
+  "base_revision": "8fcc3380ce43589a00c3fec1e3d0f87542880433d3b83933c888e489c74dc38f",
+  "authorization": {
+    "action": "write_memory",
+    "project_id": "synthetic-orbit",
+    "user_text": "TEST ONLY：这是合成测试授权，只能用于隔离的 synthetic-orbit 示例存储，不代表用户授权写入真实项目 Memory。",
+    "source_ref": {
+      "uri": "fixture:synthetic-orbit",
+      "anchor": "TEST-ONLY",
+      "quote": "TEST ONLY：这是合成测试授权，只能用于隔离的 synthetic-orbit 示例存储，不代表用户授权写入真实项目 Memory。"
+    }
+  },
+  "events": [
+    {
+      "id": "progress-state-event",
+      "at": "2026-10-03T12:00:00.000Z",
+      "source_ref": {
+        "uri": "fixture:relay-v02",
+        "anchor": "synthetic-progress",
+        "quote": "Synthetic test fixture only."
+      },
+      "type": "record_state",
+      "state": {
+        "id": "progress-state",
+        "feature_id": "observatory",
+        "module_id": "layout",
+        "requirement_id": "layout-v2",
+        "fact": "Synthetic test observed incorrect layout.",
+        "source_ref": {
+          "uri": "fixture:relay-v02",
+          "anchor": "synthetic-progress",
+          "quote": "Synthetic test fixture only."
+        },
+        "observed_at": "2026-10-03T12:00:00.000Z",
+        "verification_status": "user_tested",
+        "verification": [
+          {
+            "criterion_id": "size",
+            "outcome": "failed",
+            "source_ref": {
+              "uri": "fixture:relay-v02",
+              "anchor": "synthetic-progress",
+              "quote": "Synthetic test fixture only."
+            },
+            "observed_at": "2026-10-03T12:00:00.000Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "progress-decision-event",
+      "at": "2026-10-03T12:00:00.000Z",
+      "source_ref": {
+        "uri": "fixture:relay-v02",
+        "anchor": "synthetic-progress",
+        "quote": "Synthetic test fixture only."
+      },
+      "type": "record_decision",
+      "decision": {
+        "id": "progress-decision",
+        "feature_id": "observatory",
+        "module_id": "layout",
+        "requirement_ids": [
+          "layout-v2"
+        ],
+        "lifecycle": "active",
+        "recorded_status": "approved synthetic fixture",
+        "summary": "Synthetic layout decision",
+        "body": "Synthetic decision body is stored but excluded from default Context.",
+        "source_ref": {
+          "uri": "fixture:relay-v02",
+          "anchor": "synthetic-progress",
+          "quote": "Synthetic test fixture only."
+        }
+      }
+    },
+    {
+      "id": "progress-pointer-event",
+      "at": "2026-10-03T12:00:00.000Z",
+      "source_ref": {
+        "uri": "fixture:relay-v02",
+        "anchor": "synthetic-progress",
+        "quote": "Synthetic test fixture only."
+      },
+      "type": "record_code_pointer",
+      "pointer": {
+        "id": "progress-pointer",
+        "feature_id": "observatory",
+        "module_id": "layout",
+        "requirement_ids": [
+          "layout-v2"
+        ],
+        "path": "Source/Synthetic/Layout.cpp",
+        "symbol": "SyntheticLayout",
+        "source_ref": {
+          "uri": "fixture:relay-v02",
+          "anchor": "synthetic-progress",
+          "quote": "Synthetic test fixture only."
+        }
+      }
+    }
+  ]
+}

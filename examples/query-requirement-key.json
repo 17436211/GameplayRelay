@@ -1,0 +1,22 @@
+{
+  "schema_version": "0.4",
+  "raw_task": "选择 layout-v1，继续开发",
+  "conversation_scope": [],
+  "task_type": "bug",
+  "requested_action": "analyze",
+  "project_hint": "synthetic-orbit",
+  "feature_hints": [],
+  "module_hints": [],
+  "anchors": [],
+  "explicit_history_request": null,
+  "selection": {
+    "project_id": "synthetic-orbit",
+    "revision": "0000000000000000000000000000000000000000000000000000000000000000",
+    "requirement_key": "layout-v1",
+    "source_ref": {
+      "uri": "fixture:lifecycle-example",
+      "anchor": "selection",
+      "quote": "选择 layout-v1"
+    }
+  }
+}

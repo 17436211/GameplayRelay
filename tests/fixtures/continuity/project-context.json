@@ -1,0 +1,560 @@
+{
+  "provenance": {
+    "uri": "fixture:synthetic-product-context",
+    "anchor": "synthetic-case",
+    "quote": "TEST ONLY independently generated product context"
+  },
+  "changes": [
+    {
+      "type": "define_catalog",
+      "features": [],
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      }
+    },
+    {
+      "type": "put_scoped_decision",
+      "expected_version": null,
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "decision": {
+        "id": "core",
+        "summary": "产品核心是跨会话连续性",
+        "scopes": [],
+        "requirement_refs": [],
+        "source_ref": {
+          "uri": "fixture:synthetic-product-context",
+          "anchor": "synthetic-case",
+          "quote": "TEST ONLY independently generated product context"
+        },
+        "code_refs": [],
+        "status": "accepted",
+        "rationale": "新会话应接上用户已确认的方向、理由、进度和下一步，不要求用户重述。",
+        "alternatives": []
+      }
+    },
+    {
+      "type": "put_scoped_decision",
+      "expected_version": null,
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "decision": {
+        "id": "knowledge",
+        "summary": "项目级知识进入第一批",
+        "scopes": [],
+        "requirement_refs": [],
+        "source_ref": {
+          "uri": "fixture:synthetic-product-context",
+          "anchor": "synthetic-case",
+          "quote": "TEST ONLY independently generated product context"
+        },
+        "code_refs": [],
+        "status": "accepted",
+        "rationale": "保存已有能力、架构约定、验证范围、适用与禁用条件，让跨模块开发可复用。",
+        "alternatives": []
+      }
+    },
+    {
+      "type": "put_scoped_decision",
+      "expected_version": null,
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "decision": {
+        "id": "index",
+        "summary": "写入后反复找提示词是检索问题线索",
+        "scopes": [],
+        "requirement_refs": [],
+        "source_ref": {
+          "uri": "fixture:synthetic-product-context",
+          "anchor": "synthetic-case",
+          "quote": "TEST ONLY independently generated product context"
+        },
+        "code_refs": [],
+        "status": "accepted",
+        "rationale": "用户质疑索引与命中，不是要求把逐条自测命中当成使用仪式；通过独立表达检验召回。",
+        "alternatives": []
+      }
+    },
+    {
+      "type": "put_scoped_decision",
+      "expected_version": null,
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "decision": {
+        "id": "acceptance",
+        "summary": "执行 Agent 先验收，用户之后试用",
+        "scopes": [],
+        "requirement_refs": [],
+        "source_ref": {
+          "uri": "fixture:synthetic-product-context",
+          "anchor": "synthetic-case",
+          "quote": "TEST ONLY independently generated product context"
+        },
+        "code_refs": [],
+        "status": "accepted",
+        "rationale": "实现后由 Agent 按详细方案验收、修复、复验，通过其验收才交用户。",
+        "alternatives": []
+      }
+    },
+    {
+      "type": "put_scoped_decision",
+      "expected_version": null,
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "decision": {
+        "id": "scope",
+        "summary": "首批交接和知识，第二批会话回顾",
+        "scopes": [],
+        "requirement_refs": [],
+        "source_ref": {
+          "uri": "fixture:synthetic-product-context",
+          "anchor": "synthetic-case",
+          "quote": "TEST ONLY independently generated product context"
+        },
+        "code_refs": [],
+        "status": "accepted",
+        "rationale": "首批包括项目候选发现、独立决策、任务交接、完整写入、变化复核和预算保护；会话来源接入与 Dreaming 式补漏后续实施。",
+        "alternatives": []
+      }
+    },
+    {
+      "type": "put_knowledge",
+      "expected_version": null,
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "knowledge": {
+        "id": "rule-0",
+        "summary": "已接受的记忆更新规则 1",
+        "scopes": [],
+        "requirement_refs": [],
+        "source_ref": {
+          "uri": "fixture:synthetic-product-context",
+          "anchor": "synthetic-case",
+          "quote": "TEST ONLY independently generated product context"
+        },
+        "code_refs": [],
+        "kind": "constraint",
+        "body": "更新检查需求变化、实现与验证事实、确定决定、待确认项和代码入口；有变化才写，不硬造决定，不把建议当定案。",
+        "applies_when": [
+          "GameplayRelay 记忆更新和交接"
+        ],
+        "not_for": [],
+        "aliases": [],
+        "evidence": {
+          "kind": "user_confirmed",
+          "source_ref": {
+            "uri": "fixture:synthetic-product-context",
+            "anchor": "synthetic-case",
+            "quote": "TEST ONLY independently generated product context"
+          },
+          "observed_at": null
+        }
+      }
+    },
+    {
+      "type": "put_knowledge",
+      "expected_version": null,
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "knowledge": {
+        "id": "rule-1",
+        "summary": "已接受的记忆更新规则 2",
+        "scopes": [],
+        "requirement_refs": [],
+        "source_ref": {
+          "uri": "fixture:synthetic-product-context",
+          "anchor": "synthetic-case",
+          "quote": "TEST ONLY independently generated product context"
+        },
+        "code_refs": [],
+        "kind": "constraint",
+        "body": "更新后给简短回执，写不进去明确说明。",
+        "applies_when": [
+          "GameplayRelay 记忆更新和交接"
+        ],
+        "not_for": [],
+        "aliases": [],
+        "evidence": {
+          "kind": "user_confirmed",
+          "source_ref": {
+            "uri": "fixture:synthetic-product-context",
+            "anchor": "synthetic-case",
+            "quote": "TEST ONLY independently generated product context"
+          },
+          "observed_at": null
+        }
+      }
+    },
+    {
+      "type": "put_knowledge",
+      "expected_version": null,
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "knowledge": {
+        "id": "rule-2",
+        "summary": "已接受的记忆更新规则 3",
+        "scopes": [],
+        "requirement_refs": [],
+        "source_ref": {
+          "uri": "fixture:synthetic-product-context",
+          "anchor": "synthetic-case",
+          "quote": "TEST ONLY independently generated product context"
+        },
+        "code_refs": [],
+        "kind": "constraint",
+        "body": "用全新会话验收能否恢复进度、采用与废弃方案、未定事项、下一步；关键决定缺失必须提示。",
+        "applies_when": [
+          "GameplayRelay 记忆更新和交接"
+        ],
+        "not_for": [],
+        "aliases": [],
+        "evidence": {
+          "kind": "user_confirmed",
+          "source_ref": {
+            "uri": "fixture:synthetic-product-context",
+            "anchor": "synthetic-case",
+            "quote": "TEST ONLY independently generated product context"
+          },
+          "observed_at": null
+        }
+      }
+    },
+    {
+      "type": "record_question",
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "question": {
+        "id": "feedback-0",
+        "project_id": "relay-project-acceptance",
+        "feature_id": null,
+        "module_id": null,
+        "requirement_key": null,
+        "requirement_version_id": null,
+        "text": "整体进度和自由文本交接缺入口；当前状态：有对应实现或既有能力，尚待本轮整体验收结论，不能算全部已解决。下一步：按验收方案核对证据和失败复验。",
+        "blocks_actions": [],
+        "source_ref": {
+          "uri": "repo:docs/usage-feedback-022.md",
+          "anchor": "row-1"
+        }
+      }
+    },
+    {
+      "type": "record_question",
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "question": {
+        "id": "feedback-1",
+        "project_id": "relay-project-acceptance",
+        "feature_id": null,
+        "module_id": null,
+        "requirement_key": null,
+        "requirement_version_id": null,
+        "text": "Decision 独立恢复、跨模块作用域与替代；当前状态：有对应实现或既有能力，尚待本轮整体验收结论，不能算全部已解决。下一步：按验收方案核对证据和失败复验。",
+        "blocks_actions": [],
+        "source_ref": {
+          "uri": "repo:docs/usage-feedback-022.md",
+          "anchor": "row-2"
+        }
+      }
+    },
+    {
+      "type": "record_question",
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "question": {
+        "id": "feedback-2",
+        "project_id": "relay-project-acceptance",
+        "feature_id": null,
+        "module_id": null,
+        "requirement_key": null,
+        "requirement_version_id": null,
+        "text": "路由重叠、自然表达和选择重复；当前状态：有对应实现或既有能力，尚待本轮整体验收结论，不能算全部已解决。下一步：按验收方案核对证据和失败复验。",
+        "blocks_actions": [],
+        "source_ref": {
+          "uri": "repo:docs/usage-feedback-022.md",
+          "anchor": "row-3"
+        }
+      }
+    },
+    {
+      "type": "record_question",
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "question": {
+        "id": "feedback-3",
+        "project_id": "relay-project-acceptance",
+        "feature_id": null,
+        "module_id": null,
+        "requirement_key": null,
+        "requirement_version_id": null,
+        "text": "代码变化后的 State 复核提示；当前状态：有对应实现或既有能力，尚待本轮整体验收结论，不能算全部已解决。下一步：按验收方案核对证据和失败复验。",
+        "blocks_actions": [],
+        "source_ref": {
+          "uri": "repo:docs/usage-feedback-022.md",
+          "anchor": "row-4"
+        }
+      }
+    },
+    {
+      "type": "record_question",
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "question": {
+        "id": "feedback-4",
+        "project_id": "relay-project-acceptance",
+        "feature_id": null,
+        "module_id": null,
+        "requirement_key": null,
+        "requirement_version_id": null,
+        "text": "路由词修正与需求调整配置的进度衔接；当前状态：有对应实现或既有能力，尚待本轮整体验收结论，不能算全部已解决。下一步：按验收方案核对证据和失败复验。",
+        "blocks_actions": [],
+        "source_ref": {
+          "uri": "repo:docs/usage-feedback-022.md",
+          "anchor": "row-5"
+        }
+      }
+    },
+    {
+      "type": "record_question",
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "question": {
+        "id": "feedback-5",
+        "project_id": "relay-project-acceptance",
+        "feature_id": null,
+        "module_id": null,
+        "requirement_key": null,
+        "requirement_version_id": null,
+        "text": "减少手写事件及日期路径负担；当前状态：有对应实现或既有能力，尚待本轮整体验收结论，不能算全部已解决。下一步：按验收方案核对证据和失败复验。",
+        "blocks_actions": [],
+        "source_ref": {
+          "uri": "repo:docs/usage-feedback-022.md",
+          "anchor": "row-6"
+        }
+      }
+    },
+    {
+      "type": "record_question",
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "question": {
+        "id": "feedback-6",
+        "project_id": "relay-project-acceptance",
+        "feature_id": null,
+        "module_id": null,
+        "requirement_key": null,
+        "requirement_version_id": null,
+        "text": "待确认项关闭和重开；当前状态：有对应实现或既有能力，尚待本轮整体验收结论，不能算全部已解决。下一步：按验收方案核对证据和失败复验。",
+        "blocks_actions": [],
+        "source_ref": {
+          "uri": "repo:docs/usage-feedback-022.md",
+          "anchor": "row-7"
+        }
+      }
+    },
+    {
+      "type": "record_question",
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "question": {
+        "id": "feedback-7",
+        "project_id": "relay-project-acceptance",
+        "feature_id": null,
+        "module_id": null,
+        "requirement_key": null,
+        "requirement_version_id": null,
+        "text": "重复 gap 与迁移元数据噪音；当前状态：有对应实现或既有能力，尚待本轮整体验收结论，不能算全部已解决。下一步：按验收方案核对证据和失败复验。",
+        "blocks_actions": [],
+        "source_ref": {
+          "uri": "repo:docs/usage-feedback-022.md",
+          "anchor": "row-8"
+        }
+      }
+    },
+    {
+      "type": "put_task",
+      "expected_version": null,
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      },
+      "task": {
+        "id": "continuity-work",
+        "summary": "第一批实现后验收中",
+        "scopes": [],
+        "requirement_refs": [],
+        "source_ref": {
+          "uri": "fixture:synthetic-product-context",
+          "anchor": "synthetic-case",
+          "quote": "TEST ONLY independently generated product context"
+        },
+        "code_refs": [],
+        "status": "active",
+        "goal": "让不同会话可靠接上当前开发任务与项目知识",
+        "last_completed": [
+          "v0.4 第一批代码和 CLI 已实现",
+          "原有及新增自动化检查已执行；独立恢复发现预算问题，正在修复复验"
+        ],
+        "in_progress": "正在执行独立新会话与默认预算的复验；Windows 交付入口检查尚未执行。",
+        "next_action": "完成当前恢复链复验，汇总逐项验收证据；取得远端提交授权后运行 Windows CI，未通过前不交用户试用。",
+        "preconditions": [
+          "区分实现、已验证与未覆盖范围",
+          "远端提交此前被自动审批拦截，必须有明确授权后再进行"
+        ],
+        "record_refs": [
+          {
+            "id": "core",
+            "version": 1
+          },
+          {
+            "id": "knowledge",
+            "version": 1
+          },
+          {
+            "id": "index",
+            "version": 1
+          },
+          {
+            "id": "acceptance",
+            "version": 1
+          },
+          {
+            "id": "scope",
+            "version": 1
+          },
+          {
+            "id": "rule-0",
+            "version": 1
+          },
+          {
+            "id": "rule-1",
+            "version": 1
+          },
+          {
+            "id": "rule-2",
+            "version": 1
+          },
+          {
+            "id": "feedback-0",
+            "version": 1
+          },
+          {
+            "id": "feedback-1",
+            "version": 1
+          },
+          {
+            "id": "feedback-2",
+            "version": 1
+          },
+          {
+            "id": "feedback-3",
+            "version": 1
+          },
+          {
+            "id": "feedback-4",
+            "version": 1
+          },
+          {
+            "id": "feedback-5",
+            "version": 1
+          },
+          {
+            "id": "feedback-6",
+            "version": 1
+          },
+          {
+            "id": "feedback-7",
+            "version": 1
+          }
+        ],
+        "capture": {
+          "requirements": {
+            "status": "unchanged",
+            "reason": "TEST ONLY faithfully classify current discussion evidence"
+          },
+          "states": {
+            "status": "unchanged",
+            "reason": "TEST ONLY faithfully classify current discussion evidence"
+          },
+          "decisions": {
+            "status": "changed",
+            "reason": "TEST ONLY faithfully classify current discussion evidence"
+          },
+          "questions": {
+            "status": "changed",
+            "reason": "TEST ONLY faithfully classify current discussion evidence"
+          },
+          "knowledge": {
+            "status": "changed",
+            "reason": "TEST ONLY faithfully classify current discussion evidence"
+          },
+          "pointers": {
+            "status": "unchanged",
+            "reason": "TEST ONLY faithfully classify current discussion evidence"
+          }
+        }
+      }
+    },
+    {
+      "type": "select_task",
+      "task_id": "continuity-work",
+      "expected_task_id": null,
+      "source_ref": {
+        "uri": "fixture:synthetic-product-context",
+        "anchor": "synthetic-case",
+        "quote": "TEST ONLY independently generated product context"
+      }
+    }
+  ]
+}

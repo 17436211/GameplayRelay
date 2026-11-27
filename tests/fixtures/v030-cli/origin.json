@@ -1,0 +1,12 @@
+{
+  "source_commit": "357d02883c645b93c18f8bff5dc61eb135dffb1a",
+  "sha256": {
+    "store.js": "bca06b15252e78fac1933fa1eeaf9d1b1b4415f916842da509c40557b7170f6a",
+    "model.js": "74ccf9761949b4e89f14c88bf5f0cd7d61a1e0483ec7756a1ece6ccdbb17e745",
+    "version.js": "9e8aa3b5f2820db7e0cb32088f762d85e2c61e2823c18e01ec8b948e0f3427e8",
+    "limits.js": "e0e9ca1d6daa530375bbe4ca3fe40dec17e110546a5f3bd44dc01364860c4716",
+    "data.js": "3e6e591d834ac752f1a14069f94ab6710d09133d0ada39140656bff6fb3fd598",
+    "lifecycle.js": "2b0bcc62d89415f05758de30c79e58bc678832bdc5e996810a5dca968b4f2427"
+  },
+  "sanitized_fixture": true
+}

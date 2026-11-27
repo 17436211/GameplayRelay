@@ -1,0 +1,19 @@
+{
+  "version": "0.3.1",
+  "source_tree": "0cfad8b1edb7fb9335f6af82c9f791e838fd59ac",
+  "files": {
+    "lifecycle.js": "2b0bcc62d89415f05758de30c79e58bc678832bdc5e996810a5dca968b4f2427",
+    "limits.js": "e0e9ca1d6daa530375bbe4ca3fe40dec17e110546a5f3bd44dc01364860c4716",
+    "builder.js": "e32dc4ab0aab3364b52cebfa11b8cea1c12d3620d51af203e93f4c1b6da8487d",
+    "model.js": "74ccf9761949b4e89f14c88bf5f0cd7d61a1e0483ec7756a1ece6ccdbb17e745",
+    "importer.js": "afc6f3be965f000031ffb944c20d171c8b686828d1e57cdef9ae67deb6ecb94d",
+    "version.js": "4b1248b2c5afb79a40211ee237af757b1614fe214c60cc261bbed6a0f7da1914",
+    "questions.js": "3c52f2aea1c82dade3735a47c65453d45c022bb3476f2452f304676b602d61f5",
+    "data.js": "3e6e591d834ac752f1a14069f94ab6710d09133d0ada39140656bff6fb3fd598",
+    "store.js": "885f10e46a0559a7e75805f484d8e576ba10ca98e73c0f98e6a9ef0ca10e17f1",
+    "cli.js": "f4d86be81f2c1e3e1e4b5b56e9f592fdfb1ee6dbb6054352bf02361c2e70a0a1",
+    "evidence.js": "f6f6e198e6aff299c7caf6089246b7c6a904cff86d392f228912291d9c51f9d0",
+    "overview.js": "4f86cbf8921aee09146105a523f77773048f7c98ce8020468a34efade351c53f"
+  },
+  "sanitized_fixture": true
+}

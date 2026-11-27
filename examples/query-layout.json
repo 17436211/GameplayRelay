@@ -1,0 +1,12 @@
+{
+  "schema_version": "0.2",
+  "raw_task": "分析轨道观测站采样器第 3 关采样配置切换问题",
+  "conversation_scope": [],
+  "task_type": "bug",
+  "requested_action": "analyze",
+  "project_hint": "synthetic-orbit",
+  "feature_hints": [],
+  "module_hints": [],
+  "anchors": [],
+  "explicit_history_request": null
+}

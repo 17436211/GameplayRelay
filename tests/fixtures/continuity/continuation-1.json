@@ -1,0 +1,441 @@
+{
+  "provenance": "TEST ONLY independent simulated continuation; test code is executed during regression.",
+  "events": [
+    {
+      "type": "record_state",
+      "source_ref": {
+        "uri": "fixture:synthetic-sampler",
+        "anchor": "simulated-check"
+      },
+      "state": {
+        "id": "simulated-rate-state-1",
+        "feature_id": "game",
+        "module_id": "module-0",
+        "requirement_id": "handoff-rate-v1",
+        "fact": "Synthetic stage-boundary checks passed.",
+        "source_ref": {
+          "uri": "fixture:synthetic-sampler",
+          "anchor": "simulated-check"
+        },
+        "observed_at": "2026-01-02T00:00:00.000Z",
+        "verification_status": "code_verified",
+        "verification": [
+          {
+            "criterion_id": "rate-stage-boundary",
+            "outcome": "passed",
+            "source_ref": {
+              "uri": "fixture:synthetic-sampler",
+              "anchor": "simulated-check"
+            },
+            "observed_at": "2026-01-02T00:00:00.000Z"
+          }
+        ]
+      },
+      "replaces": "handoff-rate-state-1",
+      "id": "simulated-1-event-1",
+      "recorded_at": "2026-01-02T00:00:00.000Z"
+    },
+    {
+      "type": "record_state",
+      "source_ref": {
+        "uri": "fixture:synthetic-sampler",
+        "anchor": "simulated-check"
+      },
+      "state": {
+        "id": "simulated-router-state-1",
+        "feature_id": "game",
+        "module_id": "module-1",
+        "requirement_id": null,
+        "fact": "Synthetic event deduplication check passed.",
+        "source_ref": {
+          "uri": "fixture:synthetic-sampler",
+          "anchor": "simulated-check"
+        },
+        "observed_at": "2026-01-02T00:00:00.000Z",
+        "verification_status": "code_verified",
+        "verification": []
+      },
+      "replaces": "handoff-router-state-1",
+      "id": "simulated-1-event-2",
+      "recorded_at": "2026-01-02T00:00:00.000Z"
+    },
+    {
+      "type": "put_scoped_decision",
+      "source_ref": {
+        "uri": "fixture:synthetic-sampler",
+        "anchor": "simulated-check"
+      },
+      "decision": {
+        "id": "decision-layout",
+        "summary": "观测站第三关切换采样率",
+        "scopes": [
+          {
+            "feature_id": "game",
+            "module_id": "module-0"
+          }
+        ],
+        "requirement_refs": [
+          {
+            "key": "handoff-rate-v1",
+            "version_id": "handoff-rate-v1"
+          }
+        ],
+        "source_ref": {
+          "uri": "fixture:synthetic-sampler",
+          "anchor": "spec-v1"
+        },
+        "code_refs": [
+          {
+            "path": "sampler.mjs",
+            "symbol": "rateForStage",
+            "sha256": "4367359c2a6564b89b4169e254afd4d4c70ff53cae65996eac4d204136e57744",
+            "observed_at": "2026-01-02T00:00:00.000Z"
+          }
+        ],
+        "status": "accepted",
+        "rationale": "第一、二关使用低频，第三关起使用高频，统一由采样器计算。",
+        "alternatives": []
+      },
+      "expected_version": 2,
+      "id": "simulated-1-event-3",
+      "recorded_at": "2026-01-02T00:00:00.000Z"
+    },
+    {
+      "type": "put_scoped_decision",
+      "source_ref": {
+        "uri": "fixture:synthetic-sampler",
+        "anchor": "simulated-check"
+      },
+      "decision": {
+        "id": "decision-input",
+        "summary": "共享事件分发入口",
+        "scopes": [],
+        "requirement_refs": [],
+        "source_ref": {
+          "uri": "fixture:synthetic-sampler",
+          "anchor": "spec-v1"
+        },
+        "code_refs": [
+          {
+            "path": "InputRouter.mjs",
+            "symbol": "once",
+            "sha256": "7cd4a5d850e1dbcd49786f00f43b1a9f6f76cfc15dd8bd4e45a7db5c165b447a",
+            "observed_at": "2026-01-02T00:00:00.000Z"
+          },
+          {
+            "path": "sampler.mjs",
+            "symbol": "onSamplerInput",
+            "sha256": "4367359c2a6564b89b4169e254afd4d4c70ff53cae65996eac4d204136e57744",
+            "observed_at": "2026-01-02T00:00:00.000Z"
+          }
+        ],
+        "status": "accepted",
+        "rationale": "同一事件只消费一次，本地工具共用 InputRouter。",
+        "alternatives": [
+          "每个工具自行重复消费事件"
+        ]
+      },
+      "expected_version": 2,
+      "id": "simulated-1-event-4",
+      "recorded_at": "2026-01-02T00:00:00.000Z"
+    },
+    {
+      "type": "put_knowledge",
+      "source_ref": {
+        "uri": "fixture:synthetic-sampler",
+        "anchor": "simulated-check"
+      },
+      "knowledge": {
+        "id": "knowledge-layout",
+        "summary": "观测站第三关切换低频和高频",
+        "scopes": [
+          {
+            "feature_id": "game",
+            "module_id": "module-0"
+          }
+        ],
+        "requirement_refs": [
+          {
+            "key": "handoff-rate-v1",
+            "version_id": "handoff-rate-v1"
+          }
+        ],
+        "source_ref": {
+          "uri": "fixture:synthetic-sampler",
+          "anchor": "spec-v1"
+        },
+        "code_refs": [
+          {
+            "path": "sampler.mjs",
+            "symbol": "rateForStage",
+            "sha256": "4367359c2a6564b89b4169e254afd4d4c70ff53cae65996eac4d204136e57744",
+            "observed_at": "2026-01-02T00:00:00.000Z"
+          },
+          {
+            "path": "sampler.test.mjs",
+            "symbol": "rate changes on stage three",
+            "sha256": "cf831ee913551d266af13bb44caccdea707df6a95987fd6bf611b9ac9af94977",
+            "observed_at": "2026-01-02T00:00:00.000Z"
+          }
+        ],
+        "kind": "constraint",
+        "body": "轨道观测站在第三关开始提高采样率，前两关使用低频。",
+        "applies_when": [
+          "观测站采样配置",
+          "关卡采样率"
+        ],
+        "not_for": [
+          "实际硬件功耗",
+          "远程校准"
+        ],
+        "aliases": [
+          "采样率",
+          "频率切换"
+        ],
+        "evidence": {
+          "kind": "tested",
+          "source_ref": {
+            "uri": "fixture:synthetic-sampler",
+            "anchor": "simulated-check"
+          },
+          "observed_at": "2026-01-02T00:00:00.000Z"
+        }
+      },
+      "expected_version": 2,
+      "id": "simulated-1-event-5",
+      "recorded_at": "2026-01-02T00:00:00.000Z"
+    },
+    {
+      "type": "put_knowledge",
+      "source_ref": {
+        "uri": "fixture:synthetic-sampler",
+        "anchor": "simulated-check"
+      },
+      "knowledge": {
+        "id": "knowledge-input",
+        "summary": "共用 InputRouter 避免重复输入",
+        "scopes": [],
+        "requirement_refs": [],
+        "source_ref": {
+          "uri": "fixture:synthetic-sampler",
+          "anchor": "spec-v1"
+        },
+        "code_refs": [
+          {
+            "path": "InputRouter.mjs",
+            "symbol": "once",
+            "sha256": "7cd4a5d850e1dbcd49786f00f43b1a9f6f76cfc15dd8bd4e45a7db5c165b447a",
+            "observed_at": "2026-01-02T00:00:00.000Z"
+          },
+          {
+            "path": "sampler.mjs",
+            "symbol": "onSamplerInput",
+            "sha256": "4367359c2a6564b89b4169e254afd4d4c70ff53cae65996eac4d204136e57744",
+            "observed_at": "2026-01-02T00:00:00.000Z"
+          }
+        ],
+        "kind": "capability",
+        "body": "本地界面统一使用共享事件入口，避免同一输入被消费两次。",
+        "applies_when": [
+          "单机本地界面",
+          "多个本地工具",
+          "一次操作"
+        ],
+        "not_for": [
+          "远程事件同步",
+          "硬件中断优先级"
+        ],
+        "aliases": [
+          "事件分发",
+          "公共输入入口"
+        ],
+        "evidence": {
+          "kind": "tested",
+          "source_ref": {
+            "uri": "fixture:synthetic-sampler",
+            "anchor": "simulated-check"
+          },
+          "observed_at": "2026-01-02T00:00:00.000Z"
+        }
+      },
+      "expected_version": 2,
+      "id": "simulated-1-event-6",
+      "recorded_at": "2026-01-02T00:00:00.000Z"
+    },
+    {
+      "type": "record_question",
+      "source_ref": {
+        "uri": "fixture:synthetic-sampler",
+        "anchor": "simulated-check"
+      },
+      "question": {
+        "id": "question-calibration-followup-1",
+        "project_id": "continuity-demo",
+        "feature_id": "game",
+        "module_id": "module-1",
+        "requirement_key": null,
+        "requirement_version_id": null,
+        "text": "下一轮需要覆盖哪些模拟设备？",
+        "blocks_actions": [
+          "edit"
+        ],
+        "source_ref": {
+          "uri": "fixture:synthetic-sampler",
+          "anchor": "spec-v1"
+        }
+      },
+      "id": "simulated-1-event-7",
+      "recorded_at": "2026-01-02T00:00:00.000Z"
+    },
+    {
+      "type": "put_task",
+      "source_ref": {
+        "uri": "fixture:synthetic-sampler",
+        "anchor": "simulated-check"
+      },
+      "task": {
+        "id": "sampler-handoff-task",
+        "summary": "观测站采样模块交接",
+        "scopes": [
+          {
+            "feature_id": "game",
+            "module_id": "module-0"
+          }
+        ],
+        "requirement_refs": [
+          {
+            "key": "handoff-rate-v1",
+            "version_id": "handoff-rate-v1"
+          }
+        ],
+        "source_ref": {
+          "uri": "fixture:synthetic-sampler",
+          "anchor": "spec-v1"
+        },
+        "code_refs": [
+          {
+            "path": "sampler.mjs",
+            "symbol": "rateForStage",
+            "sha256": "4367359c2a6564b89b4169e254afd4d4c70ff53cae65996eac4d204136e57744",
+            "observed_at": "2026-01-02T00:00:00.000Z"
+          },
+          {
+            "path": "sampler.test.mjs",
+            "symbol": "rate changes on stage three",
+            "sha256": "cf831ee913551d266af13bb44caccdea707df6a95987fd6bf611b9ac9af94977",
+            "observed_at": "2026-01-02T00:00:00.000Z"
+          },
+          {
+            "path": "InputRouter.mjs",
+            "symbol": "once",
+            "sha256": "7cd4a5d850e1dbcd49786f00f43b1a9f6f76cfc15dd8bd4e45a7db5c165b447a",
+            "observed_at": "2026-01-02T00:00:00.000Z"
+          }
+        ],
+        "status": "active",
+        "goal": "完成离线采样切换和共享事件检查",
+        "last_completed": [
+          "2 synthetic tests passed",
+          "Updated evidence references",
+          "Recorded a follow-up question"
+        ],
+        "in_progress": "整理校准测试覆盖",
+        "next_action": "确认下一项校准场景",
+        "preconditions": [
+          "不访问真实项目",
+          "仅使用合成仿真数据",
+          "未完成硬件验收",
+          "保留未知需求生效日期"
+        ],
+        "record_refs": [
+          {
+            "id": "decision-layout",
+            "version": 3
+          },
+          {
+            "id": "decision-input",
+            "version": 3
+          },
+          {
+            "id": "knowledge-layout",
+            "version": 3
+          },
+          {
+            "id": "knowledge-input",
+            "version": 3
+          },
+          {
+            "id": "simulated-rate-state-1",
+            "version": 1
+          },
+          {
+            "id": "simulated-router-state-1",
+            "version": 1
+          },
+          {
+            "id": "decision-local-singleplayer",
+            "version": 1
+          },
+          {
+            "id": "question-calibration-priority",
+            "version": 1
+          },
+          {
+            "id": "pointer-rate-function",
+            "version": 1
+          },
+          {
+            "id": "pointer-rate-tests",
+            "version": 1
+          },
+          {
+            "id": "pointer-sampler-input",
+            "version": 1
+          },
+          {
+            "id": "pointer-shared-input-once",
+            "version": 1
+          },
+          {
+            "id": "question-calibration-followup-1",
+            "version": 1
+          }
+        ],
+        "capture": {
+          "requirements": {
+            "status": "unchanged",
+            "reason": "TEST ONLY independent simulated handoff"
+          },
+          "states": {
+            "status": "changed",
+            "reason": "TEST ONLY independent simulated handoff"
+          },
+          "decisions": {
+            "status": "changed",
+            "reason": "TEST ONLY independent simulated handoff"
+          },
+          "questions": {
+            "status": "changed",
+            "reason": "TEST ONLY independent simulated handoff"
+          },
+          "knowledge": {
+            "status": "changed",
+            "reason": "TEST ONLY independent simulated handoff"
+          },
+          "pointers": {
+            "status": "unchanged",
+            "reason": "TEST ONLY independent simulated handoff"
+          }
+        }
+      },
+      "expected_version": 1,
+      "id": "simulated-1-event-8",
+      "recorded_at": "2026-01-02T00:00:00.000Z"
+    }
+  ],
+  "workspace_files": {
+    "sampler.mjs": "import {once} from './InputRouter.mjs';\nexport function rateForStage(stage) { return stage >= 3 ? 'high' : 'low'; }\nexport function onSamplerInput(event, action) { return once(event, action); }\n",
+    "sampler.test.mjs": "import test from 'node:test'; import assert from 'node:assert/strict'; import {rateForStage,onSamplerInput} from './sampler.mjs';\ntest('rate changes on stage three',()=>{assert.equal(rateForStage(2),'low');assert.equal(rateForStage(3),'high');assert.equal(rateForStage(4),'high');});\ntest('consume input once',()=>{let n=0;const event={consumed:false};onSamplerInput(event,()=>n++);onSamplerInput(event,()=>n++);assert.equal(n,1);});\n",
+    "InputRouter.mjs": "export function once(event, action) { if(event.consumed) return false; event.consumed=true; action(); return true; }\n"
+  }
+}

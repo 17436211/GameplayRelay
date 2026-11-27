@@ -1,0 +1,52 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { cpSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { Store, canonical } from '../src/store.ts';
+import { build } from '../src/builder.ts';
+import { RelayError } from '../src/model.ts';
+import type { Query, Requirement, Event } from '../src/model.ts';
+const root = fileURLToPath(new URL('../', import.meta.url));
+const fixture = join(root, 'tests/fixtures/v01');
+function setup(t: test.TestContext) {
+  const temp = mkdtempSync(join(tmpdir(), 'relay-compat-')); t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const workspace = join(temp, 'workspace'); mkdirSync(workspace); const store = new Store(join(temp, 'memory'));
+  const meta = JSON.parse(readFileSync(join(fixture, 'metadata.json'), 'utf8')); const id: string = meta.project_id;
+  store.register(id, workspace); const projectDir = join(store.root, 'projects', id);
+  cpSync(join(fixture, 'revision'), join(projectDir, 'revisions', meta.revision), { recursive: true });
+  writeFileSync(join(projectDir, 'CURRENT'), meta.revision + '\n');
+  const authorization = JSON.parse(readFileSync(join(root, 'examples/synthetic-write.json'), 'utf8')).authorization;
+  const query: Query = JSON.parse(readFileSync(join(root, 'examples/query-layout.json'), 'utf8'));
+  return { store, id, meta, projectDir, authorization, query };
+}
+test('v0.1-generated immutable Memory opens unchanged, records failed evidence and continues through replacement', t => {
+  const s = setup(t); const baseline = readFileSync(join(fixture, 'revision/events.json'), 'utf8');
+  const initial = build({ ...s.store.snapshot(s.id), query: s.query }); assert.equal(initial.context.status, 'ready');
+  assert.equal(s.store.snapshot(s.id).revision, s.meta.revision); assert.equal(readFileSync(join(s.projectDir, 'revisions', s.meta.revision, 'events.json'), 'utf8'), baseline);
+  const cr = initial.context.current_requirements[0]; const at = new Date().toISOString();
+  const events: Event[] = [{ id: 'compat-failed-event', at, source_ref: cr.source_ref, type: 'record_state', state: { id: 'compat-failed', feature_id: cr.feature_id, module_id: cr.module_id, requirement_id: cr.id, fact: 'Synthetic fixture test observed incorrect behavior.', source_ref: cr.source_ref, observed_at: at, verification_status: 'user_tested', verification: [{ criterion_id: cr.acceptance[0].id, outcome: 'failed', source_ref: cr.source_ref, observed_at: at }] } }];
+  const failed = s.store.append(s.id, { request_id: 'compat-failure', base_revision: s.meta.revision, authorization: s.authorization, events });
+  const restored = build({ ...s.store.snapshot(s.id), query: s.query });
+  assert.ok(restored.context.gaps.some(g => g.code === 'verification_failed')); assert.equal(restored.context.current_state.find(r => r.id === 'compat-failed')!.verification[0].outcome, 'failed');
+  const nextCR: Requirement = { ...structuredClone(cr), id: 'compat-new-version' };
+  const replaced = s.store.append(s.id, { request_id: 'compat-replace', base_revision: failed.revision, authorization: s.authorization, events: [{ id: 'compat-replace-event', at: new Date().toISOString(), source_ref: cr.source_ref, type: 'replace_requirement', replaces: cr.id, requirement: nextCR }] });
+  const selected: Query = { ...s.query, schema_version: '0.3', selection: { project_id: s.id, revision: replaced.revision, requirement_id: nextCR.id, source_ref: { ...cr.source_ref, quote: '选择新需求 compat-new-version' } } };
+  const current = build({ ...s.store.snapshot(s.id), query: selected });
+  assert.deepEqual(current.context.current_requirements.map(r => r.id), [nextCR.id]); assert.equal(current.context.current_state.length, 0); assert.ok(current.context.gaps.some(g => g.code === 'verification_not_run'));
+  const stale = build({ ...s.store.snapshot(s.id), query: { ...selected, selection: { ...selected.selection!, requirement_id: cr.id } } });
+  assert.ok(stale.context.gaps.some(g => g.code === 'invalid_selected_requirement')); assert.equal(stale.trace.reads.some(p => p.split(/[\\/]/u).includes('modules')), false);
+  const history: any = s.store.history(s.id, { raw_task: `查看历史 ${cr.id}`, quote: `查看历史 ${cr.id}`, ids: [cr.id] });
+  assert.equal(history.records[0].versions[0].replaced_by, nextCR.id); assert.deepEqual(history.records[0].versions[0].record.source_ref, cr.source_ref);
+  assert.equal(readFileSync(join(s.projectDir, 'revisions', s.meta.revision, 'events.json'), 'utf8'), baseline);
+  assert.ok(!current.trace.reads.some(p => /events.json|history/.test(p))); assert.ok(current.trace.budget.used_bytes <= current.trace.budget.limit_bytes);
+});
+test('unsupported Memory formats fail explicitly and cannot be written through the new CLI', t => {
+  const s = setup(t); const file = join(s.projectDir, 'revisions', s.meta.revision, 'manifest.json');
+  const envelope = JSON.parse(readFileSync(file, 'utf8')); envelope.payload.schema_version = '9.0'; envelope.checksum = createHash('sha256').update(canonical(envelope.payload)).digest('hex'); writeFileSync(file, canonical(envelope) + '\n');
+  assert.throws(() => s.store.inspect(s.id), (e: unknown) => e instanceof RelayError && e.code === 'UNSUPPORTED_SCHEMA');
+  assert.throws(() => s.store.append(s.id, { request_id: 'unsupported', base_revision: s.meta.revision, authorization: s.authorization, events: [] }), (e: unknown) => e instanceof RelayError && e.code === 'UNSUPPORTED_SCHEMA');
+  assert.equal(readFileSync(join(s.projectDir, 'CURRENT'), 'utf8').trim(), s.meta.revision);
+});
