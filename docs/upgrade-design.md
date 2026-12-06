@@ -97,3 +97,10 @@
 Memory schema 仍为 0.3，明确更换投影至 memory-0.3.1，最低 CLI 为 0.3.1。旧 0.3.0 继续按原规则编译读取；升级重建 questions/overview 索引，不追加或改写业务事件。原 CR 身份、替代链、State 观察时间和来源保持。旧事项不存在则为空，不解析历史正文猜测事项。两份新索引均带 checksum，迁移重试验证内容，不接受损坏的中断产物；发布继续原子切换 CURRENT。
 
 沿用原有效自动升级政策、入口确认、备份及回滚；入口目录改变需按真实配置重新确认。新业务写入后禁止直接回滚。固定原版 0.3.0 fixture 和原版 CLI 隔离验证升级及拒绝混用，早期 0.1/0.2.1/0.2.2 fixture 继续回归。单次 8 MiB、累计 32 MiB 不变；另限事项投影合计 8 MiB/2000 项，概览索引 8 MiB。超限保留原修订，不能要求用户另建库丢弃积累。
+
+
+## v0.6.0 SQLite 存储投影迁移与无损回收
+
+Memory schema 仍为 0.3，投影升级至 `memory-0.6.0`，最低 CLI `0.6.0`。迁移将原不可变事件流（保留既有护栏原文）、已提交审计回执（通过事件流前缀核验区分 `committed=1` 与切换前中断残留 `committed=0`）及升级备份导入 `projects/<id>/memory.db`；在 `CURRENT` 原子切换为 `sqlite:memory-0.6.0` 前，任何中断均保持旧修订可读，重试时完整校验已有 `memory.db`。
+
+尚未发生新业务写入时，`compact` 默认保留 `revisions/<before_revision>` 与 `audits/*.json`；`rollback-upgrade` 切回旧 `CURRENT` 并删除 `memory.db` 前，会从 `memory.db` 完整校验并反向重建缺失的 `revisions/`（含旧回执关联修订）、`audits/*.json` 与 `backups/*.json`，原 `<=0.5.0` CLI 可无损接管且保留全部历史请求幂等/防复用回执。进程异常中断留下的 SQLite 回滚日志或未切换 `CURRENT` 的孤立 `memory.db` 由后续写命令或 `ensure-ready` 在写锁保护下自动恢复并校验。

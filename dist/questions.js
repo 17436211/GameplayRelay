@@ -18,6 +18,7 @@ export function relevantQuestion(q, feature, module, key) { return (q.feature_id
 export class Questions {
     lifecycle;
     records = new Map();
+    lowerIds = new Set();
     constructor(lifecycle) { this.lifecycle = lifecycle; }
     handle(e, features) {
         if (!['record_question', 'transition_question'].includes(e.type))
@@ -47,7 +48,9 @@ export class Questions {
             }
             if (!Array.isArray(raw.blocks_actions) || raw.blocks_actions.some(a => !['edit', 'verify'].includes(a)) || new Set(raw.blocks_actions).size !== raw.blocks_actions.length)
                 fail('INVALID_DATA', 'blocks_actions accepts distinct edit/verify values.');
-            if ([...this.lifecycle.input.history.keys()].some(k => k.toLowerCase() === raw.id.toLowerCase()))
+            if (this.lowerIds.has(raw.id.toLowerCase()))
+                fail('DUPLICATE_ID', `Question ID ${raw.id} already exists. Use transition_question to resolve, dismiss, or reopen an existing question; to revise question wording, dismiss the old question and record a new ID.`);
+            if (this.lifecycle.hasHistoryIdCaseInsensitive(raw.id))
                 fail('DUPLICATE_ID', 'Question ID belongs to an existing record.');
             if (this.records.size >= 2000)
                 fail('QUESTION_CAPACITY', 'At most 2000 question records per project.');
@@ -69,9 +72,11 @@ export class Questions {
             q = { ...old, status: e.status, updated_at: e.recorded_at, latest_event_id: e.id, reviewed_version_id: current, current_version_id: current, version_changed: false, resolution: { reason: e.reason, source_ref: e.source_ref } };
         }
         this.records.set(q.id, q);
+        this.lowerIds.add(q.id.toLowerCase());
         const history = this.lifecycle.input.history.get(q.id) ?? [];
         history.push({ event_id: e.id, at: e.recorded_at, type: 'question', lifecycle: q.status, source_ref: e.source_ref, record: structuredClone(q) });
         this.lifecycle.input.history.set(q.id, history);
+        this.lifecycle.input.historyLowerIds.add(q.id.toLowerCase());
         return true;
     }
     project(manifest, modules) {

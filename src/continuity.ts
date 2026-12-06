@@ -97,6 +97,7 @@ export class Continuity {
     const history = this.lifecycle.input.history.get(r.id) ?? [];
     history.push({event_id: event.id as string, at: event.recorded_at as string, type: r.kind, lifecycle: r.lifecycle, source_ref: event.source_ref as SourceRef, record: structuredClone(r), ...(r.replaced_by ? {replaced_by: r.replaced_by} : {})});
     this.lifecycle.input.history.set(r.id, history);
+    this.lifecycle.input.historyLowerIds.add(r.id.toLowerCase());
   }
   handle(e: Record<string, unknown>, features: FeatureDefinition[]): boolean {
     if (!['put_knowledge', 'put_scoped_decision', 'put_task', 'retire_memory', 'select_task'].includes(e.type as string)) return false;
@@ -131,7 +132,7 @@ export class Continuity {
       if (Date.parse(e.recorded_at as string) < Date.parse(old.updated_at)) invalid('STALE_RECORD', 'Cannot replace a record with an earlier observation.');
     } else {
       if (e.expected_version !== null) invalid('STALE_RECORD', 'New records require expected_version=null.');
-      if ([...this.lifecycle.input.history.keys()].some(id => id.toLowerCase() === (r.id as string).toLowerCase())) invalid('DUPLICATE_ID', 'Record ID belongs to another record.');
+      if (this.lifecycle.hasHistoryIdCaseInsensitive(r.id as string)) invalid('DUPLICATE_ID', 'Record ID belongs to another record.');
       if (this.records.size >= 3000) invalid('CONTINUITY_CAPACITY', 'At most 3000 continuity records.');
     }
     if (kind === 'knowledge') {
@@ -205,12 +206,36 @@ export class Continuity {
     for (const q of compiled.questions ?? []) add({id: q.id, kind: 'question', version: this.lifecycle.input.history.get(q.id)!.length, lifecycle: q.status, summary: q.text, scopes: q.feature_id ? [{feature_id: q.feature_id, module_id: q.module_id}] : [], requirement_refs: q.requirement_key ? [{key: q.requirement_key, version_id: q.requirement_version_id!}] : [], source_ref: q.source_ref, data: {...q}});
     for (const r of this.records.values()) add({id: r.id, kind: r.kind, version: r.version, lifecycle: r.lifecycle, summary: r.data.summary, scopes: r.data.scopes, requirement_refs: r.data.requirement_refs, source_ref: r.data.source_ref, data: {...r.data}, ...(r.replaced_by ? {replaced_by: r.replaced_by} : {})});
     records.sort((a, b) => a.id.localeCompare(b.id, 'en'));
+    const featureTerms = new Map<string, string[]>();
+    const moduleTerms = new Map<string, string[]>();
+    for (const f of compiled.manifest.features) {
+      featureTerms.set(f.id, [f.name, ...f.terms]);
+      for (const m of f.modules) {
+        moduleTerms.set(`${f.id}\0${m.id}`, [m.name, ...m.terms, ...m.entities]);
+      }
+    }
+    const capCodePoints = (s: string, limit: number): string => (s.length <= limit ? s : [...s].slice(0, limit).join(''));
+    const extraKeys = ['applies_when', 'not_for', 'aliases', 'goal', 'in_progress', 'next_action', 'alternatives', 'rationale', 'body', 'fact', 'path', 'symbol', 'concept_groups'] as const;
     const rows: DiscoveryIndex['rows'] = records.map(({data, ...record}) => {
-      const terms = compiled.manifest.features.flatMap(f => record.scopes.some(s => s.feature_id === f.id) ? [f.name, ...f.terms, ...f.modules.filter(m => record.scopes.some(s => s.feature_id === f.id && s.module_id === m.id)).flatMap(m => [m.name, ...m.terms, ...m.entities])] : []);
-      const extras = ['applies_when', 'not_for', 'aliases', 'goal', 'in_progress', 'next_action', 'alternatives', 'rationale', 'body', 'fact', 'path', 'symbol', 'concept_groups'].map(k => data[k]).filter(Boolean);
+      const terms: string[] = [];
+      for (const f of compiled.manifest.features) {
+        if (!record.scopes.some(s => s.feature_id === f.id)) continue;
+        terms.push(...featureTerms.get(f.id)!);
+        for (const m of f.modules) {
+          if (record.scopes.some(s => s.feature_id === f.id && s.module_id === m.id)) {
+            terms.push(...moduleTerms.get(`${f.id}\0${m.id}`)!);
+          }
+        }
+      }
+      const searchParts: string[] = [record.summary];
+      for (const k of extraKeys) {
+        const v = data[k];
+        if (v) searchParts.push(Array.isArray(v) ? v.join(' ') : String(v));
+      }
       const codeRefs = (data.code_refs ?? []) as CodeBaseline[];
-      const searchText = [record.summary, ...extras.map(v => Array.isArray(v) ? v.join(' ') : String(v)), ...codeRefs.map(c => `${c.path} ${c.symbol}`)].join(' ');
-      return {...record, summary: [...record.summary].slice(0, 500).join(''), source_ref: {uri: record.source_ref.uri, anchor: record.source_ref.anchor}, search_text: [...searchText].slice(0, 8000).join(''), terms, status: String(data.status ?? (data.evidence as Knowledge['evidence'] | undefined)?.kind ?? ''), code_refs: codeRefs, refs: (data.record_refs ?? []) as RecordRef[], ...(data.version_changed===true?{version_changed:true}:{})};
+      for (const c of codeRefs) searchParts.push(`${c.path} ${c.symbol}`);
+      const searchText = searchParts.join(' ');
+      return {...record, summary: capCodePoints(record.summary, 500), source_ref: {uri: record.source_ref.uri, anchor: record.source_ref.anchor}, search_text: capCodePoints(searchText, 8000), terms, status: String(data.status ?? (data.evidence as Knowledge['evidence'] | undefined)?.kind ?? ''), code_refs: codeRefs, refs: (data.record_refs ?? []) as RecordRef[], ...(data.version_changed===true?{version_changed:true}:{})};
     });
     const discovery: DiscoveryIndex = {schema_version: '0.1', project_id: compiled.manifest.project_id, rows};
     if (bytes(discovery) > 8 * 1024 * 1024 || bytes(records) > 16 * 1024 * 1024) invalid('CONTINUITY_CAPACITY', 'Derived memory indexes exceed capacity.');

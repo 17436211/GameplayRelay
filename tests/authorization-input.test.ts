@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixture, source, fileDigest } from './batch2-helpers.ts';
 import { normalizeAuthorization } from '../src/store.ts';
@@ -28,7 +29,9 @@ test('write and append share exact-quote normalization; short/full retries have 
   assert.equal(s.store.append(s.id,raw).changed,true);
   assert.equal(s.store.append(s.id,prepared).changed,false);
   assert.equal(s.store.append(s.id,raw).changed,false);
-  const audits=readdirSync(join(s.projectDir,'audits')).map(name=>JSON.parse(readFileSync(join(s.projectDir,'audits',name),'utf8')));
+  const db=new DatabaseSync(join(s.projectDir,'memory.db'),{readOnly:true});
+  const audits=(db.prepare('SELECT authorization_json FROM audit_log').all() as {authorization_json:string}[]).map(r=>({authorization:JSON.parse(r.authorization_json)}));
+  db.close();
   const normalizedAudits=audits.filter(a=>a.authorization?.source_ref?.quote===short(s.id).source_ref.quote);
   assert.ok(normalizedAudits.length>=2);
   assert.ok(normalizedAudits.every(a=>a.authorization.user_text===a.authorization.source_ref.quote));

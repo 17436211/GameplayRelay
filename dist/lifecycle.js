@@ -21,26 +21,28 @@ const outcome = (v) => { if (!['confirmed_applicable', 'needs_changes', 'not_app
     fail('INVALID_DATA', 'Invalid review outcome.'); return v; };
 export class Lifecycle {
     versions = new Map();
+    currentByKey = new Map();
     relations = new Map();
     priorReviews = new Map();
     associationReviews = new Map();
     projectId;
     input;
     constructor(projectId, input) { this.projectId = projectId; this.input = input; }
+    hasHistoryIdCaseInsensitive(candidate) { return this.input.historyLowerIds.has(candidate.toLowerCase()); }
     track(r, replaces) { const previous = replaces ? this.versions.get(replaces) : undefined; if (replaces && !previous)
-        fail('INVALID_REFERENCE', 'Replacement lineage is missing.'); this.versions.set(r.id, { id: r.id, requirement_key: previous?.requirement_key ?? r.id, version_number: (previous?.version_number ?? 0) + 1, feature_id: r.feature_id, module_id: r.module_id, ...(replaces ? { replaces } : {}) }); }
-    current(key) { return [...this.versions.values()].find(v => v.requirement_key === key && this.input.currentReq.has(v.id)); }
+        fail('INVALID_REFERENCE', 'Replacement lineage is missing.'); const ver = { id: r.id, requirement_key: previous?.requirement_key ?? r.id, version_number: (previous?.version_number ?? 0) + 1, feature_id: r.feature_id, module_id: r.module_id, ...(replaces ? { replaces } : {}) }; this.versions.set(r.id, ver); this.currentByKey.set(ver.requirement_key, ver); }
+    current(key) { const v = this.currentByKey.get(key); return v && this.input.currentReq.has(v.id) ? v : undefined; }
     requireCurrent(value) { id(value); const v = this.versions.get(value); if (!v || !this.input.currentReq.has(v.id))
         fail('INVALID_REFERENCE', 'Expected a current requirement version in this project.'); return v; }
     sameKey(a, b) { return this.versions.get(a)?.requirement_key === this.versions.get(b)?.requirement_key; }
     recordActive(recordId) { const r = this.input.records.get(recordId), type = this.input.recordTypes.get(recordId); return !!r && ((type === 'decision' && r.lifecycle === 'active') || (type === 'code_pointer' && this.input.currentPointer.has(recordId))); }
-    history(id, e, type, record, status) { const rows = this.input.history.get(id) ?? []; rows.push({ event_id: e.id, at: e.recorded_at, type, lifecycle: status, source_ref: e.source_ref, record: structuredClone(record), ...(e.reason ? { change_reason: e.reason } : {}) }); this.input.history.set(id, rows); }
+    history(id, e, type, record, status) { const rows = this.input.history.get(id) ?? []; rows.push({ event_id: e.id, at: e.recorded_at, type, lifecycle: status, source_ref: e.source_ref, record: structuredClone(record), ...(e.reason ? { change_reason: e.reason } : {}) }); this.input.history.set(id, rows); this.input.historyLowerIds.add(id.toLowerCase()); }
     handle(e) {
         const names = { amend_requirement_routing: ['requirement_id', 'expected_routing_digest', 'concept_groups', 'min_groups', 'reason'], record_requirement_relation: ['relation'], review_requirement_relation: ['relation_id', 'expected_from_version_id', 'expected_to_version_id', 'from_version_id', 'to_version_id', 'reason'], retire_requirement_relation: ['relation_id', 'reason'], review_prior_work: ['state_id', 'target_version_id', 'outcome', 'reason'], review_association: ['record_id', 'target_version_id', 'expected_requirement_ids', 'outcome', 'reason'] };
         if (!names[e.type])
             return false;
         fields(e, ['id', 'type', 'recorded_at', 'source_ref', ...names[e.type]]);
-        if (['review_prior_work', 'review_association'].includes(e.type) && [...this.input.history.keys()].some(k => k.toLowerCase() === e.id.toLowerCase()))
+        if (['review_prior_work', 'review_association'].includes(e.type) && this.hasHistoryIdCaseInsensitive(e.id))
             fail('DUPLICATE_ID', 'Review ID collides with an existing history record.');
         source(e.source_ref);
         if ('reason' in e)
@@ -77,7 +79,7 @@ export class Lifecycle {
                 fail('INVALID_REFERENCE', 'Target key/version mismatch.');
             if (from.requirement_key === to.requirement_key || !['depends_on', 'related_to'].includes(raw.kind))
                 fail('INVALID_REFERENCE', 'Relation needs distinct requirements and a supported kind.');
-            if (this.relations.has(raw.id) || [...this.input.history.keys(), ...this.input.records.keys()].some(k => k.toLowerCase() === raw.id.toLowerCase()))
+            if (this.relations.has(raw.id) || this.hasHistoryIdCaseInsensitive(raw.id))
                 fail('DUPLICATE_ID', 'Relation ID already exists.');
             if (this.relations.size >= 2000)
                 fail('LIFECYCLE_CAPACITY', 'At most 2000 relation records are supported per project.');

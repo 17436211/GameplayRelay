@@ -11,15 +11,15 @@ import { Lifecycle, routingDigest } from "./lifecycle.js";
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CLI_VERSION, PRE_STATUS_PROJECTION, PROJECTION_MIN_CLI_VERSION, PROJECTION_VERSION, READABLE_PROJECTIONS, compareVersions, supportsContinuityCommands } from "./version.js";
+import { CLI_VERSION, PRE_SQLITE_PROJECTION, PRE_STATUS_PROJECTION, PROJECTION_MIN_CLI_VERSION, PROJECTION_VERSION, READABLE_PROJECTIONS, SQLITE_CURRENT_SENTINEL, compareVersions, supportsContinuityCommands, supportsCrStatuses } from "./version.js";
+import { SqliteProjectStore, DERIVED_INDEXES } from "./sqlite-store.js";
 import { randomUUID } from 'node:crypto';
 import { RelayError, moduleKey } from "./model.js";
 import { REQUEST_BYTES, STREAM_BYTES, FILE_BYTES } from "./limits.js";
 export { PROJECTION_VERSION } from "./version.js";
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 const REVISION = /^[a-f0-9]{64}$/;
-const DERIVED_INDEXES = ['questions', 'overview', 'discovery', 'continuity', 'cr_statuses'];
-const LIFECYCLE_PROJECTIONS = ['memory-0.3.0', 'memory-0.3.1', 'memory-0.4.0', PRE_STATUS_PROJECTION, PROJECTION_VERSION];
+const LIFECYCLE_PROJECTIONS = ['memory-0.3.0', 'memory-0.3.1', 'memory-0.4.0', PRE_STATUS_PROJECTION, PRE_SQLITE_PROJECTION, PROJECTION_VERSION];
 function fail(code, message) { throw new RelayError(code, message); }
 const validId = (value, label) => {
     if (typeof value !== 'string' || !ID.test(value) || value.endsWith('.') || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value))
@@ -155,6 +155,8 @@ function requirement(value, modern = false, eventAt = Infinity) {
 }
 function state(value, eventAt, modern = false) {
     const s = obj(value, 'state');
+    if ('summary' in s && !('fact' in s))
+        fail('INVALID_DATA', 'state.summary is not supported in raw events; use state.fact (resume folds identical fact into envelope summary, and prepare normalizes state.summary to state.fact).');
     fields(s, ['id', 'feature_id', 'module_id', 'requirement_id', 'fact', 'source_ref', 'observed_at', 'valid_until', 'verification_status', 'verification', 'conflicts_with'], ['id', 'feature_id', 'module_id', 'requirement_id', 'fact', 'source_ref', 'observed_at', 'verification_status', 'verification'], 'state');
     validId(s.id, 'state.id');
     validId(s.feature_id, 'state.feature_id');
@@ -224,7 +226,7 @@ function compile(value) {
         fail('INVALID_SCHEMA', 'Stream schema_version must be 0.1, 0.2 or 0.3.');
     const lifecycleStream = raw.schema_version === '0.3';
     const projection = raw.projection_version;
-    const hasCrStatuses = lifecycleStream && projection === PROJECTION_VERSION;
+    const hasCrStatuses = lifecycleStream && supportsCrStatuses(projection);
     const continuityStream = lifecycleStream && (projection === 'memory-0.4.0' || supportsContinuityCommands(projection));
     const questionStream = continuityStream || (lifecycleStream && projection === 'memory-0.3.1');
     const modernStream = raw.schema_version !== '0.1';
@@ -239,8 +241,10 @@ function compile(value) {
     const currentRules = lifecycleStream || (modernStream && projection === 'memory-0.2.1');
     const timeEvidence = new Map();
     let guarded = false;
-    let minimumVersion = hasCrStatuses ? PROJECTION_MIN_CLI_VERSION : projection === PRE_STATUS_PROJECTION ? '0.4.1'
-        : continuityStream ? '0.4.0' : questionStream ? '0.3.1' : lifecycleStream ? '0.3.0' : '0.2.2';
+    let minimumVersion = projection === PROJECTION_VERSION ? PROJECTION_MIN_CLI_VERSION
+        : projection === PRE_SQLITE_PROJECTION ? '0.5.0'
+            : projection === PRE_STATUS_PROJECTION ? '0.4.1'
+                : continuityStream ? '0.4.0' : questionStream ? '0.3.1' : lifecycleStream ? '0.3.0' : '0.2.2';
     const eventIds = new Set();
     const recordCaseIds = new Map();
     const records = new Map();
@@ -249,7 +253,8 @@ function compile(value) {
     const currentState = new Set();
     const currentPointer = new Set();
     const history = new Map();
-    const lifecycle = new Lifecycle(projectId, { records, recordTypes, currentReq, currentState, currentPointer, history });
+    const historyLowerIds = new Set();
+    const lifecycle = new Lifecycle(projectId, { records, recordTypes, currentReq, currentState, currentPointer, history, historyLowerIds });
     const questions = new Questions(lifecycle);
     const continuity = new Continuity(lifecycle, supportsContinuityCommands(projection), hasCrStatuses);
     const crStatuses = hasCrStatuses ? new CrStatuses(lifecycle) : undefined;
@@ -485,7 +490,7 @@ function compile(value) {
             }
             default: fail('INVALID_EVENT', `Unsupported event type ${String(e.type)}.`);
         }
-        if (!records.has(record.id) && [...history.keys()].some(k => k.toLowerCase() === record.id.toLowerCase()))
+        if (!records.has(record.id) && historyLowerIds.has(record.id.toLowerCase()))
             fail('DUPLICATE_ID', 'Record ID belongs to another lifecycle record.');
         const caseId = recordCaseIds.get(record.id.toLowerCase());
         if (caseId && caseId !== record.id)
@@ -498,6 +503,7 @@ function compile(value) {
         const versions = history.get(record.id) ?? [];
         versions.push({ event_id: eventId, at: e[clock], type, lifecycle: type === 'decision' ? record.lifecycle : 'active', source_ref: record.source_ref, record, ...(e.change_reason ? { change_reason: e.change_reason } : {}) });
         history.set(record.id, versions);
+        historyLowerIds.add(record.id.toLowerCase());
     }
     if (!hasCatalog)
         fail('MISSING_CATALOG', 'The stream must contain a catalog.');
@@ -567,6 +573,7 @@ function compile(value) {
     return { stream: raw, compiled, history, time_evidence: timeEvidence };
 }
 export function compileStream(stream) { return compile(stream).compiled; }
+export function compileSnapshot(stream) { return compile(stream); }
 function matchAuthorizationQuote(auth) {
     const quote = auth.source_ref.quote, actual = auth.user_text;
     if (quote === actual)
@@ -693,11 +700,29 @@ export class Store {
     beforeCommit;
     constructor(root) { str(root, 'store root', 4000); this.root = safePath(root); }
     projectDir(id) { return safePath(path.join(this.root, 'projects', validId(id, 'project ID'))); }
-    project(id, allowUnregistered = false) {
-        const target = path.join(this.projectDir(id), 'binding.json');
-        if (!fs.existsSync(target))
-            fail('PROJECT_NOT_FOUND', `Project ${id} is not registered.`);
-        const p = obj(readJSON(target), 'project binding');
+    project(id, allowUnregistered = false, resolvedDir) {
+        const dir = resolvedDir ?? this.projectDir(id);
+        const target = path.join(dir, 'binding.json');
+        try {
+            if (fs.lstatSync(target).isSymbolicLink())
+                fail('UNSAFE_PATH', `Symbolic links and junctions are not allowed in storage paths: ${target}`);
+        }
+        catch (error) {
+            if (error.code === 'ENOENT')
+                fail('PROJECT_NOT_FOUND', `Project ${id} is not registered.`);
+            throw error;
+        }
+        const stat = fs.statSync(target);
+        if (!stat.isFile() || stat.size > FILE_BYTES)
+            fail('CORRUPT_STORE', `Invalid file or stored JSON exceeds ${FILE_BYTES} bytes: ${target}`);
+        let parsedBinding;
+        try {
+            parsedBinding = JSON.parse(fs.readFileSync(target, 'utf8'));
+        }
+        catch (error) {
+            fail('CORRUPT_STORE', `Cannot read valid JSON from ${target}: ${error.message}`);
+        }
+        const p = obj(parsedBinding, 'project binding');
         if (p.id !== id || typeof p.workspace !== 'string' || !path.isAbsolute(p.workspace))
             fail('CORRUPT_STORE', 'Invalid project binding.');
         safePath(p.workspace);
@@ -713,17 +738,39 @@ export class Store {
             fail('PROJECT_UNREGISTERED', 'Memory is retained; use project-plan with reregister to reactivate this ID.');
         return { id, workspace: p.workspace, ...(p.display_name !== undefined ? { display_name: p.display_name } : {}), ...(p.registered !== undefined ? { registered: p.registered } : {}), ...(p.binding_revision !== undefined ? { binding_revision: p.binding_revision } : {}) };
     }
-    current(id) {
-        const target = path.join(this.projectDir(id), 'CURRENT');
-        safePath(target);
-        if (!fs.existsSync(target))
-            return null;
-        if (fs.statSync(target).size > 100)
+    sqliteStore(id, resolvedDir) {
+        return new SqliteProjectStore(resolvedDir ?? this.projectDir(id), id, safePath, compile);
+    }
+    storageState(id, resolvedDir) {
+        const dir = resolvedDir ?? this.projectDir(id);
+        const target = path.join(dir, 'CURRENT');
+        let st;
+        try {
+            st = fs.lstatSync(target);
+        }
+        catch (error) {
+            if (error.code === 'ENOENT')
+                return { mode: 'empty' };
+            throw error;
+        }
+        if (st.isSymbolicLink())
+            fail('UNSAFE_PATH', `Symbolic links and junctions are not allowed in storage paths: ${target}`);
+        if (!st.isFile() || st.size > 100)
             fail('CORRUPT_STORE', 'Invalid CURRENT pointer.');
-        const revision = fs.readFileSync(target, 'utf8').trim();
-        if (!REVISION.test(revision))
+        const raw = fs.readFileSync(target, 'utf8').trim();
+        if (raw === SQLITE_CURRENT_SENTINEL)
+            return { mode: 'sqlite', sqlite: this.sqliteStore(id, dir) };
+        if (!REVISION.test(raw))
             fail('CORRUPT_STORE', 'Invalid CURRENT revision.');
-        return revision;
+        return { mode: 'file', revision: raw };
+    }
+    current(id) {
+        const state = this.storageState(id);
+        if (state.mode === 'empty')
+            return null;
+        if (state.mode === 'file')
+            return state.revision;
+        return state.sqlite.currentRevision();
     }
     register(id, workspace, request) {
         const dir = this.projectDir(id);
@@ -760,7 +807,17 @@ export class Store {
                 if (!initial)
                     return project;
                 const audit = safePath(path.join(dir, 'audits', 'registration.json'));
-                if (!fs.existsSync(audit) || readJSON(audit).request_digest !== initial.requestDigest)
+                let regDigest;
+                if (fs.existsSync(audit)) {
+                    regDigest = readJSON(audit).request_digest;
+                }
+                else {
+                    const state = this.storageState(id);
+                    if (state.mode === 'sqlite') {
+                        regDigest = state.sqlite.exportAuditReceipts().find(a => a.token === 'registration')?.request_digest;
+                    }
+                }
+                if (regDigest !== initial.requestDigest)
                     fail('PROJECT_ALREADY_BOUND', 'Configure statuses on an existing project with prepare and append.');
                 const revision = this.current(id);
                 if (!revision)
@@ -808,7 +865,17 @@ export class Store {
         const stage = safePath(path.join(this.root, `.registration-${token}`));
         fs.mkdirSync(stage);
         try {
-            this.persistRevision(stage, initial.compiled, token);
+            const stageSqlite = new SqliteProjectStore(stage, project.id, safePath, compile);
+            stageSqlite.stageDatabase(stageSqlite.dbPath, [{ compiled: initial.compiled, parentRevision: null }], [{
+                    token: 'registration',
+                    request_id: null,
+                    request_digest: initial.requestDigest,
+                    revision: initial.revision,
+                    base_revision: null,
+                    committed: 1,
+                    recorded_at: initial.recorded_at,
+                    authorization: initial.authorization,
+                }], [], initial.revision);
             const audits = path.join(stage, 'audits');
             fs.mkdirSync(audits);
             writeJSON(path.join(audits, 'registration.json'), {
@@ -816,7 +883,7 @@ export class Store {
                 authorization: initial.authorization, recorded_at: initial.recorded_at,
             });
             flushDir(audits);
-            writeFile(path.join(stage, 'CURRENT'), `${initial.revision}\n`);
+            writeFile(path.join(stage, 'CURRENT'), `${SQLITE_CURRENT_SENTINEL}\n`);
             writeJSON(path.join(stage, 'binding.json'), project);
             flushDir(stage);
             fs.mkdirSync(path.dirname(dir), { recursive: true });
@@ -861,11 +928,50 @@ export class Store {
         }
         fail('PROJECT_REQUIRED', 'Provide an explicit project ID or a bound workspace.');
     }
+    validateManifestCompatibility(projectId, manifest) {
+        if (!['0.1', '0.2', '0.3'].includes(manifest.schema_version))
+            fail('UNSUPPORTED_SCHEMA', 'Unsupported Memory schema; use a compatible CLI or a reviewed migration. No files were modified.');
+        if (manifest.schema_version !== '0.1' && !READABLE_PROJECTIONS.includes(manifest.projection_version ?? ''))
+            fail('UNSUPPORTED_PROJECTION', 'Run upgrade-plan / upgrade for the supported projection rebuild.');
+        if (manifest.minimum_cli_version && compareVersions(CLI_VERSION, manifest.minimum_cli_version) < 0)
+            fail('CLI_TOO_OLD', 'Memory requires a newer CLI.');
+        if (manifest.project_id !== projectId)
+            fail('CORRUPT_STORE', 'Manifest project mismatch.');
+    }
     snapshot(projectId) {
-        const project = this.project(projectId);
         const dir = this.projectDir(projectId);
+        const project = this.project(projectId, false, dir);
         const reads = [path.join(dir, 'binding.json'), path.join(dir, 'CURRENT')];
-        const revision = this.current(projectId);
+        const state = this.storageState(projectId, dir);
+        if (state.mode === 'sqlite') {
+            const { revision, manifest, modulesMap } = state.sqlite.snapshotData();
+            reads.push(path.join(dir, 'revisions', revision, 'manifest.json'));
+            this.validateManifestCompatibility(projectId, manifest);
+            let selected;
+            let cached;
+            const readModule = (featureId, moduleId) => {
+                validId(featureId, 'feature ID');
+                validId(moduleId, 'module ID');
+                const key = moduleKey(featureId, moduleId);
+                if (!manifest.features.some(f => f.id === featureId && f.modules.some(m => m.id === moduleId)))
+                    fail('INVALID_SCOPE', 'Requested Module does not exist in this snapshot.');
+                if (selected && selected !== key)
+                    fail('MODULE_READ_LIMIT', 'A Context snapshot may expand at most one Module.');
+                if (cached)
+                    return cached;
+                const csum = modulesMap[key];
+                if (!csum)
+                    fail('CORRUPT_STORE', 'Missing Module in SQLite snapshot.');
+                reads.push(path.join(dir, 'revisions', revision, 'modules', featureId, `${moduleId}.json`));
+                cached = state.sqlite.readPinnedModule(revision, key, csum);
+                if (cached.feature_id !== featureId || cached.module_id !== moduleId)
+                    fail('CORRUPT_STORE', 'Module scope mismatch.');
+                selected = key;
+                return cached;
+            };
+            return { project, revision, manifest, reads, readModule };
+        }
+        const revision = state.mode === 'file' ? state.revision : null;
         let manifest = null;
         if (revision) {
             const target = path.join(dir, 'revisions', revision, 'manifest.json');
@@ -904,9 +1010,16 @@ export class Store {
     }
     exportStream(projectId) {
         this.project(projectId);
-        const revision = this.current(projectId);
-        if (!revision)
+        const state = this.storageState(projectId);
+        if (state.mode === 'empty')
             return { revision: null, stream: null };
+        if (state.mode === 'sqlite') {
+            const { revision, stream } = state.sqlite.exportStream();
+            if (!['0.1', '0.2', '0.3'].includes(stream.schema_version))
+                fail('UNSUPPORTED_SCHEMA', 'Unsupported event schema; use a compatible CLI or a reviewed migration. No files were modified.');
+            return { revision, stream };
+        }
+        const revision = state.revision;
         const stream = readJSON(path.join(this.projectDir(projectId), 'revisions', revision, 'events.json'));
         if (!['0.1', '0.2', '0.3'].includes(stream.schema_version))
             fail('UNSUPPORTED_SCHEMA', 'Unsupported event schema; use a compatible CLI or a reviewed migration. No files were modified.');
@@ -923,8 +1036,18 @@ export class Store {
         return this.commit(projectId, request, true);
     }
     commit(projectId, request, incremental) {
-        this.snapshot(projectId); // Compatibility preflight is read-only; unsupported stores never acquire a writer lock.
-        this.project(projectId);
+        const dir = this.projectDir(projectId);
+        this.project(projectId, false, dir);
+        const preflightState = this.storageState(projectId, dir);
+        if (preflightState.mode === 'sqlite') {
+            if (!preflightState.sqlite.hasPendingJournal()) {
+                const { manifest } = preflightState.sqlite.snapshotData();
+                this.validateManifestCompatibility(projectId, manifest);
+            }
+        }
+        else if (preflightState.mode === 'file') {
+            this.snapshot(projectId); // Compatibility preflight is read-only; unsupported stores never acquire a writer lock.
+        }
         const input = { ...obj(request, incremental ? 'append request' : 'write request') };
         const allowed = incremental ? ['request_id', 'base_revision', 'authorization', 'events'] : ['base_revision', 'authorization', 'stream'];
         fields(input, allowed, allowed, 'request');
@@ -937,13 +1060,14 @@ export class Store {
             fail('INVALID_REVISION', 'base_revision must be null or a revision SHA-256.');
         const auth = this.authorized(input.authorization, projectId, 'write_memory');
         input.authorization = auth;
-        if (incremental && Buffer.byteLength(canonical(input), 'utf8') > REQUEST_BYTES)
+        const normalizedInputJson = incremental ? canonical(input) : undefined;
+        const normalizedInputBytes = normalizedInputJson !== undefined ? Buffer.byteLength(normalizedInputJson, 'utf8') : 0;
+        if (incremental && normalizedInputBytes > REQUEST_BYTES)
             fail('REQUEST_TOO_LARGE', 'Normalized append request exceeds 8 MiB.');
-        const dir = this.projectDir(projectId);
         const lock = path.join(dir, 'writer.lock');
         const token = randomUUID();
         try {
-            writeJSON(lock, { token, pid: process.pid, created_at: new Date().toISOString() });
+            fs.writeFileSync(lock, `${canonical({ token, pid: process.pid, created_at: new Date().toISOString() })}\n`, { encoding: 'utf8', flag: 'wx' });
         }
         catch (error) {
             if (error.code === 'EEXIST')
@@ -952,17 +1076,87 @@ export class Store {
         }
         let staging;
         let pointerTemp;
+        let tempDb;
         try {
-            this.snapshot(projectId); // Recheck after acquiring the lock, before publishing anything.
+            const state = this.storageState(projectId, dir);
+            const requestDigest = normalizedInputJson !== undefined
+                ? hash(input)
+                : undefined;
+            if (state.mode === 'sqlite') {
+                if (state.sqlite.hasPendingJournal()) {
+                    state.sqlite.recoverDatabaseIfNeeded();
+                }
+                return state.sqlite.commit({
+                    incremental,
+                    requestId: incremental ? input.request_id : undefined,
+                    requestDigest,
+                    baseRevision: input.base_revision,
+                    authorization: input.authorization,
+                    token,
+                    maxStreamBytes: STREAM_BYTES,
+                    validateManifest: manifest => this.validateManifestCompatibility(projectId, manifest),
+                    onStaleRevision: cur => this.revisionConflict(cur),
+                    buildCandidate: current => {
+                        if (current.stream.schema_version !== '0.1' && !supportsContinuityCommands(current.stream.projection_version))
+                            fail('UPGRADE_REQUIRED', 'Run upgrade-plan and upgrade before writing this older projection.');
+                        const candidate = incremental
+                            ? { ...current.stream, events: [...current.stream.events, ...input.events] }
+                            : input.stream;
+                        if (!incremental || current.streamBytes + normalizedInputBytes + 64 > STREAM_BYTES) {
+                            if (Buffer.byteLength(canonical(candidate), 'utf8') > STREAM_BYTES)
+                                fail('STREAM_TOO_LARGE', `Cumulative canonical event stream exceeds ${STREAM_BYTES} bytes; existing Memory was retained.`);
+                        }
+                        const compiled = compile(candidate);
+                        if (compiled.stream.schema_version !== '0.1' && !compiled.compiled.manifest.legacy_write_guard)
+                            fail('UPGRADE_REQUIRED', 'The v0.2 stream needs a compatibility guard; upgrade it before publishing.');
+                        if (compiled.stream.project_id !== projectId)
+                            fail('PROJECT_MISMATCH', 'Stream does not belong to the selected project.');
+                        if (compiled.stream.events.some(e => Date.parse(e.recorded_at ?? e.at) > Date.now()))
+                            fail('FUTURE_EVENT', 'An event cannot be recorded in the future.');
+                        if (compiled.stream.schema_version !== current.stream.schema_version || compiled.stream.projection_version !== current.stream.projection_version)
+                            fail('UPGRADE_REQUIRED', 'Use the upgrade operation to change Memory format or projection.');
+                        if (!incremental) {
+                            if (compiled.stream.events.length < current.stream.events.length || current.stream.events.some((event, i) => canonical(event) !== canonical(compiled.stream.events[i])))
+                                fail('STREAM_NOT_APPEND_ONLY', 'The new stream must retain the canonical-content-equal committed event prefix; JSON whitespace and object key order may differ.');
+                        }
+                        return compiled;
+                    },
+                    beforeCommit: this.beforeCommit,
+                });
+            }
+            this.snapshot(projectId); // Recheck after acquiring the lock for file/empty stores, before publishing anything.
+            let orphanSqliteAudits = [];
+            if (state.mode === 'empty') {
+                const sqlite = this.sqliteStore(projectId);
+                if (fs.existsSync(sqlite.dbPath)) {
+                    const orphan = sqlite.inspectOrphanDatabase(sqlite.dbPath);
+                    if (orphan.revisions.length !== 1 || orphan.backupIds.length || orphan.audits.some(a => a.base_revision !== null || a.token === 'registration'))
+                        fail('CORRUPT_STORE', 'CURRENT is missing from an existing SQLite project. Restore its pointer before writing.');
+                    orphanSqliteAudits = orphan.audits;
+                }
+                else if (sqlite.hasPendingJournal(sqlite.dbPath)) {
+                    sqlite.recoverDatabaseIfNeeded(sqlite.dbPath);
+                }
+                if (incremental) {
+                    for (const receipt of orphanSqliteAudits) {
+                        if (receipt.request_id !== input.request_id)
+                            continue;
+                        if (receipt.request_digest !== requestDigest) {
+                            fail('REQUEST_ID_REUSED', 'request_id already binds a different request, including its base revision and authorization.');
+                        }
+                    }
+                }
+            }
             const current = this.exportStream(projectId);
             if (current.stream && current.stream.schema_version !== '0.1' && !supportsContinuityCommands(current.stream.projection_version))
                 fail('UPGRADE_REQUIRED', 'Run upgrade-plan and upgrade before writing this older projection.');
-            const requestDigest = incremental ? hash(input) : undefined;
             // Audit is prepared before CURRENT; verify its event prefix is actually committed.
             if (incremental) {
                 const audits = safePath(path.join(dir, 'audits'));
                 if (fs.existsSync(audits))
                     for (const name of fs.readdirSync(audits).sort()) {
+                        if (name === 'registration.json')
+                            continue;
                         const receipt = obj(readJSON(path.join(audits, name)), 'audit');
                         if (receipt.request_id !== input.request_id)
                             continue;
@@ -970,16 +1164,21 @@ export class Store {
                             fail('REQUEST_ID_REUSED', 'request_id already binds a different request, including its base revision and authorization.');
                         if (typeof receipt.revision !== 'string' || !REVISION.test(receipt.revision))
                             fail('CORRUPT_STORE', 'Invalid append receipt revision.');
-                        const submitted = readJSON(path.join(dir, 'revisions', receipt.revision, 'events.json'));
-                        if (hash(submitted) !== receipt.revision)
-                            fail('CORRUPT_STORE', 'Append receipt stream checksum mismatch.');
-                        if (current.stream && submitted.events.length <= current.stream.events.length && submitted.events.every((e, i) => canonical(e) === canonical(current.stream.events[i]))) {
-                            return { revision: current.revision, committed_revision: receipt.revision, changed: false };
+                        const revEventsPath = path.join(dir, 'revisions', receipt.revision, 'events.json');
+                        if (fs.existsSync(safePath(revEventsPath))) {
+                            const submitted = readJSON(revEventsPath);
+                            if (hash(submitted) !== receipt.revision)
+                                fail('CORRUPT_STORE', 'Append receipt stream checksum mismatch.');
+                            if (current.stream && submitted.events.length <= current.stream.events.length && submitted.events.every((e, i) => canonical(e) === canonical(current.stream.events[i]))) {
+                                return { revision: current.revision, committed_revision: receipt.revision, changed: false };
+                            }
                         }
                     }
             }
             if (incremental && input.base_revision !== current.revision)
                 this.revisionConflict(current.revision);
+            if (state.mode === 'file' && current.stream?.projection_version === PRE_SQLITE_PROJECTION)
+                fail('UPGRADE_REQUIRED', 'Upgrade this file-based Memory to SQLite before writing.');
             const newModern = incremental && !current.stream && input.events.some(e => 'recorded_at' in e);
             const candidate = incremental ? { ...(current.stream ?? { schema_version: newModern ? '0.3' : '0.1', ...(newModern ? { projection_version: PROJECTION_VERSION } : {}), project_id: projectId }), events: [...(current.stream?.events ?? []), ...input.events] } : input.stream;
             if (Buffer.byteLength(canonical(candidate), 'utf8') > STREAM_BYTES)
@@ -999,8 +1198,58 @@ export class Store {
             if (current.stream) {
                 if (compiled.stream.schema_version !== current.stream.schema_version || compiled.stream.projection_version !== current.stream.projection_version)
                     fail('UPGRADE_REQUIRED', 'Use the upgrade operation to change Memory format or projection.');
-                if (compiled.stream.events.length < current.stream.events.length || current.stream.events.some((event, i) => canonical(event) !== canonical(compiled.stream.events[i])))
+                if (!incremental && (compiled.stream.events.length < current.stream.events.length || current.stream.events.some((event, i) => canonical(event) !== canonical(compiled.stream.events[i]))))
                     fail('STREAM_NOT_APPEND_ONLY', 'The new stream must retain the canonical-content-equal committed event prefix; JSON whitespace and object key order may differ.');
+            }
+            if (state.mode === 'empty' && compiled.stream.schema_version === '0.3' && compiled.stream.projection_version === PROJECTION_VERSION) {
+                const sqlite = this.sqliteStore(projectId);
+                tempDb = safePath(path.join(dir, `.memory-${token}.db`));
+                sqlite.stageDatabase(tempDb, [{ compiled, parentRevision: null }], [
+                    ...orphanSqliteAudits,
+                    {
+                        token,
+                        request_id: incremental ? input.request_id : null,
+                        request_digest: incremental ? (requestDigest ?? null) : null,
+                        revision,
+                        base_revision: null,
+                        committed: 1,
+                        recorded_at: new Date().toISOString(),
+                        authorization: input.authorization,
+                    },
+                ], [], revision);
+                fs.renameSync(tempDb, sqlite.dbPath);
+                tempDb = undefined;
+                flushDir(dir);
+                pointerTemp = path.join(dir, `.CURRENT-${token}`);
+                writeFile(pointerTemp, `${SQLITE_CURRENT_SENTINEL}\n`);
+                this.beforeCommit?.();
+                fs.renameSync(pointerTemp, path.join(dir, 'CURRENT'));
+                pointerTemp = undefined;
+                flushDir(dir);
+                return { revision, changed: true };
+            }
+            if (state.mode === 'empty') {
+                const orphanDbPath = this.sqliteStore(projectId).dbPath;
+                if (fs.existsSync(orphanDbPath)) {
+                    if (orphanSqliteAudits.length > 0) {
+                        const auditsDir = safePath(path.join(dir, 'audits'));
+                        fs.mkdirSync(auditsDir, { recursive: true });
+                        for (const a of orphanSqliteAudits) {
+                            const target = safePath(path.join(auditsDir, `${a.token}.json`));
+                            if (!fs.existsSync(target)) {
+                                writeJSON(target, {
+                                    revision: a.revision,
+                                    base_revision: a.base_revision,
+                                    authorization: a.authorization,
+                                    recorded_at: a.recorded_at,
+                                    ...(a.request_id !== null ? { request_id: a.request_id, request_digest: a.request_digest } : {}),
+                                });
+                            }
+                        }
+                        flushDir(auditsDir);
+                    }
+                    fs.unlinkSync(orphanDbPath);
+                }
             }
             this.persistRevision(dir, compiled, token);
             const auditsDir = safePath(path.join(dir, 'audits'));
@@ -1016,11 +1265,13 @@ export class Store {
             return { revision, changed: true };
         }
         finally {
+            if (tempDb && fs.existsSync(tempDb))
+                fs.unlinkSync(safePath(tempDb));
             if (staging && fs.existsSync(staging))
                 fs.rmSync(safePath(staging), { recursive: true });
             if (pointerTemp && fs.existsSync(pointerTemp))
                 fs.unlinkSync(safePath(pointerTemp));
-            if (fs.existsSync(lock) && readJSON(lock).token === token)
+            if (fs.existsSync(lock) && JSON.parse(fs.readFileSync(lock, 'utf8')).token === token)
                 fs.unlinkSync(lock);
         }
     }
@@ -1143,7 +1394,7 @@ export class Store {
                 fs.unlinkSync(safePath(temp));
         }
     }
-    loadRevision(projectId, revision) {
+    loadFileRevision(projectId, revision) {
         const dir = path.join(this.projectDir(projectId), 'revisions', revision);
         const stream = readJSON(path.join(dir, 'events.json'));
         const manifest = readEnvelope(path.join(dir, 'manifest.json'));
@@ -1155,7 +1406,19 @@ export class Store {
             fail('UNSUPPORTED_PROJECTION', 'Unknown projection version; use a compatible release.');
         return { stream, manifest };
     }
-    verifyRevision(projectId, revision, stream) {
+    loadRevision(projectId, revision) {
+        const state = this.storageState(projectId);
+        if (state.mode === 'sqlite') {
+            const loaded = state.sqlite.loadRevision(revision);
+            if (!['0.1', '0.2', '0.3'].includes(loaded.stream.schema_version) || !['0.1', '0.2', '0.3'].includes(loaded.manifest.schema_version))
+                fail('UNSUPPORTED_SCHEMA', 'Unknown Memory format; no migration rule is available.');
+            if (loaded.stream.schema_version !== '0.1' && !READABLE_PROJECTIONS.includes(loaded.stream.projection_version ?? ''))
+                fail('UNSUPPORTED_PROJECTION', 'Unknown projection version; use a compatible release.');
+            return loaded;
+        }
+        return this.loadFileRevision(projectId, revision);
+    }
+    verifyFileRevision(projectId, revision, stream) {
         const compiled = compile(stream);
         const dir = path.join(this.projectDir(projectId), 'revisions', revision);
         if (canonical(readEnvelope(path.join(dir, 'manifest.json'))) !== canonical(compiled.compiled.manifest))
@@ -1172,6 +1435,16 @@ export class Store {
         for (const [id, versions] of compiled.history)
             if (canonical(readEnvelope(path.join(dir, 'history', `${id}.json`))) !== canonical(versions))
                 fail('CORRUPT_STORE', 'Stored history differs from the event-derived view.');
+    }
+    verifyRevision(projectId, revision, stream) {
+        const state = this.storageState(projectId);
+        if (state.mode === 'sqlite') {
+            const verified = state.sqlite.verifyRevision(revision);
+            if (canonical(verified) !== canonical(stream))
+                fail('CORRUPT_STORE', 'SQLite revision stream differs from expected stream.');
+            return;
+        }
+        this.verifyFileRevision(projectId, revision, stream);
     }
     cliEntry() {
         const entry = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './cli.ts' : './cli.js', import.meta.url));
@@ -1197,17 +1470,29 @@ export class Store {
     }
     compatibility(projectId, options = {}) {
         this.project(projectId);
-        const revision = this.current(projectId);
-        const manifest = revision ? readEnvelope(path.join(this.projectDir(projectId), 'revisions', revision, 'manifest.json')) : null;
+        const state = this.storageState(projectId);
+        let revision = null;
+        let manifest = null;
+        if (state.mode === 'sqlite') {
+            const snap = state.sqlite.snapshotData();
+            revision = snap.revision;
+            manifest = snap.manifest;
+        }
+        else if (state.mode === 'file') {
+            revision = state.revision;
+            manifest = readEnvelope(path.join(this.projectDir(projectId), 'revisions', revision, 'manifest.json'));
+        }
         if (manifest && (!['0.1', '0.2', '0.3'].includes(manifest.schema_version)))
             fail('UNSUPPORTED_SCHEMA', 'Unknown Memory format.');
         if (manifest && manifest.project_id !== projectId)
             fail('CORRUPT_STORE', 'Manifest project mismatch.');
         if (manifest && manifest.schema_version !== '0.1' && !READABLE_PROJECTIONS.includes(manifest.projection_version ?? ''))
             fail('UNSUPPORTED_PROJECTION', 'Unknown projection version.');
-        const supportsStatus = manifest === null || manifest.projection_version === PROJECTION_VERSION;
-        const needsUpgrade = !!manifest && (manifest.schema_version !== '0.3' || !supportsContinuityCommands(manifest.projection_version) ||
-            !manifest.legacy_write_guard || (options.cr_statuses && !supportsStatus));
+        const supportsStatus = manifest === null || supportsCrStatuses(manifest.projection_version);
+        const needsUpgrade = !!manifest && (manifest.schema_version !== '0.3' ||
+            !supportsContinuityCommands(manifest.projection_version) ||
+            !manifest.legacy_write_guard ||
+            (manifest.projection_version === PRE_STATUS_PROJECTION ? Boolean(options.cr_statuses) : manifest.projection_version !== PROJECTION_VERSION));
         const dir = this.projectDir(projectId);
         const policyPath = path.join(dir, 'upgrade-policy.json');
         const pausePath = path.join(dir, 'upgrade-pause.json');
@@ -1222,6 +1507,12 @@ export class Store {
             readEnvelope(pausePath);
         return { revision, memory_schema: manifest?.schema_version ?? null, projection_version: manifest?.projection_version ?? null, target_schema: '0.3', target_projection: PROJECTION_VERSION, upgrade_required: !!needsUpgrade, cr_status_upgrade_required: !supportsStatus, automatic: policy?.automatic === true, entry_confirmation_present: !!policy?.entry_confirmation, required_entry: this.cliEntry(), paused, read_only: true };
     }
+    recoverSqliteUnderLock(projectId) {
+        const state = this.storageState(projectId);
+        if (state.mode === 'sqlite' && state.sqlite.hasPendingJournal()) {
+            state.sqlite.recoverDatabaseIfNeeded();
+        }
+    }
     configureUpgrade(projectId, request) {
         this.project(projectId);
         const r = { ...obj(request, 'upgrade policy') };
@@ -1233,6 +1524,7 @@ export class Store {
             this.confirmEntry(r.entry_confirmation);
         return this.locked(projectId, false, () => {
             this.project(projectId);
+            this.recoverSqliteUnderLock(projectId);
             this.compatibility(projectId);
             this.atomicJSON(path.join(this.projectDir(projectId), 'upgrade-policy.json'), envelope({ ...r, updated_at: new Date().toISOString() }));
             const pause = safePath(path.join(this.projectDir(projectId), 'upgrade-pause.json'));
@@ -1244,6 +1536,11 @@ export class Store {
         });
     }
     ensureReady(projectId, options = {}) {
+        this.project(projectId);
+        const initialState = this.storageState(projectId);
+        if (initialState.mode === 'sqlite' && initialState.sqlite.hasPendingJournal()) {
+            this.locked(projectId, false, () => this.recoverSqliteUnderLock(projectId));
+        }
         const c = this.compatibility(projectId, options);
         if (!c.automatic || c.paused)
             return { ...c, upgraded: false, memory_written: false };
@@ -1289,6 +1586,7 @@ export class Store {
             fail('STALE_PLAN', 'plan_id must be the SHA-256 from upgrade-plan.');
         return this.locked(projectId, false, () => {
             this.project(projectId);
+            this.recoverSqliteUnderLock(projectId);
             if (automatic) {
                 const policy = readEnvelope(path.join(this.projectDir(projectId), 'upgrade-policy.json'));
                 if (!policy.automatic || canonical(this.authorized(policy.authorization, projectId, 'configure_upgrade')) !== canonical(r.authorization))
@@ -1316,24 +1614,63 @@ export class Store {
                 }
                 return { revision: plan.base_revision, changed: false, backup_id: null };
             }
-            const { compiled, guard_event_id } = this.upgradeCandidate(projectId);
+            const { previous, compiled, guard_event_id } = this.upgradeCandidate(projectId);
             const dir = this.projectDir(projectId);
             const backupId = `upgrade-${plan.plan_id}`;
             const backupDir = safePath(path.join(dir, 'backups'));
             fs.mkdirSync(backupDir, { recursive: true });
             const backupPath = path.join(backupDir, `${backupId}.json`);
+            const backupPayload = { kind: 'upgrade', project_id: projectId, before_revision: plan.base_revision, after_revision: plan.target_revision, plan_id: plan.plan_id, guard_event_id, recorded_at: new Date().toISOString(), authorization: r.authorization, entry_confirmation: r.entry_confirmation };
             // Immutable source revision is the retained backup; this durable receipt pins its exact hash.
             if (!fs.existsSync(backupPath)) {
-                writeJSON(backupPath, envelope({ kind: 'upgrade', project_id: projectId, before_revision: plan.base_revision, after_revision: plan.target_revision, plan_id: plan.plan_id, guard_event_id, recorded_at: new Date().toISOString(), authorization: r.authorization, entry_confirmation: r.entry_confirmation }));
+                writeJSON(backupPath, envelope(backupPayload));
                 flushDir(backupDir);
             }
             else {
-                const b = readEnvelope(backupPath);
+                const b = obj(readEnvelope(backupPath), 'backup');
                 if (b.before_revision !== plan.base_revision || b.after_revision !== plan.target_revision)
                     fail('CORRUPT_STORE', 'Backup does not match migration.');
             }
-            this.persistRevision(dir, compiled, randomUUID());
-            this.switchRevision(projectId, plan.target_revision);
+            const state = this.storageState(projectId);
+            if (state.mode === 'sqlite') {
+                state.sqlite.commitUpgradeInSqlite({
+                    baseRevision: plan.base_revision,
+                    targetRevision: plan.target_revision,
+                    backupId,
+                    backupPayload: obj(readEnvelope(backupPath), 'backup'),
+                    compiled,
+                    beforeCommit: this.beforeCommit,
+                });
+            }
+            else {
+                const sqlite = this.sqliteStore(projectId);
+                let reuseExistingDb = false;
+                if (fs.existsSync(sqlite.dbPath)) {
+                    const orphan = sqlite.inspectOrphanDatabase(sqlite.dbPath);
+                    if (orphan.currentRevision === plan.target_revision &&
+                        orphan.revisions.includes(plan.base_revision) &&
+                        orphan.backupIds.includes(backupId)) {
+                        reuseExistingDb = true;
+                    }
+                }
+                else if (sqlite.hasPendingJournal(sqlite.dbPath)) {
+                    sqlite.recoverDatabaseIfNeeded(sqlite.dbPath);
+                }
+                if (!reuseExistingDb) {
+                    const { revisionsToImport, auditsToImport, backupsToImport } = this.collectLegacyMigrationData(projectId, plan.base_revision, previous.stream, compiled);
+                    const tempDb = safePath(path.join(dir, `.memory-${randomUUID()}.db`));
+                    try {
+                        sqlite.stageDatabase(tempDb, revisionsToImport, auditsToImport, backupsToImport, plan.target_revision);
+                        fs.renameSync(tempDb, sqlite.dbPath);
+                        flushDir(dir);
+                    }
+                    finally {
+                        if (fs.existsSync(tempDb))
+                            fs.unlinkSync(tempDb);
+                    }
+                }
+                this.switchRevision(projectId, SQLITE_CURRENT_SENTINEL);
+            }
             const pause = safePath(path.join(dir, 'upgrade-pause.json'));
             if (fs.existsSync(pause)) {
                 fs.unlinkSync(pause);
@@ -1341,6 +1678,135 @@ export class Store {
             }
             return { revision: plan.target_revision, changed: true, backup_id: backupId };
         });
+    }
+    collectLegacyMigrationData(projectId, baseRevision, baseStream, targetCompiled) {
+        const dir = this.projectDir(projectId);
+        const candidateStreams = new Map();
+        candidateStreams.set(baseRevision, baseStream);
+        const baseEventCanonicals = baseStream.events.map(canonical);
+        const prefixOfBase = new Set([baseRevision]);
+        const fullProjectionRevs = new Set([baseRevision]);
+        const tryLoadCommittedFileStream = (rev) => {
+            if (!REVISION.test(rev))
+                return null;
+            const existing = candidateStreams.get(rev);
+            if (existing)
+                return existing;
+            const eventsPath = path.join(dir, 'revisions', rev, 'events.json');
+            if (!fs.existsSync(safePath(eventsPath)))
+                return null;
+            const loaded = readJSON(eventsPath);
+            if (hash(loaded) !== rev || loaded.project_id !== projectId)
+                fail('CORRUPT_STORE', `Corrupt historical revision ${rev} during migration.`);
+            return loaded;
+        };
+        const auditsToImport = [];
+        const auditsDir = safePath(path.join(dir, 'audits'));
+        if (fs.existsSync(auditsDir)) {
+            for (const name of fs.readdirSync(auditsDir).sort()) {
+                if (!name.endsWith('.json'))
+                    continue;
+                const receipt = obj(readJSON(path.join(auditsDir, name)), 'audit');
+                const token = name.slice(0, -5);
+                const rev = typeof receipt.revision === 'string' ? receipt.revision : '';
+                if (!REVISION.test(rev))
+                    fail('CORRUPT_STORE', 'Invalid audit receipt revision.');
+                let committed = 0;
+                const sub = tryLoadCommittedFileStream(rev);
+                if (sub) {
+                    candidateStreams.set(rev, sub);
+                    if (prefixOfBase.has(rev)) {
+                        committed = 1;
+                    }
+                    else if (sub.events.length <= baseEventCanonicals.length &&
+                        sub.events.every((e, i) => canonical(e) === baseEventCanonicals[i])) {
+                        committed = 1;
+                        prefixOfBase.add(rev);
+                    }
+                }
+                auditsToImport.push({
+                    token,
+                    request_id: typeof receipt.request_id === 'string' ? receipt.request_id : null,
+                    request_digest: typeof receipt.request_digest === 'string' ? receipt.request_digest : null,
+                    revision: rev,
+                    base_revision: typeof receipt.base_revision === 'string' ? receipt.base_revision : null,
+                    committed,
+                    recorded_at: typeof receipt.recorded_at === 'string' ? receipt.recorded_at : new Date().toISOString(),
+                    authorization: receipt.authorization ?? null,
+                });
+            }
+        }
+        const backupsToImport = [];
+        const backupsDir = safePath(path.join(dir, 'backups'));
+        if (fs.existsSync(backupsDir)) {
+            for (const name of fs.readdirSync(backupsDir).sort()) {
+                if (!name.endsWith('.json') || !name.startsWith('upgrade-'))
+                    continue;
+                const backupId = name.slice(0, -5);
+                const b = obj(readEnvelope(path.join(backupsDir, name)), 'upgrade backup');
+                if (b.kind !== 'upgrade' || b.project_id !== projectId || typeof b.before_revision !== 'string' || typeof b.after_revision !== 'string') {
+                    fail('CORRUPT_STORE', 'Invalid upgrade backup in backups directory.');
+                }
+                backupsToImport.push({
+                    backup_id: backupId,
+                    kind: 'upgrade',
+                    before_revision: b.before_revision,
+                    after_revision: b.after_revision,
+                    payload: b,
+                });
+                for (const refRev of [b.before_revision, b.after_revision]) {
+                    fullProjectionRevs.add(refRev);
+                    const sub = tryLoadCommittedFileStream(refRev);
+                    if (sub) {
+                        candidateStreams.set(refRev, sub);
+                        if (!prefixOfBase.has(refRev) &&
+                            sub.events.length <= baseEventCanonicals.length &&
+                            sub.events.every((e, i) => canonical(e) === baseEventCanonicals[i])) {
+                            prefixOfBase.add(refRev);
+                        }
+                    }
+                }
+            }
+        }
+        // Order collected historical revisions by event count so prefix lineage chains naturally.
+        // Only baseRevision and backup-referenced revisions need full compiled views; historical audit revisions store delta streams only!
+        const ordered = [...candidateStreams.entries()].sort((a, b) => a[1].events.length - b[1].events.length);
+        const revisionsToImport = [];
+        let lastMainPrefixRev = null;
+        for (let i = 0; i < ordered.length; i++) {
+            const [rev, st] = ordered[i];
+            let parentRev = null;
+            let prefixVerified = false;
+            if (prefixOfBase.has(rev)) {
+                parentRev = lastMainPrefixRev;
+                prefixVerified = parentRev !== null;
+                lastMainPrefixRev = rev;
+            }
+            else {
+                for (let j = i - 1; j >= 0; j--) {
+                    const [prevRev, prevSt] = ordered[j];
+                    if (prevSt.events.length <= st.events.length &&
+                        prevSt.events.every((ev, idx) => canonical(ev) === canonical(st.events[idx]))) {
+                        parentRev = prevRev;
+                        prefixVerified = true;
+                        break;
+                    }
+                }
+            }
+            if (fullProjectionRevs.has(rev)) {
+                const comp = rev === baseRevision ? compile(baseStream) : compile(st);
+                revisionsToImport.push({ kind: 'full', compiled: comp, parentRevision: parentRev, prefixVerified });
+            }
+            else {
+                // Validate historical stream is well-formed (or compilable if needed); stream hash was already verified on load
+                revisionsToImport.push({ kind: 'stream_only', stream: st, parentRevision: parentRev, prefixVerified });
+            }
+        }
+        const targetRev = hash(targetCompiled.stream);
+        if (!candidateStreams.has(targetRev) || !fullProjectionRevs.has(targetRev)) {
+            revisionsToImport.push({ kind: 'full', compiled: targetCompiled, parentRevision: baseRevision, prefixVerified: true });
+        }
+        return { revisionsToImport, auditsToImport, backupsToImport };
     }
     rollbackUpgrade(projectId, request) {
         this.project(projectId);
@@ -1350,7 +1816,16 @@ export class Store {
         const backupId = validId(r.backup_id, 'backup_id');
         return this.locked(projectId, false, () => {
             this.project(projectId);
-            const b = obj(readEnvelope(path.join(this.projectDir(projectId), 'backups', `${backupId}.json`)), 'backup');
+            this.recoverSqliteUnderLock(projectId);
+            const dir = this.projectDir(projectId);
+            const state = this.storageState(projectId);
+            const backupFile = safePath(path.join(dir, 'backups', `${backupId}.json`));
+            const rawBackup = fs.existsSync(backupFile)
+                ? obj(readEnvelope(backupFile), 'backup')
+                : state.mode === 'sqlite' ? state.sqlite.readBackup(backupId) : null;
+            if (!rawBackup)
+                fail('CORRUPT_STORE', `Missing migration backup ${backupId}.`);
+            const b = obj(rawBackup, 'backup');
             if (b.kind !== 'upgrade' || b.project_id !== projectId || typeof b.before_revision !== 'string' || !REVISION.test(b.before_revision) || typeof b.after_revision !== 'string' || !REVISION.test(b.after_revision))
                 fail('CORRUPT_STORE', 'Invalid migration backup.');
             const revision = this.current(projectId);
@@ -1365,9 +1840,174 @@ export class Store {
             const extra = current.stream.events.slice(old.stream.events.length);
             if (canonical(old.stream.events) !== canonical(current.stream.events.slice(0, old.stream.events.length)) || (extra.length && !(extra.length === 1 && extra[0].type === 'compatibility_guard' && extra[0].id === b.guard_event_id)))
                 fail('ROLLBACK_HAS_NEW_WRITES', 'Rollback would discard or change business events.');
-            this.atomicJSON(path.join(this.projectDir(projectId), 'upgrade-pause.json'), envelope({ revision: b.before_revision, backup_id: backupId, authorization: r.authorization }));
-            this.switchRevision(projectId, b.before_revision);
+            const beforeIsLegacyFile = old.stream.schema_version !== '0.3' || old.stream.projection_version !== PROJECTION_VERSION;
+            if (state.mode === 'sqlite' && beforeIsLegacyFile) {
+                const ensureLegacyRevisionOnDisk = (rev, stream) => {
+                    const revDir = safePath(path.join(dir, 'revisions', rev));
+                    if (fs.existsSync(revDir)) {
+                        this.verifyFileRevision(projectId, rev, stream);
+                    }
+                    else {
+                        this.persistRevision(dir, compile(stream), randomUUID());
+                        this.verifyFileRevision(projectId, rev, stream);
+                    }
+                };
+                ensureLegacyRevisionOnDisk(b.before_revision, old.stream);
+                const backupDir = safePath(path.join(dir, 'backups'));
+                fs.mkdirSync(backupDir, { recursive: true });
+                if (!fs.existsSync(backupFile)) {
+                    this.atomicJSON(backupFile, envelope(b));
+                }
+                for (const bk of state.sqlite.exportBackups()) {
+                    const bkFile = safePath(path.join(backupDir, `${bk.backup_id}.json`));
+                    if (!fs.existsSync(bkFile)) {
+                        this.atomicJSON(bkFile, envelope(bk.payload));
+                    }
+                    else {
+                        const existingBk = obj(readEnvelope(bkFile), 'backup');
+                        if (existingBk.before_revision !== bk.before_revision || existingBk.after_revision !== bk.after_revision) {
+                            fail('CORRUPT_STORE', 'On-disk backup does not match SQLite backup.');
+                        }
+                    }
+                    if (bk.backup_id !== backupId) {
+                        for (const refRev of [bk.before_revision, bk.after_revision]) {
+                            if (state.sqlite.hasRevision(refRev)) {
+                                const refStream = state.sqlite.exportStream(refRev).stream;
+                                if (refStream.schema_version !== '0.3' || refStream.projection_version !== PROJECTION_VERSION) {
+                                    ensureLegacyRevisionOnDisk(refRev, refStream);
+                                }
+                            }
+                        }
+                    }
+                }
+                flushDir(backupDir);
+                const exportedAudits = state.sqlite.exportAuditReceipts();
+                const auditsDir = safePath(path.join(dir, 'audits'));
+                if (exportedAudits.length > 0) {
+                    fs.mkdirSync(auditsDir, { recursive: true });
+                }
+                for (const a of exportedAudits) {
+                    const auditFile = safePath(path.join(auditsDir, `${a.token}.json`));
+                    const expectedReceipt = a.token === 'registration'
+                        ? {
+                            revision: a.revision,
+                            base_revision: a.base_revision,
+                            ...(a.request_digest !== null ? { request_digest: a.request_digest } : {}),
+                            authorization: a.authorization,
+                            recorded_at: a.recorded_at,
+                        }
+                        : {
+                            revision: a.revision,
+                            base_revision: a.base_revision,
+                            authorization: a.authorization,
+                            recorded_at: a.recorded_at,
+                            ...(a.request_id !== null ? { request_id: a.request_id, request_digest: a.request_digest } : {}),
+                        };
+                    if (!fs.existsSync(auditFile)) {
+                        this.atomicJSON(auditFile, expectedReceipt);
+                    }
+                    else {
+                        const existingReceipt = obj(readJSON(auditFile), 'audit');
+                        if (existingReceipt.revision !== a.revision ||
+                            (existingReceipt.request_id ?? null) !== a.request_id ||
+                            (existingReceipt.request_digest ?? null) !== a.request_digest) {
+                            fail('CORRUPT_STORE', `On-disk audit receipt ${a.token}.json differs from SQLite audit_log.`);
+                        }
+                    }
+                    if (a.token !== 'registration' && state.sqlite.hasRevision(a.revision)) {
+                        const auditStream = state.sqlite.exportStream(a.revision).stream;
+                        ensureLegacyRevisionOnDisk(a.revision, auditStream);
+                    }
+                }
+                if (fs.existsSync(auditsDir)) {
+                    for (const name of fs.readdirSync(auditsDir).sort()) {
+                        if (!name.endsWith('.json') || name === 'registration.json')
+                            continue;
+                        const onDisk = obj(readJSON(path.join(auditsDir, name)), 'audit');
+                        if (typeof onDisk.revision === 'string' && state.sqlite.hasRevision(onDisk.revision)) {
+                            const auditStream = state.sqlite.exportStream(onDisk.revision).stream;
+                            ensureLegacyRevisionOnDisk(onDisk.revision, auditStream);
+                        }
+                    }
+                    flushDir(auditsDir);
+                }
+                this.atomicJSON(path.join(dir, 'upgrade-pause.json'), envelope({ revision: b.before_revision, backup_id: backupId, authorization: r.authorization }));
+                this.switchRevision(projectId, b.before_revision);
+                if (fs.existsSync(state.sqlite.dbPath))
+                    fs.unlinkSync(state.sqlite.dbPath);
+                flushDir(dir);
+                return { revision: b.before_revision, changed: true, automatic_upgrade_paused: true };
+            }
+            this.atomicJSON(path.join(dir, 'upgrade-pause.json'), envelope({ revision: b.before_revision, backup_id: backupId, authorization: r.authorization }));
+            if (state.mode === 'sqlite') {
+                state.sqlite.switchCurrentRevisionInSqlite(b.before_revision, this.beforeCommit);
+            }
+            else {
+                this.switchRevision(projectId, b.before_revision);
+            }
             return { revision: b.before_revision, changed: true, automatic_upgrade_paused: true };
+        });
+    }
+    planCompact(projectId, request = {}) {
+        this.project(projectId);
+        const input = obj(request, 'compact plan');
+        fields(input, ['prune_legacy_layout'], [], 'compact plan');
+        if (input.prune_legacy_layout !== undefined && typeof input.prune_legacy_layout !== 'boolean') {
+            fail('INVALID_DATA', 'prune_legacy_layout must be boolean.');
+        }
+        const pruneLegacy = input.prune_legacy_layout === true;
+        const state = this.storageState(projectId);
+        if (state.mode !== 'sqlite') {
+            fail('UPGRADE_REQUIRED', 'Upgrade to the SQLite Memory projection before running compact-plan or compact.');
+        }
+        const info = state.sqlite.inspectCompaction(pruneLegacy);
+        const consequences = [];
+        if (info.legacyRollbackWindowOpen && pruneLegacy) {
+            consequences.push(`Removes on-disk legacy directory revisions/${info.protectedLegacyRevision} and legacy audits/*.json while the pre-write rollback window is open. Older <=0.5.0 CLIs cannot open this store directly unless rollback-upgrade is run in >=0.6.0 first to reconstruct revisions/ and audits/ from memory.db.`);
+        }
+        else if (info.legacyRollbackWindowOpen) {
+            consequences.push(`Retains on-disk legacy directory revisions/${info.protectedLegacyRevision} and legacy audits/*.json while the pre-write rollback window remains open; rollback-upgrade in >=0.6.0 also reconstructs any pruned historical audit revision snapshots before handing back to <=0.5.0.`);
+        }
+        const summary = {
+            project_id: projectId,
+            base_revision: info.currentRevision,
+            prune_legacy_layout: pruneLegacy,
+            lossless: true,
+            pinned_revisions: { total: info.pinnedRevisions.length, sample: info.pinnedRevisions.slice(0, 5) },
+            removable_db_revisions: info.removableDbRevisions.length,
+            unreferenced_blobs: info.unreferencedBlobCount,
+            legacy_rollback_window_open: info.legacyRollbackWindowOpen,
+            retained_legacy_revision: info.legacyRollbackWindowOpen && !pruneLegacy ? info.protectedLegacyRevision : null,
+            removable_legacy_revisions: info.removableLegacyRevisionDirs.length,
+            removable_legacy_audits: info.removableLegacyAuditFiles.length,
+            estimated_legacy_reclaim_bytes: info.estimatedLegacyBytes,
+            db_bytes_before: info.dbBytesBefore,
+            consequences,
+        };
+        return { ...summary, plan_id: hash(summary), memory_written: false };
+    }
+    compact(projectId, request) {
+        this.project(projectId);
+        const r = { ...obj(request, 'compact') };
+        fields(r, ['base_revision', 'plan_id', 'prune_legacy_layout', 'authorization'], ['base_revision', 'plan_id', 'authorization'], 'compact');
+        if (r.prune_legacy_layout !== undefined && typeof r.prune_legacy_layout !== 'boolean') {
+            fail('INVALID_DATA', 'prune_legacy_layout must be boolean.');
+        }
+        const pruneLegacy = r.prune_legacy_layout === true;
+        r.authorization = this.authorized(r.authorization, projectId, 'manage_project');
+        if (typeof r.plan_id !== 'string' || !REVISION.test(r.plan_id)) {
+            fail('STALE_PLAN', 'plan_id must be the SHA-256 from compact-plan.');
+        }
+        return this.locked(projectId, false, () => {
+            this.project(projectId);
+            this.recoverSqliteUnderLock(projectId);
+            const plan = this.planCompact(projectId, { prune_legacy_layout: pruneLegacy });
+            if (r.base_revision !== plan.base_revision)
+                this.revisionConflict(plan.base_revision);
+            if (r.plan_id !== plan.plan_id)
+                fail('STALE_PLAN', 'Store state or compaction options changed since preview; run compact-plan again.');
+            const result = this.sqliteStore(projectId).executeCompaction(pruneLegacy, this.beforeCommit);
+            return { project_id: projectId, ...result, lossless: true };
         });
     }
     changeData(projectId, request) {
@@ -1411,6 +2051,9 @@ export class Store {
                 if (field in c)
                     fail('INVALID_DATA', `${field} is generated by change-prepare, not accepted in change.`);
             const { operation: _operation, ...payload } = c;
+            if (operation === 'record_question' && payload.question && typeof payload.question === 'object' && !Array.isArray(payload.question) && !('project_id' in payload.question)) {
+                payload.question = { ...payload.question, project_id: projectId };
+            }
             event = { ...payload, ...common, type: operation };
         }
         const candidate = { ...current.stream, events: [...current.stream.events, event] };
@@ -1485,12 +2128,62 @@ export class Store {
         const key = hash({ projectId, revision: snapshot.revision, feature, module, kind: input.kind ?? null, requirement_key: input.requirement_key ?? null });
         return this.lifecyclePage(items, { project_id: projectId, revision: snapshot.revision, feature_id: feature, module_id: module, reads: snapshot.reads }, input, key);
     }
+    buildSqliteSnapshotHandle(project, dir, sqlite, revision, manifest, modulesMap, reads) {
+        if (!['0.1', '0.2', '0.3'].includes(manifest.schema_version))
+            fail('UNSUPPORTED_SCHEMA', 'Unsupported Memory schema; use a compatible CLI or a reviewed migration. No files were modified.');
+        if (manifest.schema_version !== '0.1' && !READABLE_PROJECTIONS.includes(manifest.projection_version ?? ''))
+            fail('UNSUPPORTED_PROJECTION', 'Run upgrade-plan / upgrade for the supported projection rebuild.');
+        if (manifest.minimum_cli_version && compareVersions(CLI_VERSION, manifest.minimum_cli_version) < 0)
+            fail('CLI_TOO_OLD', 'Memory requires a newer CLI.');
+        if (manifest.project_id !== project.id)
+            fail('CORRUPT_STORE', 'Manifest project mismatch.');
+        let selected;
+        let cached;
+        const readModule = (featureId, moduleId) => {
+            validId(featureId, 'feature ID');
+            validId(moduleId, 'module ID');
+            const key = moduleKey(featureId, moduleId);
+            if (!manifest.features.some(f => f.id === featureId && f.modules.some(m => m.id === moduleId)))
+                fail('INVALID_SCOPE', 'Requested Module does not exist in this snapshot.');
+            if (selected && selected !== key)
+                fail('MODULE_READ_LIMIT', 'A Context snapshot may expand at most one Module.');
+            if (cached)
+                return cached;
+            const csum = modulesMap[key];
+            if (!csum)
+                fail('CORRUPT_STORE', 'Missing Module in SQLite snapshot.');
+            reads.push(path.join(dir, 'revisions', revision, 'modules', featureId, `${moduleId}.json`));
+            cached = sqlite.readPinnedModule(revision, key, csum);
+            if (cached.feature_id !== featureId || cached.module_id !== moduleId)
+                fail('CORRUPT_STORE', 'Module scope mismatch.');
+            selected = key;
+            return cached;
+        };
+        return { project, revision, manifest, reads, readModule };
+    }
     queryIndex(projectId, name) {
+        const project = this.project(projectId);
+        const dir = this.projectDir(projectId);
+        const state = this.storageState(projectId);
+        if (state.mode === 'sqlite') {
+            const { revision, manifest, modulesMap, data } = state.sqlite.queryDerivedIndex(name);
+            const reads = [
+                path.join(dir, 'binding.json'),
+                path.join(dir, 'CURRENT'),
+                path.join(dir, 'revisions', revision, 'manifest.json'),
+            ];
+            const snapshot = this.buildSqliteSnapshotHandle(project, dir, state.sqlite, revision, manifest, modulesMap, reads);
+            const projection = manifest.projection_version;
+            if (name === 'cr_statuses' ? !supportsCrStatuses(projection) : !supportsContinuityCommands(projection))
+                fail('UPGRADE_REQUIRED', name === 'cr_statuses' ? 'Upgrade to the current projection before using CR status filters.' : 'Upgrade Memory before reading this index.');
+            reads.push(path.join(dir, 'revisions', revision, `${name}.json`));
+            return { snapshot, data };
+        }
         const snapshot = this.snapshot(projectId);
         const projection = snapshot.manifest?.projection_version;
-        if (name === 'cr_statuses' ? projection !== PROJECTION_VERSION : !supportsContinuityCommands(projection))
+        if (name === 'cr_statuses' ? !supportsCrStatuses(projection) : !supportsContinuityCommands(projection))
             fail('UPGRADE_REQUIRED', name === 'cr_statuses' ? 'Upgrade to the current projection before using CR status filters.' : 'Upgrade Memory before reading this index.');
-        const file = path.join(this.projectDir(projectId), 'revisions', snapshot.revision, `${name}.json`);
+        const file = path.join(dir, 'revisions', snapshot.revision, `${name}.json`);
         snapshot.reads.push(file);
         return { snapshot, data: readEnvelope(file) };
     }
@@ -1537,14 +2230,53 @@ export class Store {
             fail('CORRUPT_STORE', 'Overview project or schema mismatch.');
         return queryOverview(index, snapshot.revision, input, snapshot.reads);
     }
-    memoryReader(projectId) {
+    memoryReader(projectId, includeContinuity = false) {
+        const project = this.project(projectId);
+        const dir = this.projectDir(projectId);
+        const state = this.storageState(projectId);
+        if (state.mode === 'sqlite') {
+            const pinned = state.sqlite.pinnedMemoryReader(includeContinuity);
+            const reads = [
+                path.join(dir, 'binding.json'),
+                path.join(dir, 'CURRENT'),
+                path.join(dir, 'revisions', pinned.revision, 'manifest.json'),
+            ];
+            const snapshot = this.buildSqliteSnapshotHandle(project, dir, state.sqlite, pinned.revision, pinned.manifest, pinned.modulesMap, reads);
+            if (!supportsContinuityCommands(pinned.manifest.projection_version))
+                fail('UPGRADE_REQUIRED', 'Upgrade Memory before reading this index.');
+            reads.push(path.join(dir, 'revisions', pinned.revision, 'discovery.json'));
+            const index = pinned.index;
+            if (index.project_id !== projectId || index.schema_version !== '0.1' || !Array.isArray(index.rows))
+                fail('CORRUPT_STORE', 'Invalid discovery index.');
+            if (includeContinuity) {
+                reads.push(path.join(dir, 'revisions', pinned.revision, 'continuity.json'));
+            }
+            const read = (id) => {
+                validId(id, 'record_id');
+                const row = index.rows.find(r => r.id === id);
+                if (!row)
+                    fail('RECORD_NOT_FOUND', `No current record ${id}.`);
+                reads.push(path.join(dir, 'revisions', pinned.revision, 'records', `${id}.json`));
+                const record = pinned.readRecord(id);
+                if (record.id !== id || record.version !== row.version || record.kind !== row.kind || record.lifecycle !== row.lifecycle)
+                    fail('CORRUPT_STORE', 'Current record and discovery index differ.');
+                return record;
+            };
+            return { snapshot, index, continuity: pinned.continuity, read };
+        }
         const { snapshot, data } = this.queryIndex(projectId, 'discovery'), index = data;
         if (index.project_id !== projectId || index.schema_version !== '0.1' || !Array.isArray(index.rows))
             fail('CORRUPT_STORE', 'Invalid discovery index.');
+        let continuity;
+        if (includeContinuity) {
+            const file = path.join(dir, 'revisions', snapshot.revision, 'continuity.json');
+            continuity = readEnvelope(file);
+            snapshot.reads.push(file);
+        }
         const read = (id) => { validId(id, 'record_id'); const row = index.rows.find(r => r.id === id); if (!row)
-            fail('RECORD_NOT_FOUND', `No current record ${id}.`); const file = path.join(this.projectDir(projectId), 'revisions', snapshot.revision, 'records', `${id}.json`); snapshot.reads.push(file); const record = readEnvelope(file); if (record.id !== id || record.version !== row.version || record.kind !== row.kind || record.lifecycle !== row.lifecycle)
+            fail('RECORD_NOT_FOUND', `No current record ${id}.`); const file = path.join(dir, 'revisions', snapshot.revision, 'records', `${id}.json`); snapshot.reads.push(file); const record = readEnvelope(file); if (record.id !== id || record.version !== row.version || record.kind !== row.kind || record.lifecycle !== row.lifecycle)
             fail('CORRUPT_STORE', 'Current record and discovery index differ.'); return record; };
-        return { snapshot, index, read };
+        return { snapshot, index, continuity, read };
     }
     discover(projectId, input) { const { snapshot, index } = this.memoryReader(projectId); return discoverMemory(index, snapshot.revision, input, snapshot.reads); }
     records(projectId, request) {
@@ -1573,18 +2305,15 @@ export class Store {
         fields(input, ['status', 'cursor', 'max_bytes'], [], 'tasks');
         if (input.status !== undefined)
             member(input.status, ['active', 'paused', 'completed', 'all'], 'status');
-        const { snapshot, index } = this.memoryReader(projectId);
-        const file = path.join(this.projectDir(projectId), 'revisions', snapshot.revision, 'continuity.json');
-        const continuity = readEnvelope(file);
-        snapshot.reads.push(file);
+        const { snapshot, index, continuity } = this.memoryReader(projectId, true);
+        if (!continuity || continuity.project_id !== projectId || continuity.schema_version !== '0.1')
+            fail('CORRUPT_STORE', 'Invalid continuity index.');
         const rows = index.rows.filter(r => r.kind === 'task' && r.lifecycle === 'active' && (input.status === 'all' || (input.status ? r.status === input.status : r.status !== 'completed'))).map(candidate);
         return boundedPage(rows, { schema_version: '0.1', project_id: projectId, revision: snapshot.revision, active_task_id: continuity.active_task_id, reads: snapshot.reads }, input, hash({ revision: snapshot.revision, status: input.status ?? 'unfinished' }));
     }
     resume(projectId, input) {
-        const { snapshot, index, read } = this.memoryReader(projectId), file = path.join(this.projectDir(projectId), 'revisions', snapshot.revision, 'continuity.json');
-        snapshot.reads.push(file);
-        const continuity = readEnvelope(file);
-        if (continuity.project_id !== projectId || continuity.schema_version !== '0.1')
+        const { snapshot, index, continuity, read } = this.memoryReader(projectId, true);
+        if (!continuity || continuity.project_id !== projectId || continuity.schema_version !== '0.1')
             fail('CORRUPT_STORE', 'Invalid continuity index.');
         return resumeMemory(input, { project_id: projectId, revision: snapshot.revision, workspace: snapshot.project.workspace, manifest: snapshot.manifest, index, continuity, read, reads: snapshot.reads });
     }
@@ -1608,7 +2337,33 @@ export class Store {
             const change = structuredClone(obj(value, 'change'));
             if (['id', 'recorded_at', 'at'].some(k => k in change))
                 fail('INVALID_DATA', 'prepare generates event IDs and recorded_at; supply actual observed/effective dates inside records only.');
+            if (!('type' in change) && 'operation' in change) {
+                atField('type', () => fail('INVALID_DATA', `prepare changes require "type" (not change-plan's "operation"; e.g. use "type": ${JSON.stringify(change.operation)}).`));
+            }
+            if (change.type === 'revise_requirement' || change.type === 'amend_routing') {
+                atField('type', () => fail('INVALID_EVENT', `Use change-plan and change-prepare for ${String(change.type)}, then append the prepared file.`));
+            }
             source(change.source_ref, 'change.source_ref');
+            if (change.type === 'record_state' && change.state && typeof change.state === 'object' && !Array.isArray(change.state)) {
+                const st = change.state;
+                if ('summary' in st) {
+                    if (!('fact' in st)) {
+                        st.fact = st.summary;
+                        delete st.summary;
+                    }
+                    else if (st.fact === st.summary) {
+                        delete st.summary;
+                    }
+                    else {
+                        atField('state.summary', () => fail('INVALID_DATA', 'Conflicting state.fact and state.summary; supply fact only (or identical text).'));
+                    }
+                }
+            }
+            if (change.type === 'record_question' && change.question && typeof change.question === 'object' && !Array.isArray(change.question)) {
+                const q = change.question;
+                if (!('project_id' in q))
+                    q.project_id = projectId;
+            }
             pinDefaultStatusTemplate(change);
             for (const key of ['knowledge', 'decision', 'task'])
                 if (change[key] && 'code_refs' in obj(change[key], key)) {
@@ -1671,8 +2426,8 @@ export class Store {
             throw error;
         }
         const kinds = { record_requirement_time: 'requirements', correct_requirement_time: 'requirements', amend_requirement_routing: 'requirements', retire_code_pointer: 'pointers', record_requirement: 'requirements', replace_requirement: 'requirements', record_state: 'states', put_scoped_decision: 'decisions', record_decision: 'decisions', record_question: 'questions', transition_question: 'questions', put_knowledge: 'knowledge', record_code_pointer: 'pointers', set_cr_status: 'cr_statuses', configure_cr_status_set: 'cr_statuses' };
-        const prior = current.stream ? compile(current.stream).compiled.current_records ?? [] : [];
-        const changed = new Set(events.map(e => e.type === 'retire_memory' ? { knowledge: 'knowledge', scoped_decision: 'decisions' }[prior.find(r => r.id === e.record_id)?.kind ?? ''] : kinds[e.type]).filter(Boolean));
+        const priorRows = current.stream && events.some(e => e.type === 'retire_memory') ? this.memoryReader(projectId).index.rows : [];
+        const changed = new Set(events.map(e => e.type === 'retire_memory' ? { knowledge: 'knowledge', scoped_decision: 'decisions' }[priorRows.find(r => r.id === e.record_id)?.kind ?? ''] : kinds[e.type]).filter(Boolean));
         for (const e of events)
             if (e.type === 'put_task')
                 for (const [category, review] of Object.entries(e.task.capture)) {
@@ -1819,6 +2574,7 @@ export class Store {
         fields(r, ['change', 'plan_id', 'authorization'], ['change', 'plan_id', 'authorization'], 'project apply');
         r.authorization = this.authorized(r.authorization, projectId, 'manage_project');
         return this.locked(projectId, true, () => {
+            this.recoverSqliteUnderLock(projectId);
             const plan = this.planProject(projectId, r.change);
             if (plan.plan_id !== r.plan_id)
                 fail('STALE_PLAN', 'Registry, binding or Memory changed since preview; run project-plan again.');
@@ -1865,7 +2621,7 @@ export class Store {
                     missing.push(id);
             }
         }
-        const result = { project: snapshot.project, revision: snapshot.revision, compatibility: { memory_schema: snapshot.manifest?.schema_version ?? null, supported: ['0.1', '0.2', '0.3'], migration_required: !!snapshot.manifest && (snapshot.manifest.schema_version !== '0.3' || !supportsContinuityCommands(snapshot.manifest.projection_version) || !snapshot.manifest.legacy_write_guard) }, records, missing, reads: snapshot.reads };
+        const result = { project: snapshot.project, revision: snapshot.revision, compatibility: { memory_schema: snapshot.manifest?.schema_version ?? null, supported: ['0.1', '0.2', '0.3'], migration_required: !!snapshot.manifest && (snapshot.manifest.schema_version !== '0.3' || !supportsContinuityCommands(snapshot.manifest.projection_version) || !snapshot.manifest.legacy_write_guard || (snapshot.manifest.projection_version !== PRE_STATUS_PROJECTION && snapshot.manifest.projection_version !== PROJECTION_VERSION)) }, records, missing, reads: snapshot.reads };
         if (Buffer.byteLength(JSON.stringify(result), 'utf8') > budget)
             fail('BUDGET_TOO_SMALL', 'Current record inspection exceeds max_bytes; narrow IDs or increase budget. No history was read.');
         return result;
@@ -1884,21 +2640,42 @@ export class Store {
         const budget = input.max_bytes ?? 16000;
         if (!Number.isSafeInteger(budget) || budget < 512 || budget > 65536)
             fail('INVALID_BUDGET', 'History max_bytes must be an integer between 512 and 65536.');
-        const revision = this.current(projectId);
-        if (!revision)
+        const state = this.storageState(projectId);
+        if (state.mode === 'empty')
             fail('NO_MEMORY', 'No committed Memory is available.');
+        let revision;
+        let sqliteEntries;
+        if (state.mode === 'sqlite') {
+            const pinned = state.sqlite.readPinnedHistory(requested);
+            revision = pinned.revision;
+            sqliteEntries = pinned.entries;
+        }
+        else {
+            revision = state.revision;
+        }
         const records = requested.map(id => ({ id, versions: [], truncated: false, omitted_versions: 0 }));
         const result = { revision, records, bytes: 0, budget_bytes: budget };
         const fits = () => Buffer.byteLength(JSON.stringify(result), 'utf8') + 32 <= budget;
         for (const entry of records) {
             const id = entry.id;
-            const target = path.join(this.projectDir(projectId), 'revisions', revision, 'history', `${id}.json`);
-            safePath(target);
-            if (!fs.existsSync(target)) {
-                entry.missing = true;
-                continue;
+            let versions;
+            if (sqliteEntries) {
+                const found = sqliteEntries.get(id);
+                if (!found) {
+                    entry.missing = true;
+                    continue;
+                }
+                versions = found;
             }
-            const versions = readEnvelope(target);
+            else {
+                const target = path.join(this.projectDir(projectId), 'revisions', revision, 'history', `${id}.json`);
+                safePath(target);
+                if (!fs.existsSync(target)) {
+                    entry.missing = true;
+                    continue;
+                }
+                versions = readEnvelope(target);
+            }
             for (let i = versions.length - 1; i >= 0; i--) {
                 const version = structuredClone(versions[i]);
                 entry.versions.unshift(version);

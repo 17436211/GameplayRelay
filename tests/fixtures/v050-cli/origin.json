@@ -1,0 +1,27 @@
+{
+  "source_commit": "4b203546810b5eace6893adec8061e1f22ee7314",
+  "sha256": {
+    "builder.js": "6965c7b59da5b364c1b4032dba2f7ce95b60c14961041243b9aaf4bfd8bbc47c",
+    "cli.js": "396a62b7d39e8f8d966892f20a0781942231b825263098513d98d9d782cbadec",
+    "code-baseline.js": "8a330cf8f23434982ef231de18606346d95b0cb8c37a75505dca23fe018a9fdb",
+    "continuity-model.js": "35495ac95805c105e460fada8bc2c5cfd11817c1bf6e927a4e6e5ed9e430c469",
+    "continuity.js": "a892b6c4dc2fa66e75fb8af93d7a5bc6dadf4b37fbb7cab0d11f3113ad0e3eb4",
+    "cr-status.js": "ee77a6110900c05c6c852201907af1749e952e901bd0786f6c6a9583fe17e12c",
+    "data.js": "ec90e39a1e1570fd2fd8d942a02ae522cae1c39ede47d4fa1a43d106bd0c9eb2",
+    "discovery.js": "fc69ec4c2866a3cad7cfbf63e7d0324abaa222739ebf84390e4d19608fbb3f74",
+    "evidence.js": "7aefda94bb6a10a88d781b3895beb1c1a048e71df5fef2e5d22f349a383c3e23",
+    "importer.js": "6acfd6d5387bc00a9f8873fb746b3b626390927c0c316b4f483740fba49990c0",
+    "lifecycle.js": "0004512b0c6058f6573decab86bffb8e254047d20367ac712c5040d0965e3089",
+    "limits.js": "b24eb7b30b470e74d037301a58ec352b39ca113dfe46bf45b72fa5997d651ab5",
+    "model.js": "8c76d5246b9f8ebb63be612989d800abd72aa0fa251bf4cea66faa84cdd9d6d1",
+    "overview.js": "41fbe1870aafd0e4af0a46152003aa82321c6720797cd59d9d9ac1b38b2a07f2",
+    "questions.js": "dff02a211330225509074da04e51e3dad1768163d355109d93030514082b8600",
+    "resume.js": "47190fa277fcb0cce500b2021941cddc7d6a11adeac6e322c87ea380f099edb6",
+    "session-review.js": "3880e9c289f0142317b3efa99629fa6893617847c5f561834c650fcfdc252552",
+    "session-source.js": "3b51f2ce599b19dacb3b9d7e5815e7b9672c2d52ab7154361042df011235b116",
+    "store.js": "4615ecba5df0b3a83f705012caeb795bc325258fa9e9acc942b857ea6baca113",
+    "version.js": "bd7f224a470e11fa307c281eb8fe02c1cf20f47ded0e1a922639805e64b2f850"
+  },
+  "synthetic_only": true,
+  "sanitized_fixture": true
+}

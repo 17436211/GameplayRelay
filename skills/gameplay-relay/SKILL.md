@@ -34,11 +34,11 @@ description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前任�
 
 每次更新都检查本轮涉及的 CR 状态。用 `overview --feature ID --status-mode definitions` 读取玩法当前状态集，用 `overview --requirement-key KEY` 核对当前版本和已存状态。根据用户指定或本轮有依据的进展提交 `set_cr_status`，写状态 ID、原因及具体未完成项。有新缺口时即使状态 ID 相同也要更新。需求调整配置后核对新版本再写。无法确认时使用玩法定义中的待核对状态或保留未设置，在 capture.cr_statuses 标记 incomplete 并说明缺口。无需逐条检查未涉及的 CR。
 
-将 `set_cr_status` 和本轮其他记忆一起 prepare / append。回执分别说明 CR 状态变化、仍缺的实现和验证结果。若 CR 状态尚未启用，先用 `ensure-ready --cr-statuses` 检查。仍在 memory-0.4.1 时可用兼容的六项 capture 保存其余事实，并在回执说明 CR 状态未入库。更早投影沿用各自的升级流程。状态配置和完整写入格式见 [references/cr-status.md](references/cr-status.md)。
+将 `set_cr_status` 和本轮其他记忆一起 prepare / append。回执分别说明 CR 状态变化、仍缺的实现和验证结果。首次接入或从旧版文件快照库（`<= memory-0.5.0`）升级到单文件 SQLite 投影（`memory-0.6.0`）时，用 `ensure-ready`（配合有效自动策略）或 `upgrade-plan` / `upgrade`。升级完成后若需回收历史散落修订目录的磁盘空间，先用 `compact-plan` 预览无损回收范围与回滚窗口影响，经 `manage_project` 授权后执行 `compact`。状态配置和完整写入格式见 [references/cr-status.md](references/cr-status.md)。
 
 所有授权入口均可省略 authorization.user_text，由工具按当前 source_ref.quote 逐字补齐（含直接 write/append、升级与项目管理）；action、project_id 和真实来源仍必填。promote 顶层 review.user_text 是独立的候选批准，仍须填写。不得改写授权原话，若显式填写两处仍须一致。字段校验错误先读 details.field / record_id 定位，不反复猜测整批输入。文件级 code_refs 在 prepare 中用 scope=file 且不填 symbol，工具保存为明确的 @file 标记，不冒充函数名。替代旧 record_decision 可用 put_scoped_decision.supersedes 指向旧 ID，一次提交退役旧决定并记录新决定。
 
-优先用通用 `prepare --out` 生成一次完整 append 请求，再 append 原文件；prepare 自动填写事件 ID 和 recorded_at，可读取指定代码文件生成真实基线，不填造业务生效/观察/验证时间。一批内先保存被引用记录再存 task，第一次选择任务单独附 select_task。更新任务与知识要带从 records 得到的 expected_version。用户不需要手写事件。写入回执汇报各类新增/更新、未完整项与当前任务；不把“已写入”表述成“所有未来问法都能命中”。仅在明确授权范围内写真实 Memory。
+优先用通用 `prepare --out` 生成一次完整 append 请求，再 append 原文件；prepare 自动填写事件 ID 和 recorded_at，可读取指定代码文件生成真实基线，不填造业务生效/观察/验证时间。注意输入字段差异：`prepare` 的 `changes[]` 统一用顶层 `"type"`（不用 `change-plan` 的 `"operation"`）；`record_state` 规范字段为 `state.fact`（`resume` 输出为省字节将相同的 `fact` 折叠到外层 `summary`，`prepare` 现已兼容把 `state.summary` 自动转为 `state.fact`）；新增待确认问题用 `type: "record_question"`（`question.project_id` 可省略自动补齐，但**必须使用全新问题 ID**）；**关闭（`resolved`）、撤回（`dismissed`）或重开（`open`）已有问题必须用 `type: "transition_question"`**（不能对已有 ID 再次调 `record_question`，若问题措辞改变应先 `transition_question` 置为 `dismissed` 再新建 ID）。一批内先保存被引用记录再存 task，第一次选择任务单独附 select_task。更新任务与知识要带从 records 得到的 expected_version。用户不需要手写事件。写入回执汇报各类新增/更新、未完整项与当前任务；不把“已写入”表述成“所有未来问法都能命中”。仅在明确授权范围内写真实 Memory。
 
 恢复、完整更新、新类型的准确字段与例子见 [references/continuity.md](references/continuity.md)。旧命令与迁移仍见 [references/cli.md](references/cli.md)。
 
@@ -113,6 +113,6 @@ Context.lifecycle 是既有实现、共同关联和引用的复核摘要。total
 
 待确认口径使用独立事项，不混入 verification_status 或冒充验收结论。用 questions 查看相关 open / attention 摘要及来源，Context.questions 提供总数、阻塞数和续查 query。总数大于 shown 时按本轮需要分页；不得因内联未展示而忽略阻塞。关闭前逐项核对原问题；只有部分确认时保持 open，或拆出仍未确认的事项，不以关闭理由中的备注代替保留未决项。仅相关 open 事项阻塞明确的 edit/verify，分析或方案可继续；事项调整配置后需复核，不能自动关单。
 
-有本项目此类写入授权时，经 change-plan、change-prepare --out、append 新增事项或关闭/撤回/重开；字段与完整例子见 references/cli.md 的“v0.3.1 第二批”。系统填写 recorded_at，提出来源、解决依据必须真实。关闭本身不改变需求、不产生 passed；若口径改变需求，走 revise_requirement，保留事项提出时版本并核对 current_version_id。旧 State 正文里的不确定项只能经审阅转为事项，不自动推断已解决。
+有本项目此类写入授权时，可在 `prepare` 批次中直接提交 `record_question`（仅限新 ID）或 `transition_question`（关闭 `resolved` / 撤回 `dismissed` / 重开 `open` 已有问题 ID），也可经 `change-plan`、`change-prepare --out`、`append` 单独提交；字段与完整例子见 [references/continuity.md](references/continuity.md) 与 [references/cli.md](references/cli.md)。系统填写 recorded_at，提出来源、解决依据必须真实。关闭本身不改变需求、不产生 passed；若口径改变需求，走 revise_requirement，保留事项提出时版本并核对 current_version_id。旧 State 正文里的不确定项只能经审阅转为事项，不自动推断已解决。
 
 验证盘点返回 as_of 和修订号，证据过期按该时间解释。CR 状态筛选使用当前修订。翻页沿用返回游标，写入后重新开始查询。上级待确认事项会作用于子范围，计数不可直接相加为完成百分比。

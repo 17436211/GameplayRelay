@@ -12,7 +12,7 @@ const excerpt=(s:string)=>({excerpt:[...s].slice(0,240).join(''),excerpt_truncat
 export const questionSummary=(q:QuestionRecord):QuestionSummary=>{const{text:body,resolution,...rest}=q;return {...rest,source_ref:locator(q.source_ref),...excerpt(body),...(resolution?{resolution:{...excerpt(resolution.reason),source_ref:locator(resolution.source_ref)}}:{})};};
 export function relevantQuestion(q:Pick<QuestionRecord,'feature_id'|'module_id'|'requirement_key'>,feature:string,module:string,key?:string){return(q.feature_id===null||q.feature_id===feature)&&(q.module_id===null||q.module_id===module)&&(q.requirement_key===null||q.requirement_key===key);}
 export class Questions{
-  readonly lifecycle:Lifecycle; readonly records=new Map<string,QuestionRecord>();
+  readonly lifecycle:Lifecycle; readonly records=new Map<string,QuestionRecord>(); readonly lowerIds=new Set<string>();
   constructor(lifecycle:Lifecycle){this.lifecycle=lifecycle;}
   handle(e:Record<string,unknown>,features:FeatureDefinition[]):boolean{
     if(!['record_question','transition_question'].includes(e.type as string))return false;
@@ -27,7 +27,8 @@ export class Questions{
       if((raw.requirement_key===null)!==(raw.requirement_version_id===null))fail('INVALID_REFERENCE','Question key and version must both be specified or both null.');
       if(raw.requirement_key!==null){const r=this.lifecycle.requireCurrent(raw.requirement_version_id);if(r.requirement_key!==raw.requirement_key||r.feature_id!==raw.feature_id||r.module_id!==raw.module_id)fail('INVALID_REFERENCE','Question scope and current requirement identity differ.');}
       if(!Array.isArray(raw.blocks_actions)||raw.blocks_actions.some(a=>!['edit','verify'].includes(a))||new Set(raw.blocks_actions).size!==raw.blocks_actions.length)fail('INVALID_DATA','blocks_actions accepts distinct edit/verify values.');
-      if([...this.lifecycle.input.history.keys()].some(k=>k.toLowerCase()===(raw.id as string).toLowerCase()))fail('DUPLICATE_ID','Question ID belongs to an existing record.');
+      if(this.lowerIds.has((raw.id as string).toLowerCase()))fail('DUPLICATE_ID',`Question ID ${raw.id} already exists. Use transition_question to resolve, dismiss, or reopen an existing question; to revise question wording, dismiss the old question and record a new ID.`);
+      if(this.lifecycle.hasHistoryIdCaseInsensitive(raw.id as string))fail('DUPLICATE_ID','Question ID belongs to an existing record.');
       if(this.records.size>=2000)fail('QUESTION_CAPACITY','At most 2000 question records per project.');
       q={...raw as unknown as QuestionDraft,status:'open',created_at:e.recorded_at as string,updated_at:e.recorded_at as string,latest_event_id:e.id as string,reviewed_version_id:raw.requirement_version_id as string|null,current_version_id:raw.requirement_version_id as string|null,version_changed:false};
     }else{
@@ -38,8 +39,8 @@ export class Questions{
       if(e.current_version_id!==current)fail('STALE_QUESTION','A transition must acknowledge the current linked version (or null for unlinked questions).');
       q={...old,status:e.status as QuestionRecord['status'],updated_at:e.recorded_at as string,latest_event_id:e.id as string,reviewed_version_id:current,current_version_id:current,version_changed:false,resolution:{reason:e.reason as string,source_ref:e.source_ref as SourceRef}};
     }
-    this.records.set(q.id,q);const history=this.lifecycle.input.history.get(q.id)??[];
-    history.push({event_id:e.id as string,at:e.recorded_at as string,type:'question',lifecycle:q.status,source_ref:e.source_ref as SourceRef,record:structuredClone(q)});this.lifecycle.input.history.set(q.id,history);return true;
+    this.records.set(q.id,q);this.lowerIds.add(q.id.toLowerCase());const history=this.lifecycle.input.history.get(q.id)??[];
+    history.push({event_id:e.id as string,at:e.recorded_at as string,type:'question',lifecycle:q.status,source_ref:e.source_ref as SourceRef,record:structuredClone(q)});this.lifecycle.input.history.set(q.id,history);this.lifecycle.input.historyLowerIds.add(q.id.toLowerCase());return true;
   }
   project(manifest:Manifest,modules:Record<string,ModuleMemory>){
     manifest.scope_questions=[];for(const m of Object.values(modules))m.questions=[];

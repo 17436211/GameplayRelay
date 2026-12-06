@@ -1,0 +1,1715 @@
+import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { canonical, hash } from './data.ts';
+import { FILE_BYTES } from './limits.ts';
+import { RelayError, moduleKey } from './model.ts';
+import type { Compiled, Event, Manifest, ModuleMemory, SourceRef, Stream } from './model.ts';
+import type { ContinuityIndex, CurrentRecord, DiscoveryIndex } from './continuity-model.ts';
+
+export const SQLITE_DB_FILE = 'memory.db';
+export const DERIVED_INDEXES = ['questions', 'overview', 'discovery', 'continuity', 'cr_statuses'] as const;
+export type DerivedIndexName = typeof DERIVED_INDEXES[number];
+
+const REVISION = /^[a-f0-9]{64}$/;
+const CHECKPOINT_INTERVAL = 64;
+
+export type SqliteHistoryVersion = {
+  event_id: string;
+  at: string;
+  type: string;
+  lifecycle: string;
+  source_ref: SourceRef;
+  record: unknown;
+  replaced_by?: string;
+  change_reason?: string;
+  time_correction?: {
+    replaces_time_event_id: string;
+    expected_effective_at: string;
+    effective_at: string | null;
+    reason: string;
+  };
+};
+
+export type CompiledSnapshot = {
+  stream: Stream;
+  compiled: Compiled;
+  history: Map<string, SqliteHistoryVersion[]>;
+};
+
+export type AuditImportRow = {
+  token: string;
+  request_id: string | null;
+  request_digest: string | null;
+  revision: string;
+  base_revision: string | null;
+  committed: 0 | 1;
+  recorded_at: string;
+  authorization: unknown;
+};
+
+export type BackupImportRow = {
+  backup_id: string;
+  kind: string;
+  before_revision: string;
+  after_revision: string;
+  payload: Record<string, unknown>;
+};
+
+export type StageRevisionItem =
+  | { kind?: 'full'; compiled: CompiledSnapshot; parentRevision: string | null; prefixVerified?: boolean }
+  | { kind: 'stream_only'; stream: Stream; parentRevision: string | null; prefixVerified?: boolean };
+
+type RevisionRow = {
+  revision: string;
+  parent_revision: string | null;
+  chain_depth: number;
+  schema_version: string;
+  projection_version: string | null;
+  event_count: number;
+  stream_bytes: number;
+  delta_events_checksum: string;
+  base_events_checksum: string | null;
+  manifest_checksum: string;
+  derived_map_json: string;
+  modules_map_json: string;
+  records_map_checksum: string;
+  history_map_checksum: string;
+  created_at: string;
+};
+
+type AuditRow = {
+  token: string;
+  request_id: string | null;
+  request_digest: string | null;
+  revision: string;
+  base_revision: string | null;
+  committed: number;
+  recorded_at: string;
+  authorization_json: string;
+};
+
+type BackupRow = {
+  backup_id: string;
+  kind: string;
+  before_revision: string;
+  after_revision: string;
+  checksum: string;
+  payload_json: string;
+};
+
+function fail(code: string, message: string, details?: Record<string, unknown>): never {
+  throw new RelayError(code, message, details);
+}
+
+export function encodeCanonical(value: unknown): { json: string; checksum: string; bytes: number } {
+  const json = canonical(value);
+  const bytes = Buffer.byteLength(json, 'utf8');
+  if (bytes > FILE_BYTES) {
+    fail('STORAGE_TOO_LARGE', `Stored JSON exceeds ${FILE_BYTES} bytes including envelope and newline; CURRENT was not switched.`);
+  }
+  const checksum = createHash('sha256').update(json).digest('hex');
+  return { json, checksum, bytes };
+}
+
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS store_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS blobs (
+  checksum TEXT PRIMARY KEY,
+  payload_json TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS revisions (
+  revision TEXT PRIMARY KEY,
+  parent_revision TEXT,
+  chain_depth INTEGER NOT NULL,
+  schema_version TEXT NOT NULL,
+  projection_version TEXT,
+  event_count INTEGER NOT NULL,
+  stream_bytes INTEGER NOT NULL,
+  delta_events_checksum TEXT NOT NULL,
+  base_events_checksum TEXT,
+  manifest_checksum TEXT NOT NULL,
+  derived_map_json TEXT NOT NULL,
+  modules_map_json TEXT NOT NULL,
+  records_map_checksum TEXT NOT NULL,
+  history_map_checksum TEXT NOT NULL,
+  created_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  token TEXT PRIMARY KEY,
+  request_id TEXT,
+  request_digest TEXT,
+  revision TEXT NOT NULL,
+  base_revision TEXT,
+  committed INTEGER NOT NULL,
+  recorded_at TEXT NOT NULL,
+  authorization_json TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_audit_request_id ON audit_log(request_id);
+
+CREATE TABLE IF NOT EXISTS backups (
+  backup_id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  before_revision TEXT NOT NULL,
+  after_revision TEXT NOT NULL,
+  checksum TEXT NOT NULL,
+  payload_json TEXT NOT NULL
+) STRICT;
+`;
+
+export class SqliteProjectStore {
+  readonly projectDir: string;
+  readonly projectId: string;
+  private readonly checkSafePath: (target: string) => string;
+  private readonly compileFn: (stream: unknown) => CompiledSnapshot;
+
+  constructor(
+    projectDir: string,
+    projectId: string,
+    checkSafePath: (target: string) => string,
+    compileFn: (stream: unknown) => CompiledSnapshot,
+  ) {
+    this.projectDir = projectDir;
+    this.projectId = projectId;
+    this.checkSafePath = checkSafePath;
+    this.compileFn = compileFn;
+  }
+
+  get dbPath(): string {
+    const dbFile = path.join(this.projectDir, SQLITE_DB_FILE);
+    try {
+      if (fs.lstatSync(dbFile).isSymbolicLink()) {
+        fail('UNSAFE_PATH', `Symbolic links and junctions are not allowed in storage paths: ${dbFile}`);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    return dbFile;
+  }
+
+  private ensureSafeDbFiles(dbFile: string): void {
+    if (path.dirname(dbFile) === this.projectDir) {
+      try {
+        if (fs.lstatSync(this.projectDir).isSymbolicLink()) {
+          fail('UNSAFE_PATH', `Symbolic links and junctions are not allowed in storage paths: ${this.projectDir}`);
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      try {
+        if (fs.lstatSync(dbFile).isSymbolicLink()) {
+          fail('UNSAFE_PATH', `Symbolic links and junctions are not allowed in storage paths: ${dbFile}`);
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    } else {
+      this.checkSafePath(dbFile);
+    }
+    for (const suffix of ['-journal', '-wal', '-shm']) {
+      const sidecar = `${dbFile}${suffix}`;
+      try {
+        if (fs.lstatSync(sidecar).isSymbolicLink()) {
+          fail('UNSAFE_PATH', `Symbolic links and junctions are not allowed in storage paths: ${sidecar}`);
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+  }
+
+  hasPendingJournal(targetDbPath = this.dbPath): boolean {
+    this.ensureSafeDbFiles(targetDbPath);
+    return (
+      fs.existsSync(`${targetDbPath}-journal`) ||
+      fs.existsSync(`${targetDbPath}-wal`) ||
+      fs.existsSync(`${targetDbPath}-shm`)
+    );
+  }
+
+  recoverDatabaseIfNeeded(targetDbPath = this.dbPath): void {
+    this.ensureSafeDbFiles(targetDbPath);
+    if (!fs.existsSync(targetDbPath)) {
+      for (const suffix of ['-journal', '-wal', '-shm']) {
+        const sidecar = `${targetDbPath}${suffix}`;
+        if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar);
+      }
+      return;
+    }
+    if (!this.hasPendingJournal(targetDbPath)) return;
+    const hadWal = fs.existsSync(`${targetDbPath}-wal`) || fs.existsSync(`${targetDbPath}-shm`);
+    this.withWriteDb(db => {
+      db.prepare('SELECT value FROM store_meta WHERE key = ?').get('current_revision');
+      if (hadWal) {
+        try { db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch { /* ignore if not WAL */ }
+        db.exec('PRAGMA journal_mode = DELETE;');
+      }
+    }, targetDbPath);
+  }
+
+  private withReadDb<T>(action: (db: DatabaseSync) => T, targetDbPath = this.dbPath): T {
+    this.ensureSafeDbFiles(targetDbPath);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(targetDbPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        fail('CORRUPT_STORE', `Missing SQLite Memory database: ${targetDbPath}`);
+      }
+      throw error;
+    }
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      fail('CORRUPT_STORE', `Invalid SQLite Memory database file: ${targetDbPath}`);
+    }
+    let db: DatabaseSync | undefined;
+    try {
+      db = new DatabaseSync(path.toNamespacedPath(targetDbPath), { readOnly: true });
+      // Pin the SQLite view across all SELECTs in this read, including during compaction.
+      db.exec('PRAGMA busy_timeout = 5000; BEGIN;');
+      const result = action(db);
+      db.exec('COMMIT;');
+      return result;
+    } catch (error) {
+      if (error instanceof RelayError) throw error;
+      if (this.hasPendingJournal(targetDbPath) && /readonly|locked|busy/i.test((error as Error).message)) {
+        const lockPath = path.join(this.projectDir, 'writer.lock');
+        if (fs.existsSync(lockPath)) {
+          return fail('WRITE_LOCKED', 'Another writer holds writer.lock with an uncommitted SQLite journal.');
+        }
+        return fail(
+          'WRITE_RECOVERY_REQUIRED',
+          'An interrupted write left a SQLite rollback journal; run ensure-ready or retry append/write to recover the database.',
+        );
+      }
+      return fail('CORRUPT_STORE', `Cannot read SQLite Memory database ${targetDbPath}: ${(error as Error).message}`);
+    } finally {
+      try { db?.close(); } catch { /* ignore close error after failure */ }
+    }
+  }
+
+  private withWriteDb<T>(action: (db: DatabaseSync) => T, targetDbPath = this.dbPath, create = false): T {
+    this.ensureSafeDbFiles(targetDbPath);
+    if (!create) {
+      if (!fs.existsSync(targetDbPath) || !fs.lstatSync(targetDbPath).isFile()) {
+        fail('CORRUPT_STORE', `Missing or invalid SQLite Memory database: ${targetDbPath}`);
+      }
+    }
+    let db: DatabaseSync | undefined;
+    try {
+      db = new DatabaseSync(path.toNamespacedPath(targetDbPath));
+      db.exec('PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+      if (create) db.exec(SCHEMA_SQL);
+      return action(db);
+    } catch (error) {
+      if (error instanceof RelayError) throw error;
+      return fail('CORRUPT_STORE', `SQLite storage failure on ${targetDbPath}: ${(error as Error).message}`);
+    } finally {
+      try { db?.close(); } catch { /* ignore close error after failure */ }
+    }
+  }
+
+  private getMeta(db: DatabaseSync, key: string): string | null {
+    const row = db.prepare('SELECT value FROM store_meta WHERE key = ?').get(key) as { value: string } | undefined;
+    return row ? row.value : null;
+  }
+
+  private requireCurrentRevisionInDb(db: DatabaseSync): string {
+    const storedProject = this.getMeta(db, 'project_id');
+    if (storedProject !== this.projectId) {
+      fail('CORRUPT_STORE', 'SQLite store project mismatch.');
+    }
+    const format = this.getMeta(db, 'storage_format');
+    if (format !== 'sqlite-v1') {
+      fail('CORRUPT_STORE', 'Unsupported SQLite store format.');
+    }
+    const revision = this.getMeta(db, 'current_revision');
+    if (!revision || !REVISION.test(revision)) {
+      fail('CORRUPT_STORE', 'Invalid current_revision in SQLite store.');
+    }
+    return revision;
+  }
+
+  private getRevisionRowInDb(db: DatabaseSync, revision: string): RevisionRow {
+    if (!REVISION.test(revision)) fail('CORRUPT_STORE', `Invalid revision hash: ${revision}`);
+    const row = db.prepare('SELECT * FROM revisions WHERE revision = ?').get(revision) as RevisionRow | undefined;
+    if (!row) fail('CORRUPT_STORE', `Missing revision metadata in SQLite store: ${revision}`);
+    return row;
+  }
+
+  private hasProjections(row: RevisionRow): boolean {
+    if (row.manifest_checksum !== '') return true;
+    if (row.derived_map_json !== '{}' || row.modules_map_json !== '{}' ||
+        row.records_map_checksum !== '' || row.history_map_checksum !== '') {
+      fail('CORRUPT_STORE', 'Inconsistent stream-only revision metadata in SQLite store.');
+    }
+    return false;
+  }
+
+  private readRawBlobInDb(db: DatabaseSync, checksum: string, label = 'blob'): string {
+    if (typeof checksum !== 'string' || !REVISION.test(checksum)) {
+      fail('CORRUPT_STORE', `Invalid ${label} checksum.`);
+    }
+    const row = db.prepare('SELECT payload_json FROM blobs WHERE checksum = ?').get(checksum) as { payload_json: string } | undefined;
+    if (!row || typeof row.payload_json !== 'string') {
+      fail('CORRUPT_STORE', `Missing stored ${label} blob: ${checksum}`);
+    }
+    if (Buffer.byteLength(row.payload_json, 'utf8') > FILE_BYTES) {
+      fail('CORRUPT_STORE', `Stored ${label} exceeds ${FILE_BYTES} bytes.`);
+    }
+    const actual = createHash('sha256').update(row.payload_json, 'utf8').digest('hex');
+    if (actual !== checksum) {
+      fail('CORRUPT_STORE', `Snapshot checksum mismatch for ${label}: ${checksum}`);
+    }
+    return row.payload_json;
+  }
+
+  private readBlobInDb<T>(db: DatabaseSync, checksum: string, label = 'blob'): T {
+    const raw = this.readRawBlobInDb(db, checksum, label);
+    try {
+      return JSON.parse(raw) as T;
+    } catch (error) {
+      return fail('CORRUPT_STORE', `Cannot parse stored ${label} JSON: ${(error as Error).message}`);
+    }
+  }
+
+  private parseChecksumMap(rawJson: string, label: string): Record<string, string> {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      fail('CORRUPT_STORE', `Invalid ${label} map JSON.`);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      fail('CORRUPT_STORE', `Invalid ${label} map structure.`);
+    }
+    for (const val of Object.values(parsed as Record<string, unknown>)) {
+      if (typeof val !== 'string' || !REVISION.test(val)) {
+        fail('CORRUPT_STORE', `Invalid checksum entry in ${label} map.`);
+      }
+    }
+    // Record and module IDs can also be names inherited from Object.prototype.
+    Object.setPrototypeOf(parsed, null);
+    return parsed as Record<string, string>;
+  }
+
+  private readChecksumMapInDb(db: DatabaseSync, checksum: string, label: string): Record<string, string> {
+    return this.parseChecksumMap(this.readRawBlobInDb(db, checksum, label), label);
+  }
+
+  private formatCanonicalStreamJson(schemaVersion: string, projectionVersion: string | null, eventsInnerJson: string): string {
+    const projPart = projectionVersion !== null ? `"projection_version":${JSON.stringify(projectionVersion)},` : '';
+    return `{"events":[${eventsInnerJson}],"project_id":${JSON.stringify(this.projectId)},${projPart}"schema_version":${JSON.stringify(schemaVersion)}}`;
+  }
+
+  private reconstructStreamRawInDb(
+    db: DatabaseSync,
+    revision: string,
+    innerMemo?: Map<string, string>,
+    visiting?: Set<string>,
+  ): { row: RevisionRow; eventsInnerJson: string; streamCanonical: string } {
+    const targetRow = this.getRevisionRowInDb(db, revision);
+    const activeSet = visiting ?? new Set<string>();
+    if (activeSet.has(revision)) {
+      fail('CORRUPT_STORE', 'Cycle detected in revision parent lineage.');
+    }
+
+    let eventsInnerJson: string;
+    const cachedSelf = innerMemo?.get(revision);
+    if (cachedSelf !== undefined) {
+      eventsInnerJson = cachedSelf;
+    } else if (targetRow.base_events_checksum !== null) {
+      const rawBase = this.readRawBlobInDb(db, targetRow.base_events_checksum, 'base_events');
+      if (!rawBase.startsWith('[') || !rawBase.endsWith(']')) fail('CORRUPT_STORE', 'Invalid base_events blob.');
+      eventsInnerJson = rawBase.length > 2 ? rawBase.slice(1, -1) : '';
+    } else if (innerMemo && targetRow.parent_revision !== null) {
+      activeSet.add(revision);
+      const parentRes = this.reconstructStreamRawInDb(db, targetRow.parent_revision, innerMemo, activeSet);
+      activeSet.delete(revision);
+      const rawDelta = this.readRawBlobInDb(db, targetRow.delta_events_checksum, 'delta_events');
+      if (!rawDelta.startsWith('[') || !rawDelta.endsWith(']')) fail('CORRUPT_STORE', 'Invalid delta_events blob.');
+      const deltaInner = rawDelta.length > 2 ? rawDelta.slice(1, -1) : '';
+      eventsInnerJson = parentRes.eventsInnerJson && deltaInner
+        ? `${parentRes.eventsInnerJson},${deltaInner}`
+        : parentRes.eventsInnerJson || deltaInner;
+    } else {
+      const innerSlices: string[] = [];
+      const visited = new Set<string>();
+      let cursor: RevisionRow | null = targetRow;
+      while (cursor) {
+        if (visited.has(cursor.revision)) {
+          fail('CORRUPT_STORE', 'Cycle detected in revision parent lineage.');
+        }
+        visited.add(cursor.revision);
+        if (cursor.base_events_checksum !== null) {
+          const rawBase = this.readRawBlobInDb(db, cursor.base_events_checksum, 'base_events');
+          if (!rawBase.startsWith('[') || !rawBase.endsWith(']')) fail('CORRUPT_STORE', 'Invalid base_events blob.');
+          if (rawBase.length > 2) innerSlices.push(rawBase.slice(1, -1));
+          break;
+        }
+        const rawDelta = this.readRawBlobInDb(db, cursor.delta_events_checksum, 'delta_events');
+        if (!rawDelta.startsWith('[') || !rawDelta.endsWith(']')) fail('CORRUPT_STORE', 'Invalid delta_events blob.');
+        if (rawDelta.length > 2) innerSlices.push(rawDelta.slice(1, -1));
+        if (cursor.parent_revision === null) break;
+        cursor = this.getRevisionRowInDb(db, cursor.parent_revision);
+      }
+      innerSlices.reverse();
+      eventsInnerJson = innerSlices.join(',');
+    }
+
+    const streamCanonical = this.formatCanonicalStreamJson(
+      targetRow.schema_version,
+      targetRow.projection_version,
+      eventsInnerJson,
+    );
+    const actualBytes = Buffer.byteLength(streamCanonical, 'utf8');
+    const actualHash = createHash('sha256').update(streamCanonical, 'utf8').digest('hex');
+    if (actualHash !== revision || actualBytes !== targetRow.stream_bytes) {
+      fail('CORRUPT_STORE', 'Canonical event stream checksum or byte length mismatch.');
+    }
+    innerMemo?.set(revision, eventsInnerJson);
+    return { row: targetRow, eventsInnerJson, streamCanonical };
+  }
+
+  private reconstructStreamInDb(
+    db: DatabaseSync,
+    revision: string,
+  ): { row: RevisionRow; stream: Stream; eventsInnerJson: string; streamCanonical: string } {
+    const { row, eventsInnerJson, streamCanonical } = this.reconstructStreamRawInDb(db, revision);
+    let stream: Stream;
+    try {
+      stream = JSON.parse(streamCanonical) as Stream;
+    } catch (error) {
+      return fail('CORRUPT_STORE', `Cannot parse reconstructed stream JSON: ${(error as Error).message}`);
+    }
+    if (!Array.isArray(stream.events) || stream.events.length !== row.event_count) {
+      fail('CORRUPT_STORE', 'Reconstructed event count differs from revision metadata.');
+    }
+    return { row, stream, eventsInnerJson, streamCanonical };
+  }
+
+  private persistStreamOnlyRevisionInDb(
+    db: DatabaseSync,
+    stream: Stream,
+    parentRevision: string | null,
+    prefixVerified = false,
+  ): { revision: string; streamBytes: number } {
+    if (!['0.1', '0.2', '0.3'].includes(stream.schema_version)) {
+      fail('UNSUPPORTED_SCHEMA', 'Unknown Memory format; no migration rule is available.');
+    }
+    const insBlob = db.prepare('INSERT OR IGNORE INTO blobs (checksum, payload_json) VALUES (?, ?)');
+    let resolvedParent: RevisionRow | null = null;
+    let parentInnerJson = '';
+
+    if (parentRevision !== null) {
+      const candidateParent = db.prepare('SELECT * FROM revisions WHERE revision = ?').get(parentRevision) as RevisionRow | undefined;
+      if (candidateParent && candidateParent.event_count <= stream.events.length) {
+        if (prefixVerified) {
+          const rawParent = this.reconstructStreamRawInDb(db, parentRevision);
+          resolvedParent = candidateParent;
+          parentInnerJson = rawParent.eventsInnerJson;
+        } else {
+          const { stream: parentStream, eventsInnerJson } = this.reconstructStreamInDb(db, parentRevision);
+          const matches = parentStream.events.every((ev, idx) => canonical(ev) === canonical(stream.events[idx]));
+          if (matches) {
+            resolvedParent = candidateParent;
+            parentInnerJson = eventsInnerJson;
+          }
+        }
+      }
+    }
+
+    const deltaSlice = resolvedParent ? stream.events.slice(resolvedParent.event_count) : stream.events;
+    const deltaEncoded = encodeCanonical(deltaSlice);
+    insBlob.run(deltaEncoded.checksum, deltaEncoded.json);
+    const deltaInner = deltaEncoded.json.slice(1, -1);
+    const fullInner = resolvedParent
+      ? (parentInnerJson && deltaInner ? `${parentInnerJson},${deltaInner}` : parentInnerJson || deltaInner)
+      : deltaInner;
+
+    const streamCanonical = this.formatCanonicalStreamJson(
+      stream.schema_version,
+      stream.projection_version ?? null,
+      fullInner,
+    );
+    const streamBytes = Buffer.byteLength(streamCanonical, 'utf8');
+    if (streamBytes > FILE_BYTES) {
+      fail('STORAGE_TOO_LARGE', `Stored JSON exceeds ${FILE_BYTES} bytes including envelope and newline; CURRENT was not switched.`);
+    }
+    const revision = createHash('sha256').update(streamCanonical, 'utf8').digest('hex');
+
+    let chainDepth = resolvedParent ? resolvedParent.chain_depth + 1 : 0;
+    let baseEventsChecksum: string | null = null;
+    if (resolvedParent && chainDepth >= CHECKPOINT_INTERVAL) {
+      const fullEventsJson = `[${fullInner}]`;
+      const fullEventsCsum = createHash('sha256').update(fullEventsJson, 'utf8').digest('hex');
+      insBlob.run(fullEventsCsum, fullEventsJson);
+      baseEventsChecksum = fullEventsCsum;
+      chainDepth = 0;
+    }
+
+    const existing = db.prepare('SELECT * FROM revisions WHERE revision = ?').get(revision) as RevisionRow | undefined;
+    if (existing) {
+      this.reconstructStreamRawInDb(db, revision);
+    } else {
+      db.prepare(`
+        INSERT INTO revisions (
+          revision, parent_revision, chain_depth, schema_version, projection_version,
+          event_count, stream_bytes, delta_events_checksum, base_events_checksum,
+          manifest_checksum, derived_map_json, modules_map_json,
+          records_map_checksum, history_map_checksum, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', '{}', '{}', '', '', ?)
+      `).run(
+        revision,
+        resolvedParent ? resolvedParent.revision : null,
+        chainDepth,
+        stream.schema_version,
+        stream.projection_version ?? null,
+        stream.events.length,
+        streamBytes,
+        deltaEncoded.checksum,
+        baseEventsChecksum,
+        new Date().toISOString(),
+      );
+    }
+    return { revision, streamBytes };
+  }
+
+  private persistCompiledRevisionInDb(
+    db: DatabaseSync,
+    compiled: CompiledSnapshot,
+    parentRevision: string | null,
+    options?: {
+      preencodedStream?: { json: string; checksum: string; bytes: number };
+      verifiedParent?: { row: RevisionRow; eventsInnerJson: string };
+      prefixVerified?: boolean;
+    },
+  ): { revision: string; streamBytes: number } {
+    const insBlob = db.prepare('INSERT OR IGNORE INTO blobs (checksum, payload_json) VALUES (?, ?)');
+
+    let resolvedParent: RevisionRow | null = null;
+    let parentInnerJson = '';
+    let parentRecordsMap: Record<string, string> = Object.create(null);
+    let parentHistoryMap: Record<string, string> = Object.create(null);
+    let hasParentMaps = false;
+
+    if (options?.verifiedParent && options.verifiedParent.row.event_count <= compiled.stream.events.length) {
+      resolvedParent = options.verifiedParent.row;
+      parentInnerJson = options.verifiedParent.eventsInnerJson;
+      if (this.hasProjections(resolvedParent)) {
+        parentRecordsMap = this.readChecksumMapInDb(db, resolvedParent.records_map_checksum, 'records_map');
+        parentHistoryMap = this.readChecksumMapInDb(db, resolvedParent.history_map_checksum, 'history_map');
+        hasParentMaps = true;
+      }
+    } else if (parentRevision !== null) {
+      const candidateParent = db.prepare('SELECT * FROM revisions WHERE revision = ?').get(parentRevision) as RevisionRow | undefined;
+      if (candidateParent && candidateParent.event_count <= compiled.stream.events.length) {
+        if (options?.prefixVerified) {
+          const rawParent = this.reconstructStreamRawInDb(db, parentRevision);
+          resolvedParent = candidateParent;
+          parentInnerJson = rawParent.eventsInnerJson;
+        } else {
+          const { stream: parentStream, eventsInnerJson } = this.reconstructStreamInDb(db, parentRevision);
+          const prefixMatches = parentStream.events.every(
+            (ev, idx) => canonical(ev) === canonical(compiled.stream.events[idx])
+          );
+          if (prefixMatches) {
+            resolvedParent = candidateParent;
+            parentInnerJson = eventsInnerJson;
+          }
+        }
+        if (resolvedParent && this.hasProjections(resolvedParent)) {
+          parentRecordsMap = this.readChecksumMapInDb(db, resolvedParent.records_map_checksum, 'records_map');
+          parentHistoryMap = this.readChecksumMapInDb(db, resolvedParent.history_map_checksum, 'history_map');
+          hasParentMaps = true;
+        }
+      }
+    }
+
+    const deltaSlice = resolvedParent
+      ? compiled.stream.events.slice(resolvedParent.event_count)
+      : compiled.stream.events;
+    const deltaEncoded = encodeCanonical(deltaSlice);
+    insBlob.run(deltaEncoded.checksum, deltaEncoded.json);
+    const deltaInner = deltaEncoded.json.slice(1, -1);
+    const fullInner = resolvedParent
+      ? (parentInnerJson && deltaInner ? `${parentInnerJson},${deltaInner}` : parentInnerJson || deltaInner)
+      : deltaInner;
+
+    const streamEncoded = options?.preencodedStream ?? (() => {
+      const json = this.formatCanonicalStreamJson(
+        compiled.stream.schema_version,
+        compiled.stream.projection_version ?? null,
+        fullInner,
+      );
+      const bytes = Buffer.byteLength(json, 'utf8');
+      if (bytes > FILE_BYTES) {
+        fail('STORAGE_TOO_LARGE', `Stored JSON exceeds ${FILE_BYTES} bytes including envelope and newline; CURRENT was not switched.`);
+      }
+      const checksum = createHash('sha256').update(json, 'utf8').digest('hex');
+      return { json, checksum, bytes };
+    })();
+    const revision = streamEncoded.checksum;
+    const streamBytes = streamEncoded.bytes;
+
+    let chainDepth = resolvedParent ? resolvedParent.chain_depth + 1 : 0;
+    let baseEventsChecksum: string | null = null;
+    if (resolvedParent && chainDepth >= CHECKPOINT_INTERVAL) {
+      const fullEventsJson = `[${fullInner}]`;
+      const fullEventsCsum = createHash('sha256').update(fullEventsJson, 'utf8').digest('hex');
+      insBlob.run(fullEventsCsum, fullEventsJson);
+      baseEventsChecksum = fullEventsCsum;
+      chainDepth = 0;
+    }
+
+    const manifestEncoded = encodeCanonical(compiled.compiled.manifest);
+    insBlob.run(manifestEncoded.checksum, manifestEncoded.json);
+
+    const derivedMap: Record<string, string> = Object.create(null);
+    for (const name of DERIVED_INDEXES) {
+      if (compiled.compiled[name] !== undefined) {
+        const enc = encodeCanonical(compiled.compiled[name]);
+        insBlob.run(enc.checksum, enc.json);
+        derivedMap[name] = enc.checksum;
+      }
+    }
+
+    const modulesMap: Record<string, string> = Object.create(null);
+    for (const memory of Object.values(compiled.compiled.modules)) {
+      const key = moduleKey(memory.feature_id, memory.module_id);
+      const enc = encodeCanonical(memory);
+      insBlob.run(enc.checksum, enc.json);
+      modulesMap[key] = enc.checksum;
+    }
+
+    const deltaHasReplaceReq = !hasParentMaps || deltaSlice.some(e => e.type === 'replace_requirement');
+    const deltaEventIds = new Set<string>();
+    const deltaReplacedIds = new Set<string>();
+    if (!deltaHasReplaceReq) {
+      for (const ev of deltaSlice) {
+        const recEv = ev as Record<string, unknown>;
+        if (typeof recEv.id === 'string') deltaEventIds.add(recEv.id);
+        if (typeof recEv.replaces === 'string') deltaReplacedIds.add(recEv.replaces);
+        if (typeof recEv.supersedes === 'string') deltaReplacedIds.add(recEv.supersedes);
+      }
+    }
+
+    const historyMap: Record<string, string> = Object.create(null);
+    const changedHistoryIds = new Set<string>();
+    for (const [id, versions] of compiled.history) {
+      const parentCsum = parentHistoryMap[id];
+      const mayHaveChanged =
+        deltaHasReplaceReq ||
+        parentCsum === undefined ||
+        deltaReplacedIds.has(id) ||
+        versions.some(v => deltaEventIds.has(v.event_id));
+      if (!mayHaveChanged) {
+        historyMap[id] = parentCsum;
+      } else {
+        const enc = encodeCanonical(versions);
+        if (parentCsum !== enc.checksum) {
+          insBlob.run(enc.checksum, enc.json);
+          changedHistoryIds.add(id);
+        }
+        historyMap[id] = enc.checksum;
+      }
+    }
+    const historyMapEncoded = encodeCanonical(historyMap);
+    insBlob.run(historyMapEncoded.checksum, historyMapEncoded.json);
+
+    const recordsMap: Record<string, string> = Object.create(null);
+    // A review changes the projected pointer, not its history. Include earlier reviews
+    // so a new revision also corrects a stale pointer inherited from older writers.
+    const reviewedRecordIds = new Set<string>();
+    if (!deltaHasReplaceReq) {
+      for (const event of compiled.stream.events) {
+        if (event.type === 'review_association') reviewedRecordIds.add(event.record_id);
+      }
+    }
+    for (const record of compiled.compiled.current_records ?? []) {
+      const parentCsum = parentRecordsMap[record.id];
+      const mayHaveChanged =
+        deltaHasReplaceReq ||
+        parentCsum === undefined ||
+        (record.kind === 'code_pointer' && reviewedRecordIds.has(record.id)) ||
+        changedHistoryIds.has(record.id);
+      if (!mayHaveChanged) {
+        recordsMap[record.id] = parentCsum;
+      } else {
+        const enc = encodeCanonical(record);
+        if (parentCsum !== enc.checksum) {
+          insBlob.run(enc.checksum, enc.json);
+        }
+        recordsMap[record.id] = enc.checksum;
+      }
+    }
+    const recordsMapEncoded = encodeCanonical(recordsMap);
+    insBlob.run(recordsMapEncoded.checksum, recordsMapEncoded.json);
+
+    const derivedMapJson = canonical(derivedMap);
+    const modulesMapJson = canonical(modulesMap);
+
+    const existing = db.prepare('SELECT * FROM revisions WHERE revision = ?').get(revision) as RevisionRow | undefined;
+    if (existing) {
+      this.reconstructStreamRawInDb(db, revision);
+      if (!this.hasProjections(existing)) {
+        db.prepare(`
+          UPDATE revisions
+          SET manifest_checksum = ?, derived_map_json = ?, modules_map_json = ?, records_map_checksum = ?, history_map_checksum = ?
+          WHERE revision = ?
+        `).run(
+          manifestEncoded.checksum,
+          derivedMapJson,
+          modulesMapJson,
+          recordsMapEncoded.checksum,
+          historyMapEncoded.checksum,
+          revision,
+        );
+      } else {
+        if (
+          existing.manifest_checksum !== manifestEncoded.checksum ||
+          existing.derived_map_json !== derivedMapJson ||
+          existing.modules_map_json !== modulesMapJson ||
+          existing.records_map_checksum !== recordsMapEncoded.checksum ||
+          existing.history_map_checksum !== historyMapEncoded.checksum
+        ) {
+          fail('CORRUPT_STORE', 'An existing SQLite revision differs from its compiled views.');
+        }
+        this.verifyRevisionInDb(db, revision, compiled);
+      }
+    } else {
+      db.prepare(`
+        INSERT INTO revisions (
+          revision, parent_revision, chain_depth, schema_version, projection_version,
+          event_count, stream_bytes, delta_events_checksum, base_events_checksum,
+          manifest_checksum, derived_map_json, modules_map_json,
+          records_map_checksum, history_map_checksum, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        revision,
+        resolvedParent ? resolvedParent.revision : null,
+        chainDepth,
+        compiled.stream.schema_version,
+        compiled.stream.projection_version ?? null,
+        compiled.stream.events.length,
+        streamBytes,
+        deltaEncoded.checksum,
+        baseEventsChecksum,
+        manifestEncoded.checksum,
+        derivedMapJson,
+        modulesMapJson,
+        recordsMapEncoded.checksum,
+        historyMapEncoded.checksum,
+        new Date().toISOString(),
+      );
+    }
+
+    return { revision, streamBytes };
+  }
+
+  private verifyRevisionInDb(db: DatabaseSync, revision: string, precompiled?: CompiledSnapshot): Stream {
+    const { row, stream } = this.reconstructStreamInDb(db, revision);
+    if (!['0.1', '0.2', '0.3'].includes(stream.schema_version)) {
+      fail('UNSUPPORTED_SCHEMA', 'Unknown Memory format; no migration rule is available.');
+    }
+    if (!this.hasProjections(row)) return stream;
+    const expected = precompiled ?? this.compileFn(stream);
+    const manifest = this.readBlobInDb<Manifest>(db, row.manifest_checksum, 'manifest');
+    if (canonical(manifest) !== canonical(expected.compiled.manifest)) {
+      fail('CORRUPT_STORE', 'Stored manifest differs from the event-derived view.');
+    }
+    const derivedMap = this.parseChecksumMap(row.derived_map_json, 'derived_indexes');
+    for (const name of DERIVED_INDEXES) {
+      if (expected.compiled[name] !== undefined) {
+        const csum = derivedMap[name];
+        if (!csum) fail('CORRUPT_STORE', `Missing derived index ${name} in SQLite revision.`);
+        const stored = this.readBlobInDb(db, csum, name);
+        if (canonical(stored) !== canonical(expected.compiled[name])) {
+          fail('CORRUPT_STORE', 'Derived query index differs from events.');
+        }
+      }
+    }
+    const modulesMap = this.parseChecksumMap(row.modules_map_json, 'modules');
+    for (const m of Object.values(expected.compiled.modules)) {
+      const key = moduleKey(m.feature_id, m.module_id);
+      const csum = modulesMap[key];
+      if (!csum) fail('CORRUPT_STORE', `Missing compiled Module ${key} in SQLite revision.`);
+      const stored = this.readBlobInDb(db, csum, `module:${key}`);
+      if (canonical(stored) !== canonical(m)) {
+        fail('CORRUPT_STORE', 'Stored Module differs from the event-derived view.');
+      }
+    }
+    const recordsMap = this.readChecksumMapInDb(db, row.records_map_checksum, 'records_map');
+    const expectedRecords = expected.compiled.current_records ?? [];
+    if (Object.keys(recordsMap).length !== expectedRecords.length) {
+      fail('CORRUPT_STORE', 'Stored current record count differs from events.');
+    }
+    for (const r of expectedRecords) {
+      const csum = recordsMap[r.id];
+      if (!csum) fail('CORRUPT_STORE', `Missing current record ${r.id} in SQLite revision.`);
+      const stored = this.readBlobInDb(db, csum, `record:${r.id}`);
+      if (canonical(stored) !== canonical(r)) {
+        fail('CORRUPT_STORE', 'Current record differs from events.');
+      }
+    }
+    const historyMap = this.readChecksumMapInDb(db, row.history_map_checksum, 'history_map');
+    if (Object.keys(historyMap).length !== expected.history.size) {
+      fail('CORRUPT_STORE', 'Stored history entry count differs from events.');
+    }
+    for (const [id, versions] of expected.history) {
+      const csum = historyMap[id];
+      if (!csum) fail('CORRUPT_STORE', `Missing history record ${id} in SQLite revision.`);
+      const stored = this.readBlobInDb(db, csum, `history:${id}`);
+      if (canonical(stored) !== canonical(versions)) {
+        fail('CORRUPT_STORE', 'Stored history differs from the event-derived view.');
+      }
+    }
+    return stream;
+  }
+
+  private isCommittedPrefixInDb(db: DatabaseSync, submittedRevision: string, currentRevision: string): boolean {
+    // Fast path: check parent_revision lineage first
+    const visited = new Set<string>();
+    let cursor: string | null = currentRevision;
+    while (cursor !== null) {
+      if (visited.has(cursor)) fail('CORRUPT_STORE', 'Cycle in revision lineage.');
+      visited.add(cursor);
+      if (cursor === submittedRevision) {
+        this.reconstructStreamRawInDb(db, submittedRevision);
+        return true;
+      }
+      const row = db.prepare('SELECT parent_revision FROM revisions WHERE revision = ?').get(cursor) as { parent_revision: string | null } | undefined;
+      if (!row) break;
+      cursor = row.parent_revision;
+    }
+    // Fallback: explicit canonical prefix check if revisions exist via full write
+    const subExists = db.prepare('SELECT 1 FROM revisions WHERE revision = ?').get(submittedRevision);
+    if (!subExists) return false;
+    const { stream: subStream } = this.reconstructStreamInDb(db, submittedRevision);
+    const { stream: curStream } = this.reconstructStreamInDb(db, currentRevision);
+    return (
+      subStream.events.length <= curStream.events.length &&
+      subStream.events.every((ev, idx) => canonical(ev) === canonical(curStream.events[idx]))
+    );
+  }
+
+  stageDatabase(
+    targetDbPath: string,
+    revisionsToImport: StageRevisionItem[],
+    audits: AuditImportRow[],
+    backups: BackupImportRow[],
+    currentRevision: string,
+  ): void {
+    this.withWriteDb(db => {
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        const putMeta = db.prepare('INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)');
+        putMeta.run('storage_format', 'sqlite-v1');
+        putMeta.run('project_id', this.projectId);
+        let hasCurrentFull = false;
+        for (const item of revisionsToImport) {
+          if (item.kind === 'stream_only') {
+            this.persistStreamOnlyRevisionInDb(db, item.stream, item.parentRevision, item.prefixVerified === true);
+          } else {
+            const res = this.persistCompiledRevisionInDb(db, item.compiled, item.parentRevision, {
+              prefixVerified: item.prefixVerified === true,
+            });
+            if (res.revision === currentRevision) hasCurrentFull = true;
+          }
+        }
+        if (!hasCurrentFull) {
+          fail('CORRUPT_STORE', 'Staged SQLite database is missing full compiled views for its target current_revision.');
+        }
+        const insAudit = db.prepare(`
+          INSERT OR REPLACE INTO audit_log (
+            token, request_id, request_digest, revision, base_revision, committed, recorded_at, authorization_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const a of audits) {
+          insAudit.run(
+            a.token,
+            a.request_id,
+            a.request_digest,
+            a.revision,
+            a.base_revision,
+            a.committed,
+            a.recorded_at,
+            canonical(a.authorization),
+          );
+        }
+        const insBackup = db.prepare(`
+          INSERT OR REPLACE INTO backups (
+            backup_id, kind, before_revision, after_revision, checksum, payload_json
+          ) VALUES (?, ?, ?, ?, ?, ?)
+        `);
+        for (const b of backups) {
+          const enc = encodeCanonical(b.payload);
+          insBackup.run(b.backup_id, b.kind, b.before_revision, b.after_revision, enc.checksum, enc.json);
+        }
+        putMeta.run('current_revision', currentRevision);
+        db.exec('COMMIT;');
+      } catch (error) {
+        try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+        throw error;
+      }
+    }, targetDbPath, true);
+  }
+
+  verifyDatabaseFile(
+    targetDbPath: string,
+    expectedCurrentRevision: string,
+    requiredRevisions: string[] = [expectedCurrentRevision],
+  ): void {
+    this.recoverDatabaseIfNeeded(targetDbPath);
+    this.withReadDb(db => {
+      const cur = this.requireCurrentRevisionInDb(db);
+      if (cur !== expectedCurrentRevision) {
+        fail('CORRUPT_STORE', 'Existing SQLite database current_revision does not match expected target.');
+      }
+      for (const rev of requiredRevisions) {
+        this.verifyRevisionInDb(db, rev);
+      }
+      // Verify all backups checksums
+      const backupRows = db.prepare('SELECT * FROM backups').all() as BackupRow[];
+      for (const b of backupRows) {
+        let parsed: unknown;
+        try { parsed = JSON.parse(b.payload_json); } catch { fail('CORRUPT_STORE', 'Malformed backup in SQLite store.'); }
+        if (hash(parsed) !== b.checksum) fail('CORRUPT_STORE', 'Backup checksum mismatch in SQLite store.');
+      }
+    }, targetDbPath);
+  }
+
+  inspectOrphanDatabase(targetDbPath = this.dbPath): {
+    currentRevision: string;
+    revisions: string[];
+    audits: AuditImportRow[];
+    backupIds: string[];
+  } {
+    this.recoverDatabaseIfNeeded(targetDbPath);
+    return this.withReadDb(db => {
+      const currentRevision = this.requireCurrentRevisionInDb(db);
+      const revRows = db.prepare('SELECT revision FROM revisions ORDER BY rowid ASC').all() as { revision: string }[];
+      const revisions = revRows.map(r => r.revision);
+      if (!revisions.includes(currentRevision)) {
+        fail('CORRUPT_STORE', 'Orphan SQLite database is missing its current_revision row.');
+      }
+      for (const rev of revisions) {
+        this.verifyRevisionInDb(db, rev);
+      }
+      const backupRows = db.prepare('SELECT * FROM backups').all() as BackupRow[];
+      const backupIds: string[] = [];
+      for (const b of backupRows) {
+        let parsed: unknown;
+        try { parsed = JSON.parse(b.payload_json); } catch { fail('CORRUPT_STORE', 'Malformed backup in SQLite store.'); }
+        if (hash(parsed) !== b.checksum) fail('CORRUPT_STORE', 'Backup checksum mismatch in SQLite store.');
+        backupIds.push(b.backup_id);
+      }
+      const auditRows = db.prepare('SELECT * FROM audit_log ORDER BY recorded_at ASC, token ASC').all() as AuditRow[];
+      const audits: AuditImportRow[] = auditRows.map(a => {
+        if (!REVISION.test(a.revision)) fail('CORRUPT_STORE', 'Invalid audit revision in orphan SQLite store.');
+        let authorization: unknown;
+        try { authorization = JSON.parse(a.authorization_json); } catch { fail('CORRUPT_STORE', 'Malformed audit authorization in orphan SQLite store.'); }
+        return {
+          token: a.token,
+          request_id: a.request_id,
+          request_digest: a.request_digest,
+          revision: a.revision,
+          base_revision: a.base_revision,
+          committed: 0,
+          recorded_at: a.recorded_at,
+          authorization,
+        };
+      });
+      return { currentRevision, revisions, audits, backupIds };
+    }, targetDbPath);
+  }
+
+  hasRevision(revision: string): boolean {
+    if (!REVISION.test(revision)) return false;
+    return this.withReadDb(db => {
+      const row = db.prepare('SELECT 1 FROM revisions WHERE revision = ?').get(revision);
+      return Boolean(row);
+    });
+  }
+
+  exportAuditReceipts(): AuditImportRow[] {
+    return this.withReadDb(db => {
+      this.requireCurrentRevisionInDb(db);
+      const rows = db.prepare('SELECT * FROM audit_log ORDER BY recorded_at ASC, token ASC').all() as AuditRow[];
+      return rows.map(a => {
+        if (!REVISION.test(a.revision)) fail('CORRUPT_STORE', 'Invalid append receipt revision in SQLite store.');
+        let authorization: unknown;
+        try { authorization = JSON.parse(a.authorization_json); } catch { fail('CORRUPT_STORE', 'Malformed audit authorization in SQLite store.'); }
+        return {
+          token: a.token,
+          request_id: a.request_id,
+          request_digest: a.request_digest,
+          revision: a.revision,
+          base_revision: a.base_revision,
+          committed: a.committed === 1 ? 1 : 0,
+          recorded_at: a.recorded_at,
+          authorization,
+        };
+      });
+    });
+  }
+
+  exportBackups(): BackupImportRow[] {
+    return this.withReadDb(db => {
+      this.requireCurrentRevisionInDb(db);
+      const rows = db.prepare('SELECT * FROM backups ORDER BY backup_id ASC').all() as BackupRow[];
+      return rows.map(b => {
+        let parsed: unknown;
+        try { parsed = JSON.parse(b.payload_json); } catch { fail('CORRUPT_STORE', 'Invalid backup JSON in SQLite store.'); }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || hash(parsed) !== b.checksum) {
+          fail('CORRUPT_STORE', 'Snapshot checksum mismatch in SQLite backup.');
+        }
+        return {
+          backup_id: b.backup_id,
+          kind: b.kind,
+          before_revision: b.before_revision,
+          after_revision: b.after_revision,
+          payload: parsed as Record<string, unknown>,
+        };
+      });
+    });
+  }
+
+  currentRevision(): string {
+    return this.withReadDb(db => this.requireCurrentRevisionInDb(db));
+  }
+
+  snapshotData(): { revision: string; manifest: Manifest; modulesMap: Record<string, string> } {
+    return this.withReadDb(db => {
+      const revision = this.requireCurrentRevisionInDb(db);
+      const row = this.getRevisionRowInDb(db, revision);
+      const manifest = this.readBlobInDb<Manifest>(db, row.manifest_checksum, 'manifest');
+      const modulesMap = this.parseChecksumMap(row.modules_map_json, 'modules');
+      return { revision, manifest, modulesMap };
+    });
+  }
+
+  private readPinnedProjection<T>(
+    revision: string, checksum: string, label: string, select: (views: Compiled) => T | undefined,
+  ): T {
+    return this.withReadDb(db => {
+      const row = this.getRevisionRowInDb(db, revision);
+      if (this.hasProjections(row) || db.prepare('SELECT 1 FROM blobs WHERE checksum = ?').get(checksum)) {
+        return this.readBlobInDb<T>(db, checksum, label);
+      }
+      const { stream } = this.reconstructStreamInDb(db, revision);
+      const value = select(this.compileFn(stream).compiled);
+      if (value === undefined || hash(value) !== checksum) {
+        fail('CORRUPT_STORE', `Rebuilt ${label} does not match its pinned checksum.`);
+      }
+      return value;
+    });
+  }
+
+  readPinnedModule(revision: string, key: string, checksum: string): ModuleMemory {
+    return this.readPinnedProjection(revision, checksum, `module:${key}`, views => views.modules[key]);
+  }
+
+  queryDerivedIndex<T>(name: DerivedIndexName): { revision: string; manifest: Manifest; modulesMap: Record<string, string>; data: T } {
+    return this.withReadDb(db => {
+      const revision = this.requireCurrentRevisionInDb(db);
+      const row = this.getRevisionRowInDb(db, revision);
+      const manifest = this.readBlobInDb<Manifest>(db, row.manifest_checksum, 'manifest');
+      const modulesMap = this.parseChecksumMap(row.modules_map_json, 'modules');
+      const derivedMap = this.parseChecksumMap(row.derived_map_json, 'derived_indexes');
+      const csum = derivedMap[name];
+      if (!csum) fail('CORRUPT_STORE', `Derived index ${name} is missing in revision ${revision}.`);
+      const data = this.readBlobInDb<T>(db, csum, name);
+      return { revision, manifest, modulesMap, data };
+    });
+  }
+
+  pinnedMemoryReader(includeContinuity = false): {
+    revision: string;
+    manifest: Manifest;
+    modulesMap: Record<string, string>;
+    index: DiscoveryIndex;
+    continuity?: ContinuityIndex;
+    readRecord: (id: string) => CurrentRecord;
+  } {
+    const pinned = this.withReadDb(db => {
+      const revision = this.requireCurrentRevisionInDb(db);
+      const row = this.getRevisionRowInDb(db, revision);
+      const manifest = this.readBlobInDb<Manifest>(db, row.manifest_checksum, 'manifest');
+      const modulesMap = this.parseChecksumMap(row.modules_map_json, 'modules');
+      const derivedMap = this.parseChecksumMap(row.derived_map_json, 'derived_indexes');
+      if (!derivedMap.discovery) fail('CORRUPT_STORE', 'Missing discovery index in SQLite revision.');
+      const index = this.readBlobInDb<DiscoveryIndex>(db, derivedMap.discovery, 'discovery');
+      let continuity: ContinuityIndex | undefined;
+      if (includeContinuity) {
+        if (!derivedMap.continuity) fail('CORRUPT_STORE', 'Missing continuity index in SQLite revision.');
+        continuity = this.readBlobInDb<ContinuityIndex>(db, derivedMap.continuity, 'continuity');
+      }
+      const recordsMap = this.readChecksumMapInDb(db, row.records_map_checksum, 'records_map');
+      return { revision, manifest, modulesMap, index, continuity, recordsMap };
+    });
+
+    const readRecord = (id: string): CurrentRecord => {
+      const csum = pinned.recordsMap[id];
+      if (!csum) fail('CORRUPT_STORE', `Current record ${id} missing from pinned records_map.`);
+      return this.readPinnedProjection(pinned.revision, csum, `record:${id}`,
+        views => views.current_records?.find(record => record.id === id));
+    };
+
+    return {
+      revision: pinned.revision,
+      manifest: pinned.manifest,
+      modulesMap: pinned.modulesMap,
+      index: pinned.index,
+      ...(pinned.continuity !== undefined ? { continuity: pinned.continuity } : {}),
+      readRecord,
+    };
+  }
+
+  readPinnedHistory(ids: string[]): { revision: string; manifest: Manifest; entries: Map<string, SqliteHistoryVersion[]> } {
+    return this.withReadDb(db => {
+      const revision = this.requireCurrentRevisionInDb(db);
+      const row = this.getRevisionRowInDb(db, revision);
+      const manifest = this.readBlobInDb<Manifest>(db, row.manifest_checksum, 'manifest');
+      const historyMap = this.readChecksumMapInDb(db, row.history_map_checksum, 'history_map');
+      const entries = new Map<string, SqliteHistoryVersion[]>();
+      for (const id of ids) {
+        if (Object.hasOwn(historyMap, id)) {
+          entries.set(id, this.readBlobInDb<SqliteHistoryVersion[]>(db, historyMap[id], `history:${id}`));
+        }
+      }
+      return { revision, manifest, entries };
+    });
+  }
+
+  exportStream(revision?: string): { revision: string; stream: Stream } {
+    return this.withReadDb(db => {
+      const targetRev = revision ?? this.requireCurrentRevisionInDb(db);
+      const { stream } = this.reconstructStreamInDb(db, targetRev);
+      return { revision: targetRev, stream };
+    });
+  }
+
+  loadRevision(revision: string): { stream: Stream; manifest: Manifest } {
+    return this.withReadDb(db => {
+      const { row, stream } = this.reconstructStreamInDb(db, revision);
+      const manifest = this.hasProjections(row)
+        ? this.readBlobInDb<Manifest>(db, row.manifest_checksum, 'manifest')
+        : this.compileFn(stream).compiled.manifest;
+      if (
+        manifest.project_id !== this.projectId ||
+        manifest.schema_version !== stream.schema_version ||
+        manifest.projection_version !== stream.projection_version
+      ) {
+        fail('CORRUPT_STORE', 'Revision stream, manifest, checksum or project mismatch.');
+      }
+      return { stream, manifest };
+    });
+  }
+
+  verifyRevision(revision: string): Stream {
+    return this.withReadDb(db => this.verifyRevisionInDb(db, revision));
+  }
+
+  readBackup(backupId: string): Record<string, unknown> | null {
+    return this.withReadDb(db => {
+      const row = db.prepare('SELECT * FROM backups WHERE backup_id = ?').get(backupId) as BackupRow | undefined;
+      if (!row) return null;
+      let parsed: unknown;
+      try { parsed = JSON.parse(row.payload_json); } catch { fail('CORRUPT_STORE', 'Invalid backup JSON.'); }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || hash(parsed) !== row.checksum) {
+        fail('CORRUPT_STORE', 'Snapshot checksum mismatch in SQLite backup.');
+      }
+      return parsed as Record<string, unknown>;
+    });
+  }
+
+  commit(params: {
+    incremental: boolean;
+    requestId?: string;
+    requestDigest?: string;
+    baseRevision: string | null;
+    authorization: unknown;
+    token: string;
+    maxStreamBytes: number;
+    validateManifest?: (manifest: Manifest) => void;
+    onStaleRevision: (currentRevision: string) => never;
+    buildCandidate: (current: { revision: string; stream: Stream; streamBytes: number }) => CompiledSnapshot;
+    beforeCommit?: () => void;
+  }): { revision: string; changed: boolean; committed_revision?: string } {
+    return this.withWriteDb(db => {
+      db.exec('BEGIN IMMEDIATE;');
+      let committedTx = false;
+      try {
+        const currentRevision = this.requireCurrentRevisionInDb(db);
+        const curMeta = this.getRevisionRowInDb(db, currentRevision);
+        // Verify current manifest is readable & valid before mutating
+        const curManifest = this.readBlobInDb<Manifest>(db, curMeta.manifest_checksum, 'manifest');
+        params.validateManifest?.(curManifest);
+
+        if (params.incremental && params.requestId !== undefined) {
+          const auditRows = db
+            .prepare('SELECT * FROM audit_log WHERE request_id = ? ORDER BY recorded_at ASC, token ASC')
+            .all(params.requestId) as AuditRow[];
+          for (const receipt of auditRows) {
+            if (receipt.request_digest !== params.requestDigest) {
+              fail('REQUEST_ID_REUSED', 'request_id already binds a different request, including its base revision and authorization.');
+            }
+          }
+          for (const receipt of auditRows) {
+            if (!REVISION.test(receipt.revision)) fail('CORRUPT_STORE', 'Invalid append receipt revision.');
+            if (receipt.committed === 1 && this.isCommittedPrefixInDb(db, receipt.revision, currentRevision)) {
+              db.exec('ROLLBACK;');
+              committedTx = true;
+              return { revision: currentRevision, committed_revision: receipt.revision, changed: false };
+            }
+          }
+        }
+
+        if (params.incremental && params.baseRevision !== currentRevision) {
+          params.onStaleRevision(currentRevision);
+        }
+
+        const { row: currentRow, stream: currentStream, eventsInnerJson: currentInnerJson } = this.reconstructStreamInDb(db, currentRevision);
+        const compiled = params.buildCandidate({
+          revision: currentRevision,
+          stream: currentStream,
+          streamBytes: currentRow.stream_bytes,
+        });
+
+        const deltaSlice = compiled.stream.events.slice(currentRow.event_count);
+        const deltaInner = encodeCanonical(deltaSlice).json.slice(1, -1);
+        const fullInner = currentInnerJson && deltaInner ? `${currentInnerJson},${deltaInner}` : currentInnerJson || deltaInner;
+        const nextStreamJson = this.formatCanonicalStreamJson(
+          compiled.stream.schema_version,
+          compiled.stream.projection_version ?? null,
+          fullInner,
+        );
+        const nextStreamBytes = Buffer.byteLength(nextStreamJson, 'utf8');
+        if (nextStreamBytes > params.maxStreamBytes) {
+          fail('STREAM_TOO_LARGE', `Cumulative canonical event stream exceeds ${params.maxStreamBytes} bytes; existing Memory was retained.`);
+        }
+        const newRevision = createHash('sha256').update(nextStreamJson, 'utf8').digest('hex');
+
+        if (newRevision === currentRevision) {
+          db.exec('ROLLBACK;');
+          committedTx = true;
+          return { revision: newRevision, changed: false };
+        }
+        if (params.baseRevision !== currentRevision) {
+          params.onStaleRevision(currentRevision);
+        }
+
+        this.persistCompiledRevisionInDb(db, compiled, currentRevision, {
+          preencodedStream: { json: nextStreamJson, checksum: newRevision, bytes: nextStreamBytes },
+          verifiedParent: { row: currentRow, eventsInnerJson: currentInnerJson },
+        });
+
+        db.prepare(`
+          INSERT INTO audit_log (
+            token, request_id, request_digest, revision, base_revision, committed, recorded_at, authorization_json
+          ) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+        `).run(
+          params.token,
+          params.incremental ? (params.requestId ?? null) : null,
+          params.incremental ? (params.requestDigest ?? null) : null,
+          newRevision,
+          currentRevision,
+          new Date().toISOString(),
+          canonical(params.authorization),
+        );
+
+        db.prepare('INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)').run('current_revision', newRevision);
+
+        params.beforeCommit?.();
+        db.exec('COMMIT;');
+        committedTx = true;
+        return { revision: newRevision, changed: true };
+      } finally {
+        if (!committedTx) {
+          try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+        }
+      }
+    });
+  }
+
+  commitUpgradeInSqlite(params: {
+    baseRevision: string;
+    targetRevision: string;
+    backupId: string;
+    backupPayload: Record<string, unknown>;
+    compiled: CompiledSnapshot;
+    beforeCommit?: () => void;
+  }): void {
+    this.withWriteDb(db => {
+      db.exec('BEGIN IMMEDIATE;');
+      let committedTx = false;
+      try {
+        const cur = this.requireCurrentRevisionInDb(db);
+        if (cur !== params.baseRevision) {
+          fail('STALE_REVISION', 'base_revision differs from CURRENT.', { current_revision: cur });
+        }
+        this.verifyRevisionInDb(db, params.baseRevision);
+        const existingBackup = db.prepare('SELECT * FROM backups WHERE backup_id = ?').get(params.backupId) as BackupRow | undefined;
+        if (existingBackup) {
+          const parsed = JSON.parse(existingBackup.payload_json) as { before_revision?: string; after_revision?: string };
+          if (parsed.before_revision !== params.baseRevision || parsed.after_revision !== params.targetRevision) {
+            fail('CORRUPT_STORE', 'Backup does not match migration.');
+          }
+        } else {
+          const enc = encodeCanonical(params.backupPayload);
+          db.prepare('INSERT INTO backups (backup_id, kind, before_revision, after_revision, checksum, payload_json) VALUES (?, ?, ?, ?, ?, ?)')
+            .run(params.backupId, 'upgrade', params.baseRevision, params.targetRevision, enc.checksum, enc.json);
+        }
+        this.persistCompiledRevisionInDb(db, params.compiled, params.baseRevision);
+        db.prepare('INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)').run('current_revision', params.targetRevision);
+        params.beforeCommit?.();
+        db.exec('COMMIT;');
+        committedTx = true;
+      } finally {
+        if (!committedTx) {
+          try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+        }
+      }
+    });
+  }
+
+  switchCurrentRevisionInSqlite(targetRevision: string, beforeCommit?: () => void): void {
+    this.withWriteDb(db => {
+      db.exec('BEGIN IMMEDIATE;');
+      let committedTx = false;
+      try {
+        this.requireCurrentRevisionInDb(db);
+        const { row, stream } = this.reconstructStreamInDb(db, targetRevision);
+        if (!this.hasProjections(row)) {
+          this.persistCompiledRevisionInDb(db, this.compileFn(stream), row.parent_revision, { prefixVerified: true });
+        }
+        this.verifyRevisionInDb(db, targetRevision);
+        db.prepare('INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)').run('current_revision', targetRevision);
+        beforeCommit?.();
+        db.exec('COMMIT;');
+        committedTx = true;
+      } finally {
+        if (!committedTx) {
+          try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+        }
+      }
+    });
+  }
+
+  inspectCompaction(pruneLegacyLayout: boolean): {
+    currentRevision: string;
+    pinnedRevisions: string[];
+    fullPinnedRevisions: string[];
+    streamOnlyPinnedRevisions: string[];
+    prunableProjectionRevisions: string[];
+    removableDbRevisions: string[];
+    unreferencedBlobCount: number;
+    legacyRollbackWindowOpen: boolean;
+    protectedLegacyRevision: string | null;
+    removableLegacyRevisionDirs: string[];
+    removableLegacyAuditFiles: string[];
+    estimatedLegacyBytes: number;
+    dbBytesBefore: number;
+  } {
+    const dbFile = this.dbPath;
+    const dbBytesBefore = fs.statSync(dbFile).size;
+    const dbInfo = this.withReadDb(db => {
+      const currentRevision = this.requireCurrentRevisionInDb(db);
+      const allRevisions = (db.prepare('SELECT revision, projection_version, schema_version, manifest_checksum FROM revisions').all() as {
+        revision: string;
+        projection_version: string | null;
+        schema_version: string;
+        manifest_checksum: string;
+      }[]);
+      const revSet = new Set(allRevisions.map(r => r.revision));
+
+      const fullPinned = new Set<string>([currentRevision]);
+      const backups = db.prepare('SELECT * FROM backups').all() as BackupRow[];
+      let legacyRollbackWindowOpen = false;
+      let protectedLegacyRevision: string | null = null;
+
+      for (const b of backups) {
+        let parsed: Record<string, unknown>;
+        try { parsed = JSON.parse(b.payload_json) as Record<string, unknown>; } catch { fail('CORRUPT_STORE', 'Invalid backup JSON.'); }
+        if (hash(parsed) !== b.checksum) fail('CORRUPT_STORE', 'Backup checksum mismatch.');
+        if (revSet.has(b.before_revision)) fullPinned.add(b.before_revision);
+        if (revSet.has(b.after_revision)) fullPinned.add(b.after_revision);
+        if (b.kind === 'upgrade' && b.after_revision === currentRevision) {
+          const beforeMeta = allRevisions.find(r => r.revision === b.before_revision);
+          if (!beforeMeta || beforeMeta.schema_version !== '0.3' || beforeMeta.projection_version !== 'memory-0.6.0') {
+            legacyRollbackWindowOpen = true;
+            protectedLegacyRevision = b.before_revision;
+          }
+        }
+      }
+
+      const streamPinned = new Set<string>();
+      const auditRevisions = db.prepare('SELECT DISTINCT revision FROM audit_log').all() as { revision: string }[];
+      for (const a of auditRevisions) {
+        if (revSet.has(a.revision) && !fullPinned.has(a.revision)) {
+          streamPinned.add(a.revision);
+        }
+      }
+
+      const allPinned = new Set<string>([...fullPinned, ...streamPinned]);
+      const prunableProjectionRevisions = allRevisions
+        .filter(r => streamPinned.has(r.revision) && r.manifest_checksum !== '')
+        .map(r => r.revision)
+        .sort();
+
+      // Compute blobs referenced after compact:
+      // - fullPinned retain full projections + stream blobs
+      // - streamPinned retain stream blobs only (reconstructible on demand)
+      const referencedBlobs = new Set<string>();
+      const inspectMemo = new Map<string, string>();
+      for (const rev of allPinned) {
+        const { row, eventsInnerJson } = this.reconstructStreamRawInDb(db, rev, inspectMemo);
+        if (row.parent_revision !== null && !allPinned.has(row.parent_revision)) {
+          const fullEventsJson = `[${eventsInnerJson}]`;
+          referencedBlobs.add(createHash('sha256').update(fullEventsJson, 'utf8').digest('hex'));
+          referencedBlobs.add(row.delta_events_checksum);
+        } else {
+          if (row.base_events_checksum) referencedBlobs.add(row.base_events_checksum);
+          referencedBlobs.add(row.delta_events_checksum);
+        }
+
+        if (fullPinned.has(rev) && this.hasProjections(row)) {
+          referencedBlobs.add(row.manifest_checksum);
+          referencedBlobs.add(row.records_map_checksum);
+          referencedBlobs.add(row.history_map_checksum);
+          const derivedMap = this.parseChecksumMap(row.derived_map_json, 'derived_indexes');
+          for (const c of Object.values(derivedMap)) referencedBlobs.add(c);
+          const modulesMap = this.parseChecksumMap(row.modules_map_json, 'modules');
+          for (const c of Object.values(modulesMap)) referencedBlobs.add(c);
+          const recordsMap = this.readChecksumMapInDb(db, row.records_map_checksum, 'records_map');
+          for (const c of Object.values(recordsMap)) referencedBlobs.add(c);
+          const historyMap = this.readChecksumMapInDb(db, row.history_map_checksum, 'history_map');
+          for (const c of Object.values(historyMap)) referencedBlobs.add(c);
+        }
+      }
+
+      const allBlobs = db.prepare('SELECT checksum FROM blobs').all() as { checksum: string }[];
+      const unreferencedBlobCount = allBlobs.filter(b => !referencedBlobs.has(b.checksum)).length;
+      const removableDbRevisions = allRevisions.map(r => r.revision).filter(r => !allPinned.has(r)).sort();
+
+      return {
+        currentRevision,
+        pinnedRevisions: [...allPinned].sort(),
+        fullPinnedRevisions: [...fullPinned].sort(),
+        streamOnlyPinnedRevisions: [...streamPinned].sort(),
+        prunableProjectionRevisions,
+        removableDbRevisions,
+        unreferencedBlobCount,
+        legacyRollbackWindowOpen,
+        protectedLegacyRevision,
+      };
+    });
+
+    const dirBytes = (target: string): number => {
+      const st = fs.lstatSync(target);
+      if (st.isSymbolicLink()) fail('UNSAFE_PATH', `Symbolic link not allowed: ${target}`);
+      if (st.isFile()) return st.size;
+      if (!st.isDirectory()) return 0;
+      let sum = 0;
+      for (const entry of fs.readdirSync(target)) sum += dirBytes(path.join(target, entry));
+      return sum;
+    };
+
+    const revisionsDir = path.join(this.projectDir, 'revisions');
+    const removableLegacyRevisionDirs: string[] = [];
+    let estimatedLegacyBytes = 0;
+    if (fs.existsSync(this.checkSafePath(revisionsDir))) {
+      for (const name of fs.readdirSync(revisionsDir).sort()) {
+        if (
+          dbInfo.legacyRollbackWindowOpen &&
+          !pruneLegacyLayout &&
+          name === dbInfo.protectedLegacyRevision
+        ) {
+          continue;
+        }
+        const full = path.join(revisionsDir, name);
+        estimatedLegacyBytes += dirBytes(full);
+        removableLegacyRevisionDirs.push(name);
+      }
+    }
+
+    const auditsDir = path.join(this.projectDir, 'audits');
+    const removableLegacyAuditFiles: string[] = [];
+    if (fs.existsSync(this.checkSafePath(auditsDir))) {
+      for (const name of fs.readdirSync(auditsDir).sort()) {
+        // Retain registration.json always; also retain legacy audits/*.json while the pre-write rollback window is open unless pruneLegacyLayout is requested.
+        if (name === 'registration.json') continue;
+        if (dbInfo.legacyRollbackWindowOpen && !pruneLegacyLayout) continue;
+        const full = path.join(auditsDir, name);
+        estimatedLegacyBytes += dirBytes(full);
+        removableLegacyAuditFiles.push(name);
+      }
+    }
+
+    return {
+      ...dbInfo,
+      removableLegacyRevisionDirs,
+      removableLegacyAuditFiles,
+      estimatedLegacyBytes,
+      dbBytesBefore,
+    };
+  }
+
+  executeCompaction(pruneLegacyLayout: boolean, beforeCommit?: () => void): {
+    revision: string;
+    removed_db_revisions: number;
+    removed_blobs: number;
+    removed_legacy_revisions: number;
+    removed_legacy_audits: number;
+    bytes_before: number;
+    bytes_after: number;
+    reclaimed_bytes: number;
+    legacy_rollback_window_open: boolean;
+  } {
+    const info = this.inspectCompaction(pruneLegacyLayout);
+    // Pre-verify full projections on active/backup revisions and exact stream hashes on all historical audit revisions
+    this.withReadDb(db => {
+      const preMemo = new Map<string, string>();
+      for (const rev of info.fullPinnedRevisions) {
+        this.verifyRevisionInDb(db, rev);
+      }
+      for (const rev of info.streamOnlyPinnedRevisions) {
+        this.reconstructStreamRawInDb(db, rev, preMemo);
+      }
+    });
+
+    let removedBlobs = 0;
+    this.withWriteDb(db => {
+      db.exec('BEGIN IMMEDIATE;');
+      let committedTx = false;
+      try {
+        const pinnedSet = new Set(info.pinnedRevisions);
+        const detachMemo = new Map<string, string>();
+        const insBlob = db.prepare('INSERT OR IGNORE INTO blobs (checksum, payload_json) VALUES (?, ?)');
+        const detachParent = db.prepare(
+          'UPDATE revisions SET parent_revision = NULL, chain_depth = 0, base_events_checksum = ? WHERE revision = ?'
+        );
+
+        // Detach any pinned revision whose parent_revision is about to be pruned
+        for (const rev of info.pinnedRevisions) {
+          const row = this.getRevisionRowInDb(db, rev);
+          if (row.parent_revision !== null && !pinnedSet.has(row.parent_revision)) {
+            const { eventsInnerJson } = this.reconstructStreamRawInDb(db, rev, detachMemo);
+            const fullEventsJson = `[${eventsInnerJson}]`;
+            const fullEventsCsum = createHash('sha256').update(fullEventsJson, 'utf8').digest('hex');
+            insBlob.run(fullEventsCsum, fullEventsJson);
+            detachParent.run(fullEventsCsum, rev);
+          }
+        }
+
+        // Prune superseded projection pointers on historical stream-only revisions (retaining full stream lineage!)
+        if (info.prunableProjectionRevisions.length > 0) {
+          const clearProj = db.prepare(`
+            UPDATE revisions
+            SET manifest_checksum = '', derived_map_json = '{}', modules_map_json = '{}', records_map_checksum = '', history_map_checksum = ''
+            WHERE revision = ?
+          `);
+          for (const rev of info.prunableProjectionRevisions) {
+            clearProj.run(rev);
+          }
+        }
+
+        const delRev = db.prepare('DELETE FROM revisions WHERE revision = ?');
+        for (const rev of info.removableDbRevisions) {
+          delRev.run(rev);
+        }
+
+        // Recompute exact referenced blob set from remaining revisions
+        const referencedBlobs = new Set<string>();
+        const remaining = db.prepare('SELECT * FROM revisions').all() as RevisionRow[];
+        for (const row of remaining) {
+          referencedBlobs.add(row.delta_events_checksum);
+          if (row.base_events_checksum) referencedBlobs.add(row.base_events_checksum);
+          if (this.hasProjections(row)) {
+            referencedBlobs.add(row.manifest_checksum);
+            referencedBlobs.add(row.records_map_checksum);
+            referencedBlobs.add(row.history_map_checksum);
+            for (const c of Object.values(this.parseChecksumMap(row.derived_map_json, 'derived_indexes'))) referencedBlobs.add(c);
+            for (const c of Object.values(this.parseChecksumMap(row.modules_map_json, 'modules'))) referencedBlobs.add(c);
+            for (const c of Object.values(this.readChecksumMapInDb(db, row.records_map_checksum, 'records_map'))) referencedBlobs.add(c);
+            for (const c of Object.values(this.readChecksumMapInDb(db, row.history_map_checksum, 'history_map'))) referencedBlobs.add(c);
+          }
+        }
+
+        const allBlobs = db.prepare('SELECT checksum FROM blobs').all() as { checksum: string }[];
+        const delBlob = db.prepare('DELETE FROM blobs WHERE checksum = ?');
+        for (const b of allBlobs) {
+          if (!referencedBlobs.has(b.checksum)) {
+            delBlob.run(b.checksum);
+            removedBlobs++;
+          }
+        }
+
+        beforeCommit?.();
+        db.exec('COMMIT;');
+        committedTx = true;
+      } finally {
+        if (!committedTx) {
+          try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+        }
+      }
+      if (removedBlobs > 0 || info.removableDbRevisions.length > 0 || info.prunableProjectionRevisions.length > 0) {
+        db.exec('VACUUM;');
+      }
+    });
+
+    // Post-verify every pinned revision (full views for active/backups + exact canonical stream hashes for all historical revisions)
+    this.withReadDb(db => {
+      const postMemo = new Map<string, string>();
+      for (const rev of info.fullPinnedRevisions) {
+        this.verifyRevisionInDb(db, rev);
+      }
+      for (const rev of info.streamOnlyPinnedRevisions) {
+        this.reconstructStreamRawInDb(db, rev, postMemo);
+      }
+    });
+
+    // Now safely delete legacy on-disk folders/files
+    const revisionsDir = path.join(this.projectDir, 'revisions');
+    for (const name of info.removableLegacyRevisionDirs) {
+      const target = this.checkSafePath(path.join(revisionsDir, name));
+      if (fs.existsSync(target)) fs.rmSync(target, { recursive: true });
+    }
+    if (fs.existsSync(revisionsDir) && fs.readdirSync(revisionsDir).length === 0) {
+      fs.rmdirSync(revisionsDir);
+    }
+
+    const auditsDir = path.join(this.projectDir, 'audits');
+    for (const name of info.removableLegacyAuditFiles) {
+      const target = this.checkSafePath(path.join(auditsDir, name));
+      if (fs.existsSync(target)) fs.unlinkSync(target);
+    }
+    if (fs.existsSync(auditsDir) && fs.readdirSync(auditsDir).length === 0) {
+      fs.rmdirSync(auditsDir);
+    }
+
+    const dbBytesAfter = fs.statSync(this.dbPath).size;
+    const bytesBefore = info.dbBytesBefore + info.estimatedLegacyBytes;
+    const bytesAfter = dbBytesAfter;
+
+    return {
+      revision: info.currentRevision,
+      removed_db_revisions: info.removableDbRevisions.length,
+      removed_blobs: removedBlobs,
+      removed_legacy_revisions: info.removableLegacyRevisionDirs.length,
+      removed_legacy_audits: info.removableLegacyAuditFiles.length,
+      bytes_before: bytesBefore,
+      bytes_after: bytesAfter,
+      reclaimed_bytes: Math.max(0, bytesBefore - bytesAfter),
+      legacy_rollback_window_open: info.legacyRollbackWindowOpen,
+    };
+  }
+}

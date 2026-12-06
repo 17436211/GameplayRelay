@@ -13,24 +13,26 @@ const outcome=(v:unknown):ReviewOutcome=>{if(!['confirmed_applicable','needs_cha
 type Fact=Requirement|StateRecord|Decision|CodePointer;
 type Review={event_id:string;source_ref:SourceRef;outcome:ReviewOutcome;reason:string;expected_ids?:string[]};
 type HistoryRow={event_id:string;at:string;type:string;lifecycle:string;source_ref:SourceRef;record:unknown;change_reason?:string;replaced_by?:string};
-export type LifecycleInputs={records:Map<string,Fact>;recordTypes:Map<string,string>;currentReq:Set<string>;currentState:Set<string>;currentPointer:Set<string>;history:Map<string,HistoryRow[]>};
+export type LifecycleInputs={records:Map<string,Fact>;recordTypes:Map<string,string>;currentReq:Set<string>;currentState:Set<string>;currentPointer:Set<string>;history:Map<string,HistoryRow[]>;historyLowerIds:Set<string>};
 export class Lifecycle {
   versions=new Map<string,RequirementVersion>();
+  currentByKey=new Map<string,RequirementVersion>();
   relations=new Map<string,{record:RequirementRelation;active:boolean}>();
   priorReviews=new Map<string,Review>();associationReviews=new Map<string,Review>();
   readonly projectId:string; readonly input:LifecycleInputs;
   constructor(projectId:string,input:LifecycleInputs){this.projectId=projectId;this.input=input;}
-  track(r:Requirement,replaces?:string){const previous=replaces?this.versions.get(replaces):undefined;if(replaces&&!previous)fail('INVALID_REFERENCE','Replacement lineage is missing.');this.versions.set(r.id,{id:r.id,requirement_key:previous?.requirement_key??r.id,version_number:(previous?.version_number??0)+1,feature_id:r.feature_id,module_id:r.module_id,...(replaces?{replaces}:{})});}
-  current(key:string){return [...this.versions.values()].find(v=>v.requirement_key===key&&this.input.currentReq.has(v.id));}
+  hasHistoryIdCaseInsensitive(candidate:string):boolean{return this.input.historyLowerIds.has(candidate.toLowerCase());}
+  track(r:Requirement,replaces?:string){const previous=replaces?this.versions.get(replaces):undefined;if(replaces&&!previous)fail('INVALID_REFERENCE','Replacement lineage is missing.');const ver:RequirementVersion={id:r.id,requirement_key:previous?.requirement_key??r.id,version_number:(previous?.version_number??0)+1,feature_id:r.feature_id,module_id:r.module_id,...(replaces?{replaces}:{})};this.versions.set(r.id,ver);this.currentByKey.set(ver.requirement_key,ver);}
+  current(key:string){const v=this.currentByKey.get(key);return v&&this.input.currentReq.has(v.id)?v:undefined;}
   requireCurrent(value:unknown){id(value);const v=this.versions.get(value);if(!v||!this.input.currentReq.has(v.id))fail('INVALID_REFERENCE','Expected a current requirement version in this project.');return v;}
   private sameKey(a:string,b:string){return this.versions.get(a)?.requirement_key===this.versions.get(b)?.requirement_key;}
   private recordActive(recordId:string){const r=this.input.records.get(recordId),type=this.input.recordTypes.get(recordId);return !!r&&((type==='decision'&&(r as Decision).lifecycle==='active')||(type==='code_pointer'&&this.input.currentPointer.has(recordId)));}
-  private history(id:string,e:Record<string,unknown>,type:string,record:unknown,status:string){const rows=this.input.history.get(id)??[];rows.push({event_id:e.id as string,at:e.recorded_at as string,type,lifecycle:status,source_ref:e.source_ref as SourceRef,record:structuredClone(record),...(e.reason?{change_reason:e.reason as string}:{})});this.input.history.set(id,rows);}
+  private history(id:string,e:Record<string,unknown>,type:string,record:unknown,status:string){const rows=this.input.history.get(id)??[];rows.push({event_id:e.id as string,at:e.recorded_at as string,type,lifecycle:status,source_ref:e.source_ref as SourceRef,record:structuredClone(record),...(e.reason?{change_reason:e.reason as string}:{})});this.input.history.set(id,rows);this.input.historyLowerIds.add(id.toLowerCase());}
   handle(e:Record<string,unknown>):boolean {
     const names:Record<string,string[]>={amend_requirement_routing:['requirement_id','expected_routing_digest','concept_groups','min_groups','reason'],record_requirement_relation:['relation'],review_requirement_relation:['relation_id','expected_from_version_id','expected_to_version_id','from_version_id','to_version_id','reason'],retire_requirement_relation:['relation_id','reason'],review_prior_work:['state_id','target_version_id','outcome','reason'],review_association:['record_id','target_version_id','expected_requirement_ids','outcome','reason']};
     if(!names[e.type as string])return false;
     fields(e,['id','type','recorded_at','source_ref',...names[e.type as string]]);
-    if (['review_prior_work','review_association'].includes(e.type as string) && [...this.input.history.keys()].some(k=>k.toLowerCase()===(e.id as string).toLowerCase())) fail('DUPLICATE_ID','Review ID collides with an existing history record.');source(e.source_ref);if('reason'in e)text(e.reason);
+    if (['review_prior_work','review_association'].includes(e.type as string) && this.hasHistoryIdCaseInsensitive(e.id as string)) fail('DUPLICATE_ID','Review ID collides with an existing history record.');source(e.source_ref);if('reason'in e)text(e.reason);
     if(e.type==='amend_requirement_routing'){
       const v=this.requireCurrent(e.requirement_id),r=this.input.records.get(v.id) as Requirement;
       if(e.expected_routing_digest!==routingDigest(r))fail('STALE_ROUTING','Routing changed since preview.');
@@ -43,7 +45,7 @@ export class Lifecycle {
       if(raw.project_id!==this.projectId)fail('PROJECT_MISMATCH','Relation endpoints must belong to this project.');
       const from=this.requireCurrent(raw.from_version_id),to=this.requireCurrent(raw.to_version_id);if(raw.to_requirement_key!==to.requirement_key)fail('INVALID_REFERENCE','Target key/version mismatch.');
       if(from.requirement_key===to.requirement_key||!['depends_on','related_to'].includes(raw.kind as string))fail('INVALID_REFERENCE','Relation needs distinct requirements and a supported kind.');
-      if(this.relations.has(raw.id)||[...this.input.history.keys(),...this.input.records.keys()].some(k=>k.toLowerCase()===(raw.id as string).toLowerCase()))fail('DUPLICATE_ID','Relation ID already exists.');
+      if(this.relations.has(raw.id)||this.hasHistoryIdCaseInsensitive(raw.id as string))fail('DUPLICATE_ID','Relation ID already exists.');
       if(this.relations.size>=2000)fail('LIFECYCLE_CAPACITY','At most 2000 relation records are supported per project.');
       const r=raw as unknown as RequirementRelation;this.relations.set(r.id,{record:r,active:true});this.history(r.id,e,'requirement_relation',r,'active');
     }else if(e.type==='review_requirement_relation'||e.type==='retire_requirement_relation'){

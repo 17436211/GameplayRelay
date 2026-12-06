@@ -551,3 +551,11 @@ CR 状态由 `set_cr_status` 事件保存，绑定精确的当前版本 ID。已
 `overview` 的状态筛选读取按玩法和状态 ID 建立的当前索引。返回稳定需求 ID、当前版本、状态原因、已记录的缺口与分页游标。原盘点输入维持现有输出。`status_mode: "unfinished"` 按玩法声明的 `unfinished` 属性匹配，并返回状态未设置数量。状态写入和配置的完整字段见随 Skill 提供的 `references/cr-status.md`。
 
 新功能使用 schema `0.3`、投影 `memory-0.5.0` 和最低 CLI `0.5.0`。迁移保留现有事件并重新构建索引。现有命令仍可读写 `memory-0.4.1`。需要 CR 状态时用 `ensure-ready --cr-statuses`，或先 `upgrade-plan` 再授权执行 `upgrade`。已有 CR 没有结构化状态时返回 `cr_status: null`。
+
+## v0.6.0 SQLite 内容寻址存储与无损回收
+
+CLI `0.6.0` 引入投影 `memory-0.6.0`（最低 CLI `0.6.0`），基于 Node.js 24 内置 `node:sqlite` 将每个项目的修订图谱、内容寻址对象池（`blobs`）、审计日志与升级备份存储在 `projects/<id>/memory.db`（`CURRENT` 写入哨兵 `sqlite:memory-0.6.0` 以阻止旧版 CLI 误读写）。
+
+- 每个修订记录 `parent_revision`、增量事件分片与全维度视图 `checksum`（`manifest`、派生索引、`modules`、`records`、`history`），支持回滚后分叉还原与并发只读修订钉住，只读操作不在磁盘创建伴生文件。
+- `compact-plan` 与 `compact`（需 `manage_project` 授权）对承诺保留的修订（当前修订、升级备份、全部审计回执关联修订）执行无损回收与 `VACUUM`，并在旧版回滚窗口未关闭前默认保留 `revisions/<before_revision>` 与 `audits/*.json`；`rollback-upgrade` 在删除 `memory.db` 前完整校验并反向补齐 `revisions/`、`audits/` 与 `backups/`，保证旧请求幂等与防复用回执不丢失；写入中断留下的 SQLite 回滚日志或空库孤立 `memory.db` 由后续 `append`/`write`/`ensure-ready` 在写锁内自动恢复校验。
+- `prepare` 支持 `record_state.state.summary` 自动归一化为规范字段 `state.fact`，并允许 `record_question.question` 省略 `project_id`。

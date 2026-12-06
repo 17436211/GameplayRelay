@@ -542,3 +542,14 @@ CLI 错误退出 1，输出 `{error:{code,message,details?}}`。code_refs 校验
 数组下标从 0 开始。直接 write / append 的同类错误路径为 `events[N].decision.code_refs[0].symbol`，N 是完整事件流中的绝对下标（含已有前缀），不是 append 增量中的局部下标；knowledge/task 使用对应负载名。路径、sha256、observed_at 与 scope 校验也定位到具体字段。授权引文不一致只返回字段、长度及首个 UTF-16 差异位置，不回显授权全文。失败 prepare 不创建请求输出、不提交部分 Memory；CLI 退出 0 的 incomplete 等业务状态仍须读取 gaps，不能当作验收通过。
 
 详细负载见 [当前知识与任务参考](continuity.md)，来源与回顾分页见 [手动回顾参考](session-review.md)。
+
+## v0.6.0 SQLite 内容寻址存储与无损空间回收
+
+CLI `0.6.0` 使用 Memory `0.3` 与投影 `memory-0.6.0`（最低 CLI `0.6.0`），基于 Node.js 24 内置 `node:sqlite` 将每个项目的事件流增量、内容寻址去重对象池（`blobs`）、全维度不可变修订清单（`revisions`）、审计日志（`audit_log`）与升级备份收敛至单文件 `projects/<id>/memory.db`（`journal_mode = DELETE` + `synchronous = FULL`，只读命令零磁盘伴生文件副作用）。
+
+1. **分叉安全与全维度修订钉住**：每个修订记录 `parent_revision` 与事件增量分片，支持升级回滚后分叉写入并精确还原任意保留修订的完整流；读取入口一次性锁定 `revision`，覆盖 `manifest`、`Module`、`records`、`history` 与全部派生索引。
+2. **单事务原子幂等与中断恢复**：新版 `append/write` 在单个 SQLite 事务内原子提交事件、变更对象、修订记录、审计回执与当前指针；从 `<=0.5.0` 迁移时自动校验事件前缀，区分已提交回执（`committed=1`）与切换前中断残留（`committed=0`），杜绝假成功。若进程崩溃留下未完成回滚日志（`memory.db-journal`）或空库首次提交中断留下未切换 `CURRENT` 的孤立 `memory.db`，只读命令返回 `WRITE_RECOVERY_REQUIRED`（不误报损坏），后续重试 `append/write` 或执行 `ensure-ready` 会在 `writer.lock` 保护下自动回滚恢复并校验。
+3. **无损空间回收（`compact-plan` → `compact`）**：
+   - `compact-plan --store DIR --project ID [--input FILE]`：可选 `{ "prune_legacy_layout": false }`，只读预览可回收的旧散落 `revisions/` 目录、`audits/*.json`、未引用 `blobs` 及字节数。刚升级完且尚未产生新业务写入时，默认保留 `revisions/<before_revision>` 与 `audits/*.json`；若显式设 `prune_legacy_layout: true`，预览会明确列出后果（后续在 `0.6.0` 执行 `rollback-upgrade` 仍会从 `memory.db` 完整反向导出并校验 `revisions/`、`audits/*.json` 与历史回执修订，确保回滚后旧请求幂等与防重放回执完整保留）。
+   - `compact --store DIR --project ID --input FILE`：输入 `{ "base_revision", "plan_id", "prune_legacy_layout"?, "authorization" }`（`action: "manage_project"`）。回收前后对所有承诺保留的修订（当前修订、有效升级备份、全部审计回执关联修订）执行完整重建校验并 `VACUUM`。
+4. **写入格式归一化**：`prepare` 支持将 `record_state.state.summary` 自动归一化为规范字段 `state.fact`，允许 `record_question.question` 省略 `project_id`（自动填充当前 `--project`），并对混用 `operation`/`type` 或对已有问题 ID 重复调用 `record_question` 给出精确字段指引（提示使用 `transition_question`）。

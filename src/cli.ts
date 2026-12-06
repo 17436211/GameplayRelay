@@ -21,6 +21,8 @@ Usage: node dist/cli.js <command> [options]
   upgrade       --store DIR --project ID --input FILE
   upgrade-policy --store DIR --project ID --input FILE
   rollback-upgrade --store DIR --project ID --input FILE
+  compact-plan  --store DIR --project ID [--input FILE]
+  compact       --store DIR --project ID --input FILE
   change-plan   --store DIR --project ID --input FILE
   change-prepare --store DIR --project ID --input FILE --out FILE
   reviews       --store DIR --project ID --input FILE
@@ -72,6 +74,7 @@ export function run(argv: string[]): unknown {
     register: ['store','project','workspace','input'], list: ['store','include-unregistered'],
     compatibility: ['store','project'], 'ensure-ready': ['store','project','cr-statuses'], 'upgrade-plan': ['store','project'],
     upgrade: ['store','project','input'], 'upgrade-policy': ['store','project','input'], 'rollback-upgrade': ['store','project','input'],
+    'compact-plan': ['store','project','input'], compact: ['store','project','input'],
     discover:['store','project','input'],records:['store','project','input'],tasks:['store','project','input'],resume:['store','project','input'],prepare:['store','project','input','out'],
     questions:['store','project','input'],overview:['store','project','input','feature','module','as-of','cursor','max-bytes','status','status-mode','requirement-key'],
     'change-plan':['store','project','input'], 'change-prepare':['store','project','input','out'], reviews:['store','project','input'],
@@ -135,6 +138,8 @@ export function run(argv: string[]): unknown {
   if (command === 'upgrade') return store.upgrade(projectId, readJSON(required('input')));
   if (command === 'upgrade-policy') return store.configureUpgrade(projectId, readJSON(required('input')));
   if (command === 'rollback-upgrade') return store.rollbackUpgrade(projectId, readJSON(required('input')));
+  if (command === 'compact-plan') return store.planCompact(projectId, flags.input ? readJSON(flags.input) : {});
+  if (command === 'compact') return store.compact(projectId, readJSON(required('input')));
   if(command==='discover')return store.discover(projectId,readJSON(required('input')));
   if(command==='records')return store.records(projectId,readJSON(required('input')));
   if(command==='tasks')return store.tasks(projectId,flags.input?readJSON(flags.input):{});

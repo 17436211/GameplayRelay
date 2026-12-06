@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, writeFileSync, readdirSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -41,7 +42,8 @@ test('migration interruption preserves visible revision; orphan target can be ve
 
 test('corrupt orphan projection cannot be published by a migration retry',t=>{
   const s=fixture(t); const p=s.store.planUpgrade(s.id); s.store.beforeCommit=()=>{throw Error('stop');}; assert.throws(()=>s.upgrade());
-  s.store.beforeCommit=undefined; writeFileSync(join(s.projectDir,'revisions',p.target_revision,'modules/observatory/layout.json'),'{}');
+  s.store.beforeCommit=undefined;
+  {const db=new DatabaseSync(join(s.projectDir,'memory.db'));const revRow=db.prepare('SELECT modules_map_json FROM revisions WHERE revision=?').get(p.target_revision) as {modules_map_json:string};const csum=JSON.parse(revRow.modules_map_json)['observatory/layout'];db.prepare('UPDATE blobs SET payload_json=? WHERE checksum=?').run('{}',csum);db.close();}
   assert.throws(()=>s.upgrade(),code('CORRUPT_STORE')); assert.equal(s.store.snapshot(s.id).revision,s.meta.revision);
 });
 
@@ -64,7 +66,7 @@ test('rollback restores exact old revision and pauses automatic migration; new p
 
 test('unknown compiler projection versions fail closed rather than being guessed or overwritten',t=>{
   const s=fixture(t);s.upgrade();const revision=s.store.snapshot(s.id).revision!;
-  const file=join(s.projectDir,'revisions',revision,'manifest.json');const e=JSON.parse(readFileSync(file,'utf8'));e.payload.projection_version='memory-99';e.checksum=createHash('sha256').update(canonical(e.payload)).digest('hex');writeFileSync(file,canonical(e));
+  {const db=new DatabaseSync(join(s.projectDir,'memory.db'));const revRow=db.prepare('SELECT manifest_checksum FROM revisions WHERE revision=?').get(revision) as {manifest_checksum:string};const manifest=JSON.parse((db.prepare('SELECT payload_json FROM blobs WHERE checksum=?').get(revRow.manifest_checksum) as {payload_json:string}).payload_json);manifest.projection_version='memory-99';const json=canonical(manifest),newCsum=createHash('sha256').update(json).digest('hex');db.prepare('INSERT OR REPLACE INTO blobs VALUES(?,?)').run(newCsum,json);db.prepare('UPDATE revisions SET manifest_checksum=?, projection_version=? WHERE revision=?').run(newCsum,'memory-99',revision);db.close();}
   const digest=fileDigest(s.store.root);assert.throws(()=>s.store.snapshot(s.id),code('UNSUPPORTED_PROJECTION'));assert.throws(()=>s.store.ensureReady(s.id),code('UNSUPPORTED_PROJECTION'));assert.equal(fileDigest(s.store.root),digest);
 });
 test('lost migration response can be retried exactly; corrupt retained backup cannot be rolled back into service',t=>{

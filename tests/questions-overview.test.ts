@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,writeFileSync,cpSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -87,7 +88,7 @@ test('fixed v0.3.0 upgrades without history edits, old CLI refuses new projectio
 });
 
 test('corrupt summary indexes are rejected and capacity failure leaves the visible revision unchanged',t=>{
- const s=fixture(t);s.upgrade();const revision=s.store.snapshot(s.id).revision!;for(const name of ['overview','questions'] as const){const file=join(s.projectDir,'revisions',revision,name+'.json'),original=readFileSync(file,'utf8'),data=JSON.parse(original);data.payload=name==='questions'?[{id:'fake'}]:{...data.payload,project_id:'fake'};writeFileSync(file,JSON.stringify(data));assert.throws(()=>s.store[name](s.id,{}),code('CORRUPT_STORE'));writeFileSync(file,original);}
+ const s=fixture(t);s.upgrade();const revision=s.store.snapshot(s.id).revision!;for(const name of ['overview','questions'] as const){const db=new DatabaseSync(join(s.projectDir,'memory.db'));const revRow=db.prepare('SELECT derived_map_json FROM revisions WHERE revision=?').get(revision) as {derived_map_json:string};const csum=JSON.parse(revRow.derived_map_json)[name];const original=(db.prepare('SELECT payload_json FROM blobs WHERE checksum=?').get(csum) as {payload_json:string}).payload_json;const data=name==='questions'?[{id:'fake'}]:{...JSON.parse(original),project_id:'fake'};db.prepare('UPDATE blobs SET payload_json=? WHERE checksum=?').run(JSON.stringify(data),csum);db.close();assert.throws(()=>s.store[name](s.id,{}),code('CORRUPT_STORE'));const db2=new DatabaseSync(join(s.projectDir,'memory.db'));db2.prepare('UPDATE blobs SET payload_json=? WHERE checksum=?').run(original,csum);db2.close();}
  assert.throws(()=>s.append(Array.from({length:2001},(_,i)=>event(s,`q${i}`))),code('QUESTION_CAPACITY'));assert.equal(s.store.snapshot(s.id).revision,revision);
 });
 

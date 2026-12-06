@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
 import {writeFileSync,readFileSync,cpSync,symlinkSync,mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -82,7 +83,7 @@ test('V02: code baselines are real hashes; changed, missing and symlink paths re
  const p=prepare(s,[{type:'put_knowledge',expected_version:null,knowledge:k,source_ref:source},{type:'put_task',expected_version:null,task:ta,source_ref:source},{type:'select_task',expected_task_id:null,task_id:ta.id,source_ref:source}],'baseline',{capture_code_baselines:true});s.store.append(s.id,p);
  let r:any=s.store.resume(s.id,{});assert.equal(r.code_baselines[0].baseline.status,'unchanged');assert.match(r.code_baselines[0].baseline.sha256,/^[a-f0-9]{64}$/);
  writeFileSync(join(s.workspace,'router.cpp'),'bool consumed = true;');r=s.store.resume(s.id,{requested_action:'edit'});assert.equal(r.code_baselines[0].baseline.status,'changed');assert.equal(r.ready_for_requested_action,false);
- symlinkSync(join(s.workspace,'router.cpp'),join(s.workspace,'link.cpp'));const other=knowledge('other');other.code_refs=[{path:'link.cpp',symbol:'consumed',sha256:null,observed_at:null}];assert.throws(()=>prepare(s,[{type:'put_knowledge',expected_version:null,knowledge:other,source_ref:source}],'symlink',{capture_code_baselines:true}));
+ let linked=false;try{symlinkSync(join(s.workspace,'router.cpp'),join(s.workspace,'link.cpp'));linked=true;}catch(e){if((e as NodeJS.ErrnoException).code!=='EPERM')throw e;}if(linked){const other=knowledge('other');other.code_refs=[{path:'link.cpp',symbol:'consumed',sha256:null,observed_at:null}];assert.throws(()=>prepare(s,[{type:'put_knowledge',expected_version:null,knowledge:other,source_ref:source}],'symlink',{capture_code_baselines:true}));}
  rmSync(join(s.workspace,'router.cpp'));r=s.store.resume(s.id,{});assert.equal(r.code_baselines[0].baseline.status,'unavailable');assert.ok(r.gaps.some((g:any)=>g.code==='code_unavailable'&&g.blocking));
  ta.record_refs=[{id:k.id,version:2}];s.store.append(s.id,prepare(s,[{type:'put_knowledge',expected_version:1,knowledge:k,source_ref:source},{type:'put_task',expected_version:1,task:ta,source_ref:source}],'unknown-baseline'));
  r=s.store.resume(s.id,{});assert.equal(r.code_baselines[0].baseline.status,'unknown');assert.ok(r.gaps.some((g:any)=>g.code==='code_unknown'));
@@ -106,7 +107,9 @@ test('bounded record/discovery cursors pin revision; corruption and record ident
  const first=s.store.discover(s.id,{query:'采样配置切换',kinds:['knowledge']});assert.ok(first.next_cursor);const next=s.store.discover(s.id,{query:'采样配置切换',kinds:['knowledge'],cursor:first.next_cursor});assert.equal(first.items.length+next.items.length,26);
  assert.throws(()=>s.store.discover(s.id,{query:'新问题',cursor:first.next_cursor}),code('INVALID_CURSOR'));
  assert.throws(()=>prepare(s,[{type:'put_knowledge',expected_version:null,knowledge:knowledge('layout-v2'),source_ref:source}],'collision'),code('DUPLICATE_ID'));
- const revision=s.store.snapshot(s.id).revision!,file=join(s.projectDir,'revisions',revision,'discovery.json');const body=JSON.parse(readFileSync(file,'utf8'));body.payload.rows[0].summary='corrupt';writeFileSync(file,JSON.stringify(body));assert.throws(()=>s.store.discover(s.id,{query:'x'}),code('CORRUPT_STORE'));
+ const revision=s.store.snapshot(s.id).revision!;
+ {const db=new DatabaseSync(join(s.projectDir,'memory.db'));const revRow=db.prepare('SELECT derived_map_json FROM revisions WHERE revision=?').get(revision) as {derived_map_json:string};const csum=JSON.parse(revRow.derived_map_json).discovery;const orig=(db.prepare('SELECT payload_json FROM blobs WHERE checksum=?').get(csum) as {payload_json:string}).payload_json;const damaged=JSON.parse(orig);damaged.rows[0].summary='corrupt';db.prepare('UPDATE blobs SET payload_json=? WHERE checksum=?').run(JSON.stringify(damaged),csum);db.close();}
+ assert.throws(()=>s.store.discover(s.id,{query:'x'}),code('CORRUPT_STORE'));
 });
 
 test('C01/C02: frozen v0.3.1 upgrade preserves old stream, old writer refuses new projection, and rollback is exact',async t=>{

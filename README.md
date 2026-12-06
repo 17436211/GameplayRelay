@@ -1,4 +1,4 @@
-# GameplayRelay v0.5.0（CR 状态与筛选）
+# GameplayRelay v0.6.0（SQLite 内容寻址存储 · CR 状态与筛选）
 
 为持续开发中的 Gameplay 任务恢复当前有效事实，生成有界 Task Context，并通过 Context Trace 解释信息选择。部署形式为 CLI + Skill。`ready` 表示资料足以开始当前任务；实际完成条件由 Requirement 的 Verification Contract 定义。
 
@@ -35,7 +35,7 @@ Memory 和工程工作区必须互不包含。以下路径仅为示例：
 
 ## 已有 Memory 升级
 
-启用 CR 状态前，先核对 CLI 0.5.0 入口，再用 `upgrade-plan` 预览升级到 `memory-0.5.0`。Memory schema 仍为 0.3，原 CR ID、事件、来源和替代关系保留，已有 CR 的状态从「未设置」开始。0.4.1 投影上的原有命令可继续使用。升级后的库需要 CLI 0.5.0 或更新版本。已有有效的 `upgrade-policy` 时，`ensure-ready --cr-statuses` 可按授权执行迁移。迁移后若已有新业务写入，直接回滚会被拒绝。
+升级既有文件快照库前，先核对 CLI 0.6.0 入口，再用 `upgrade-plan` 预览升级到单文件 SQLite 投影 `memory-0.6.0`。Memory schema 仍为 0.3，原 CR ID、事件、来源和替代关系保留，已有 CR 的状态保持不变（旧库未设置状态从「未设置」开始）。0.4.1 投影上的原有命令可继续使用。升级后的库需要 CLI 0.6.0 或更新版本。已有有效的 `upgrade-policy` 时，`ensure-ready`（在 0.4.1 上加 `--cr-statuses`）可按授权执行迁移。迁移完成后可用 `compact-plan` / `compact` 无损清理历史散落 `revisions/` 目录释放磁盘空间。迁移后若已有新业务写入，直接回滚会被拒绝。
 
 `time-plan / time-prepare` 提供有界批量日期预览与新请求文件；通过 append 原子补录或纠错，不换 CR ID、不改实测结果。
 

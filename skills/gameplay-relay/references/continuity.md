@@ -38,7 +38,62 @@ prepare 输入：
 }
 ```
 
-每条 changes 必须有 type、真实 source_ref；不要提供顶层事件 id、at、recorded_at，工具生成。现有 record_requirement / record_state / record_decision / record_code_pointer / record_question / transition_question 等负载沿用 cli.md；用 prepare 可与下述新记录合并提交。业务需求修订仍用 change-plan/change-prepare 生成版本后提交，再基于新修订保存交接。初始空项目可在首批中放 define_catalog；base_revision=null。
+每条 changes 必须有 `type`（注意：**`prepare` 使用 `"type"`，不要混用 `change-plan` 的 `"operation"`**）和真实 `source_ref`；不要提供顶层事件 `id`、`at`、`recorded_at`，由工具生成。现有 `record_requirement` / `record_state` / `record_decision` / `record_code_pointer` / `record_question` / `transition_question` / `set_cr_status` 等可与下述连续性记录放在同一 `prepare` 批次原子提交。业务需求改版（`revise_requirement` / `amend_routing`）仍先用 `change-plan` → `change-prepare` 生成版本提交，再基于新修订保存交接。初始空项目可在首批中放 `define_catalog`；`base_revision=null`。
+
+### 在 `prepare` 中写 State 与待确认问题（高频易错点）
+
+1. **`record_state`（`fact` vs `summary`）**：
+   - `resume` 返回紧凑包时会将与外层 `summary` 相同的 `Requirement.statement`、`State.fact`、`Question.text` 折叠省去。
+   - `record_state` 的规范字段名为 **`state.fact`**（`prepare` 兼容传入 `state.summary` 并自动归一化为 `state.fact`；底层直接 `append/write` 仅接受 `fact`）：
+   ```json
+   {
+     "type": "record_state",
+     "replaces": "old-state-id-optional",
+     "source_ref": {"uri": "真实来源", "anchor": "位置"},
+     "state": {
+       "id": "new-state-id",
+       "feature_id": "observatory",
+       "module_id": "layout",
+       "requirement_id": "layout-v2",
+       "fact": "已实现焦点回退并核对代码逻辑。",
+       "source_ref": {"uri": "真实来源", "anchor": "位置"},
+       "observed_at": "2026-12-05T10:00:00Z",
+       "verification_status": "code_verified",
+       "verification": []
+     }
+   }
+   ```
+
+2. **新增问题 `record_question` vs 更新已有问题 `transition_question`**：
+   - **`record_question` 只能创建全新问题 ID**（`project_id` 可省略，由 `--project` 自动补齐；项目级设 `feature_id: null, module_id: null`，未绑定需求设 `requirement_key: null, requirement_version_id: null`）：
+   ```json
+   {
+     "type": "record_question",
+     "source_ref": {"uri": "真实来源", "anchor": "位置"},
+     "question": {
+       "id": "q-new-id",
+       "feature_id": "observatory",
+       "module_id": "layout",
+       "requirement_key": "layout-v1",
+       "requirement_version_id": "layout-v2",
+       "text": "拖出边界后是否立即断开重连？",
+       "blocks_actions": ["edit"],
+       "source_ref": {"uri": "真实来源", "anchor": "位置"}
+     }
+   }
+   ```
+   - **对已有问题 ID 再次调用 `record_question` 会报 `DUPLICATE_ID`！** 关闭（`resolved`）、撤回（`dismissed`）或重开（`open`）已有问题，必须在 `changes` 中使用 **`transition_question`**（问题正文不支持原地改写；若问题口径本身变化，先将旧 ID `dismissed`，再用新 ID `record_question`）：
+   ```json
+   {
+     "type": "transition_question",
+     "question_id": "q-new-id",
+     "expected_status": "open",
+     "status": "resolved",
+     "current_version_id": "layout-v2",
+     "reason": "用户已确认拖出边界立即取消重连。",
+     "source_ref": {"uri": "真实来源", "anchor": "位置"}
+   }
+   ```
 
 新知识、独立决定与任务都有共享字段：
 
@@ -87,7 +142,7 @@ capture 必须包含 requirements/states/decisions/questions/knowledge/pointers 
 
 prepare 自动生成 ID/记录时间；结果未知时重试原 append 文件，不重新 prepare 生成不同时间。STALE_REVISION 时读取当前相关记录，合并后以新 request_id 重新准备。expected_version 不能只自增绕过冲突。prepare 回执列出 counts 和 task_capture；append 成功证明整批提交。调用方仍需核对本轮事实是否完整入库。
 
-当前 CR 状态使用 schema 0.3 和投影 memory-0.5.0，最低 CLI 0.5.0。0.4.1 投影可继续原有接续操作，使用 CR 状态时通过 `ensure-ready --cr-statuses` 或预览后的 `upgrade` 升级。迁移及授权见 [CLI 参考](cli.md)。
+当前版本使用 schema 0.3 和单文件 SQLite 投影 `memory-0.6.0`（最低 CLI 0.6.0）。`memory-0.5.0` / `0.4.1` 旧文件型存储可通过 `ensure-ready`（配合有效自动政策）或 `upgrade-plan` → `upgrade` 平滑迁入 `memory.db`，随后可用 `compact-plan` → `compact` 无损回收旧散落目录空间。迁移及授权见 [CLI 参考](cli.md)。
 
 ## 0.4.1 / 0.4.2 写入与接续
 

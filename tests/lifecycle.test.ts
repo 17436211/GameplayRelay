@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,writeFileSync,cpSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -53,6 +54,27 @@ test('joint Decision and Pointer stay visible for B as review summaries; confirm
   assert.throws(()=>prepare(s,{...review,expected_requirement_ids:['layout-drag']}),code('STALE_ASSOCIATION'));
 });
 
+test('successive pointer association reviews update the persisted record for both endpoints', t => {
+  const s = fixture(t);
+  s.upgrade();
+  related(s);
+  const replacement = commit(s, revise(s)).events[0];
+  assert.equal(replacement.type, 'replace_requirement');
+  if (replacement.type !== 'replace_requirement') return;
+  const targets = ['layout-drag', replacement.requirement.id];
+  for (const target of targets) {
+    commit(s, {
+      operation: 'review_association', record_id: 'joint-pointer', target_version_id: target,
+      expected_requirement_ids: ['layout-v2', 'layout-drag'], outcome: 'confirmed_applicable',
+      reason: 'Reviewed this endpoint', source_ref: source,
+    }, 'review-' + target);
+  }
+  const record = s.store.records(s.id, { ids: ['joint-pointer'] }).items[0];
+  assert.deepEqual(new Set(record.data.requirement_ids as string[]), new Set(targets));
+  const plan = s.store.planCompact(s.id);
+  s.store.compact(s.id, { plan_id: plan.plan_id, base_revision: plan.base_revision, authorization: s.auth('manage_project') });
+});
+
 test('structured relation reviews pin both endpoints, diagnose cycles and require renewed review after either version changes',t=>{
   const s=fixture(t);s.upgrade();const relation={id:'depends',project_id:s.id,from_version_id:'layout-drag',to_requirement_key:'layout-v1',to_version_id:'layout-v2',kind:'depends_on',source_ref:source};commit(s,{operation:'record_requirement_relation',relation,source_ref:source},'add-relation');
   commit(s,{operation:'record_requirement_relation',relation:{...relation,id:'reverse',from_version_id:'layout-v2',to_requirement_key:'layout-drag',to_version_id:'layout-drag'},source_ref:source},'reverse-relation');assert.ok(reviews(s).items.filter(i=>i.kind==='relation').every(i=>i.cycle));
@@ -102,7 +124,8 @@ test('compiled CLI prepares incremental change to a file, appends idempotently a
 });
 
 test('damaged lifecycle projection is rejected; excess relation capacity cannot publish',t=>{
-  const s=fixture(t);s.upgrade();commit(s,revise(s));const revision=s.store.snapshot(s.id).revision!,file=join(s.projectDir,'revisions',revision,'modules/observatory/layout.json'),original=readFileSync(file,'utf8');const damaged=JSON.parse(original);damaged.payload.lifecycle.items[0].status='confirmed_applicable';writeFileSync(file,JSON.stringify(damaged));assert.throws(()=>build({...s.store.snapshot(s.id),query:keyQuery(s)}),code('CORRUPT_STORE'));writeFileSync(file,original);
+  const s=fixture(t);s.upgrade();commit(s,revise(s));const revision=s.store.snapshot(s.id).revision!;
+  {const db=new DatabaseSync(join(s.projectDir,'memory.db'));const revRow=db.prepare('SELECT modules_map_json FROM revisions WHERE revision=?').get(revision) as {modules_map_json:string};const csum=JSON.parse(revRow.modules_map_json)['observatory/layout'];const original=(db.prepare('SELECT payload_json FROM blobs WHERE checksum=?').get(csum) as {payload_json:string}).payload_json;const damaged=JSON.parse(original);damaged.lifecycle.items[0].status='confirmed_applicable';db.prepare('UPDATE blobs SET payload_json=? WHERE checksum=?').run(JSON.stringify(damaged),csum);db.close();assert.throws(()=>build({...s.store.snapshot(s.id),query:keyQuery(s)}),code('CORRUPT_STORE'));const db2=new DatabaseSync(join(s.projectDir,'memory.db'));db2.prepare('UPDATE blobs SET payload_json=? WHERE checksum=?').run(original,csum);db2.close();}
   const r=memory(s).requirements.find(r=>r.requirement_key==='layout-v1')!;const events=Array.from({length:2001},(_,i)=>({id:`capacity-event-${i}`,type:'record_requirement_relation',recorded_at:now,source_ref:source,relation:{id:`capacity-relation-${i}`,project_id:s.id,from_version_id:'layout-drag',to_requirement_key:'layout-v1',to_version_id:r.id,kind:'depends_on',source_ref:source}}));assert.throws(()=>s.append(events as Event[]),code('LIFECYCLE_CAPACITY'));assert.equal(s.store.snapshot(s.id).revision,revision);
 });
 

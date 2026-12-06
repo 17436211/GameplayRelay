@@ -73,4 +73,4 @@ JSON 输入使用 `feature_id`、`module_id`、`status_id`、`status_mode`、`re
 
 ## 兼容
 
-使用 CR 状态时，已有库通过 `upgrade-plan` / `upgrade` 或有效政策下的 `ensure-ready --cr-statuses` 升级到 `memory-0.5.0`。常规 `ensure-ready` 在 0.4.1 投影仍可运行旧命令时会报告 `cr_status_upgrade_required: true`。新投影保留原业务事件和既有验收，旧 CR 进入「未设置」。项目或玩法目录尚未登记时，先登记相应范围。
+使用 CR 状态与单文件 SQLite 存储时，已有库通过 `upgrade-plan` / `upgrade` 或有效政策下的 `ensure-ready --cr-statuses` 升级到当前投影 `memory-0.6.0`（保留对 `memory-0.5.0` 的只读与平滑迁移兼容）。常规 `ensure-ready` 在 0.4.1 投影仍可运行旧命令时会报告 `cr_status_upgrade_required: true`；在 0.5.0 投影上会提示升级至 `memory-0.6.0`。新投影保留原业务事件和既有验收，旧 CR 进入「未设置」。项目或玩法目录尚未登记时，先登记相应范围。

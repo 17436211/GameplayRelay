@@ -1,8 +1,34 @@
-import {createHash} from 'node:crypto';
-import {RelayError} from './model.ts';
+import { createHash } from 'node:crypto';
+import { RelayError } from './model.ts';
+
 export function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${canonical((value as Record<string, unknown>)[k])}`).join(',')}}`;
-  const json=JSON.stringify(value); if(json===undefined)throw new RelayError('INVALID_DATA','Undefined data cannot be persisted.'); return json;
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'number') return Number.isFinite(value) ? JSON.stringify(value) : 'null';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (value === null) return 'null';
+  if (Array.isArray(value)) {
+    const len = value.length;
+    if (len === 0) return '[]';
+    let out = '[' + canonical(value[0]);
+    for (let i = 1; i < len; i++) out += ',' + canonical(value[i]);
+    return out + ']';
+  }
+  if (typeof value === 'object') {
+    if (typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+      return canonical((value as { toJSON: () => unknown }).toJSON());
+    }
+    const rec = value as Record<string, unknown>;
+    const keys = Object.keys(rec).sort();
+    const len = keys.length;
+    if (len === 0) return '{}';
+    let out = '{' + JSON.stringify(keys[0]) + ':' + canonical(rec[keys[0]]);
+    for (let i = 1; i < len; i++) {
+      const k = keys[i];
+      out += ',' + JSON.stringify(k) + ':' + canonical(rec[k]);
+    }
+    return out + '}';
+  }
+  throw new RelayError('INVALID_DATA', 'Undefined data cannot be persisted.');
 }
-export const hash=(value:unknown)=>createHash('sha256').update(canonical(value)).digest('hex');
+
+export const hash = (value: unknown) => createHash('sha256').update(canonical(value), 'utf8').digest('hex');
