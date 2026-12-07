@@ -78,7 +78,8 @@ test('status writes and indexed queries preserve existing overview, build and re
   assert.equal(pending.items[0].requirement_key, key);
   assert.equal(pending.items[0].cr_status?.remaining_work, '缺原物料的手柄焦点恢复');
   assert.equal(pending.items[0].selection.revision, result.revision);
-  assert.deepEqual(pending.reads.map(path => path.split(/[\\/]/).at(-1)), ['binding.json', 'CURRENT', 'manifest.json', 'cr_statuses.json']);
+  assert.deepEqual(pending.reads.map(path => path.split(/[\\/]/).at(-1)), ['binding.json', 'CURRENT', 'memory.db']);
+  assert.deepEqual(pending.logical_reads, ['manifest', 'index:cr_statuses']);
   assert.equal(s.store.overview(s.id, {feature_id: feature, status_id: 'implemented'}).total, 0);
   assert.equal(s.store.overview(s.id, {feature_id: feature, status_id: 'partially_implemented', requirement_key: key}).total, 1);
   const after = s.store.overview(s.id, {feature_id: feature, module_id: module, as_of: before.as_of});

@@ -57,7 +57,7 @@ export function decodeCursor(cursor) {
         throw new RelayError('INVALID_CURSOR', 'Malformed cursor.');
     }
 }
-export function queryOverview(index, revision, input, reads) {
+export function queryOverview(index, revision, input, reads, logical_reads) {
     const asOf = input.as_of ?? (input.cursor ? decodeCursor(input.cursor).as_of : undefined) ?? new Date().toISOString();
     const now = typeof asOf === 'string' ? dateValue(asOf) : null;
     if (now === null || now > Date.now())
@@ -89,9 +89,9 @@ export function queryOverview(index, revision, input, reads) {
         feature ? feature.modules.map(m => ({ type: 'module', id: m.id, name: m.name, counts: count(scopeRows.filter(r => r.module_id === m.id), feature.id, m.id), query: { feature_id: feature.id, module_id: m.id } })) :
             index.features.map(f => ({ type: 'feature', id: f.id, name: f.name, counts: count(scopeRows.filter(r => r.feature_id === f.id), f.id), query: { feature_id: f.id } }));
     const key = hash({ project: index.project_id, revision, feature: input.feature_id ?? null, module: input.module_id ?? null, as_of: asOf });
-    return boundedPage(rows, { project_id: index.project_id, revision, as_of: asOf, counts: count(scopeRows, input.feature_id, input.module_id), counting_note: 'Counts overlap. with_current_state means a recorded current fact, not proven implementation. Ancestor questions appear in child scopes; do not sum child question counts. No completion percentage.', reads }, input, key, { as_of: asOf });
+    return boundedPage(rows, { project_id: index.project_id, revision, as_of: asOf, counts: count(scopeRows, input.feature_id, input.module_id), counting_note: 'Counts overlap. with_current_state means a recorded current fact, not proven implementation. Ancestor questions appear in child scopes; do not sum child question counts. No completion percentage.', reads, ...(logical_reads ? { logical_reads } : {}) }, input, key, { as_of: asOf });
 }
-export function queryCrStatuses(index, revision, input, reads) {
+export function queryCrStatuses(index, revision, input, reads, logical_reads) {
     const { feature_id, module_id, status_id, requirement_key } = input;
     const mode = input.status_mode === undefined ? 'all' : input.status_mode;
     if (!['all', 'unfinished', 'unset', 'definitions'].includes(mode))
@@ -107,7 +107,7 @@ export function queryCrStatuses(index, revision, input, reads) {
         throw new RelayError('INVALID_SCOPE', 'Module requires its Feature and must belong to it.');
     const cursorKey = hash({ project: index.project_id, revision, feature_id: feature_id ?? null, module_id: module_id ?? null,
         requirement_key: requirement_key ?? null, status_id: status_id ?? null, mode });
-    const summary = { project_id: index.project_id, revision, feature_id: feature_id ?? null, module_id: module_id ?? null, reads };
+    const summary = { project_id: index.project_id, revision, feature_id: feature_id ?? null, module_id: module_id ?? null, reads, ...(logical_reads ? { logical_reads } : {}) };
     if (mode === 'definitions') {
         if (!feature || module_id !== undefined || requirement_key !== undefined)
             throw new RelayError('INVALID_SCOPE', 'Status definitions require a Feature only.');

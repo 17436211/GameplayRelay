@@ -68,7 +68,7 @@ export function rank(index, query, scope, kinds) {
     }).filter(r => r.score > 0).sort((a, b) => b.score - a.score || a.r.id.localeCompare(b.r.id, 'en'));
 }
 export function candidate(row) { const { search_text: _search, terms: _terms, refs: _refs, code_refs: _code, ...r } = row; return r; }
-export function discover(index, revision, inputValue, reads) {
+export function discover(index, revision, inputValue, reads, logical_reads) {
     const input = object(inputValue);
     fields(input, ['query'], ['kinds', 'scopes', 'max_bytes', 'cursor']);
     text(input.query, 4000);
@@ -88,6 +88,6 @@ export function discover(index, revision, inputValue, reads) {
     const ranked = rank(index, input.query, input.scopes, input.kinds);
     const results = ranked.map(({ r, score, matches, scope_matches }) => ({ ...candidate(r), score, matched_terms: matches, matched_scope_terms: scope_matches, detail_query: { ids: [r.id] }, execution_authority: false }));
     const key = hash({ revision, query: input.query, kinds: input.kinds ?? null, scopes: input.scopes ?? null });
-    return boundedPage(results, { schema_version: '0.1', project_id: index.project_id, revision, status: results.length ? 'candidates' : 'no_match', execution_authority: false, reads }, { ...input, max_bytes: input.max_bytes ?? 20000 }, key);
+    return boundedPage(results, { schema_version: '0.1', project_id: index.project_id, revision, status: results.length ? 'candidates' : 'no_match', execution_authority: false, reads, ...(logical_reads ? { logical_reads } : {}) }, { ...input, max_bytes: input.max_bytes ?? 20000 }, key);
 }
 //# sourceMappingURL=discovery.js.map

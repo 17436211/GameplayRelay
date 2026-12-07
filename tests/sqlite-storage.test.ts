@@ -1220,3 +1220,54 @@ test('interrupted SQLite writes: hot rollback journal and uncommitted orphan mem
     changed: false,
   });
 });
+
+
+test('SQLite read traces report existing physical files and bounded logical reads before and after compact', t => {
+  const s = fixture(t);
+  const legacy = s.store.snapshot(s.id);
+  legacy.readModule('observatory', 'layout');
+  assert.ok(legacy.reads.every(p => fs.existsSync(p)));
+  assert.ok(legacy.reads.some(p => p.endsWith(path.join('modules', 'observatory', 'layout.json'))));
+  assert.equal(legacy.logical_reads, undefined);
+  s.upgrade();
+  const check = () => {
+    const before = fileDigest(s.projectDir);
+    const result = build({ ...s.store.snapshot(s.id), query: s.selected('layout-v2') });
+    assert.equal(result.context.current_requirements[0].id, 'layout-v2');
+    assert.equal(result.trace.budget.used_bytes, Buffer.byteLength(JSON.stringify(result.context), 'utf8'));
+    const expected = ['binding.json', 'CURRENT', 'memory.db'].map(p => path.join(s.projectDir, p));
+    assert.deepEqual(result.trace.reads, expected);
+    assert.deepEqual(result.trace.logical_reads, ['manifest', 'module:observatory/layout']);
+    const snapshot = s.store.snapshot(s.id);
+    assert.deepEqual(snapshot.logical_reads, ['manifest']);
+    snapshot.readModule('observatory', 'layout');
+    snapshot.readModule('observatory', 'layout');
+    assert.deepEqual(snapshot.logical_reads, ['manifest', 'module:observatory/layout']);
+    const queryPath = path.join(s.dir, 'sqlite-trace-query.json');
+    fs.writeFileSync(queryPath, JSON.stringify(s.selected('layout-v2')));
+    const cli = spawnSync(process.execPath, [cliEntryPath, 'build', '--store', s.store.root, '--project', s.id, '--query', queryPath], { encoding: 'utf8' });
+    assert.equal(cli.status, 0, cli.stderr || cli.stdout);
+    const cliResult = JSON.parse(cli.stdout);
+    assert.deepEqual(cliResult.trace.reads, expected);
+    assert.deepEqual(cliResult.trace.logical_reads, result.trace.logical_reads);
+    assert.equal(cliResult.context.current_requirements[0].id, 'layout-v2');
+    for (const [page, logical] of [
+      [s.store.overview(s.id, {}), 'index:overview'],
+      [s.store.overview(s.id, { status_mode: 'unfinished' }), 'index:cr_statuses'],
+      [s.store.questions(s.id, {}), 'index:questions'],
+      [s.store.discover(s.id, { query: 'layout' }), 'index:discovery'],
+      [s.store.records(s.id, { ids: ['layout-v2'] }), 'record:layout-v2'],
+      [s.store.tasks(s.id, {}), 'index:continuity'],
+      [s.store.reviews(s.id, { feature_id: 'observatory', module_id: 'layout' }), 'module:observatory/layout'],
+    ] as const) {
+      assert.deepEqual(page.reads, expected);
+      assert.ok(page.logical_reads?.includes(logical));
+      assert.ok(page.reads.every(p => fs.existsSync(p)));
+    }
+    assert.equal(fileDigest(s.projectDir), before);
+  };
+  check();
+  const plan = s.store.planCompact(s.id, { prune_legacy_layout: true });
+  s.store.compact(s.id, { base_revision: plan.base_revision, plan_id: plan.plan_id, prune_legacy_layout: true, authorization: s.auth('manage_project') });
+  check();
+});
