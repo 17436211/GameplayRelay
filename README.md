@@ -1,6 +1,8 @@
-# GameplayRelay v0.6.0（SQLite 内容寻址存储 · CR 状态与筛选）
+# GameplayRelay v0.6.1（SQLite 内容寻址存储 · CR 状态与筛选）
 
 为持续开发中的 Gameplay 任务恢复当前有效事实，生成有界 Task Context，并通过 Context Trace 解释信息选择。部署形式为 CLI + Skill。`ready` 表示资料足以开始当前任务；实际完成条件由 Requirement 的 Verification Contract 定义。
+
+v0.6.1 修复 SQLite 读取追踪：`reads` 返回实际物理文件路径，`logical_reads` 保留索引、记录和 Module 的逻辑读取范围。
 
 每个玩法可使用产品默认 CR 状态、扩充一份自定义状态集，或完全自定义。说「更新 Relay」时，Agent 会检查受影响的 CR，记录有依据的状态变化。查询由 CLI 从当前版本索引返回。命令和写入示例见 [CR 状态参考](skills/gameplay-relay/references/cr-status.md)。
 

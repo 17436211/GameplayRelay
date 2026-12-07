@@ -1,4 +1,4 @@
-export const CLI_VERSION = '0.6.0';
+export const CLI_VERSION = '0.6.1';
 export const PROJECTION_MIN_CLI_VERSION = '0.6.0';
 export const PROJECTION_VERSION = 'memory-0.6.0';
 export const PRE_SQLITE_PROJECTION = 'memory-0.5.0';
