@@ -945,7 +945,8 @@ export class Store {
         const state = this.storageState(projectId, dir);
         if (state.mode === 'sqlite') {
             const { revision, manifest, modulesMap } = state.sqlite.snapshotData();
-            reads.push(path.join(dir, 'revisions', revision, 'manifest.json'));
+            reads.push(state.sqlite.dbPath);
+            const logical_reads = ['manifest'];
             this.validateManifestCompatibility(projectId, manifest);
             let selected;
             let cached;
@@ -962,14 +963,14 @@ export class Store {
                 const csum = modulesMap[key];
                 if (!csum)
                     fail('CORRUPT_STORE', 'Missing Module in SQLite snapshot.');
-                reads.push(path.join(dir, 'revisions', revision, 'modules', featureId, `${moduleId}.json`));
+                logical_reads.push(`module:${key}`);
                 cached = state.sqlite.readPinnedModule(revision, key, csum);
                 if (cached.feature_id !== featureId || cached.module_id !== moduleId)
                     fail('CORRUPT_STORE', 'Module scope mismatch.');
                 selected = key;
                 return cached;
             };
-            return { project, revision, manifest, reads, readModule };
+            return { project, revision, manifest, reads, logical_reads, readModule };
         }
         const revision = state.mode === 'file' ? state.revision : null;
         let manifest = null;
@@ -2126,9 +2127,9 @@ export class Store {
             fail('INVALID_REFERENCE', 'Requirement key is outside this current scope.');
         const memory = snapshot.readModule(feature, module), items = (memory.lifecycle?.items ?? []).filter(i => (!input.kind || i.kind === input.kind) && (!input.requirement_key || i.requirement_key === input.requirement_key));
         const key = hash({ projectId, revision: snapshot.revision, feature, module, kind: input.kind ?? null, requirement_key: input.requirement_key ?? null });
-        return this.lifecyclePage(items, { project_id: projectId, revision: snapshot.revision, feature_id: feature, module_id: module, reads: snapshot.reads }, input, key);
+        return this.lifecyclePage(items, { project_id: projectId, revision: snapshot.revision, feature_id: feature, module_id: module, reads: snapshot.reads, ...(snapshot.logical_reads ? { logical_reads: snapshot.logical_reads } : {}) }, input, key);
     }
-    buildSqliteSnapshotHandle(project, dir, sqlite, revision, manifest, modulesMap, reads) {
+    buildSqliteSnapshotHandle(project, sqlite, revision, manifest, modulesMap, reads, logical_reads) {
         if (!['0.1', '0.2', '0.3'].includes(manifest.schema_version))
             fail('UNSUPPORTED_SCHEMA', 'Unsupported Memory schema; use a compatible CLI or a reviewed migration. No files were modified.');
         if (manifest.schema_version !== '0.1' && !READABLE_PROJECTIONS.includes(manifest.projection_version ?? ''))
@@ -2152,14 +2153,14 @@ export class Store {
             const csum = modulesMap[key];
             if (!csum)
                 fail('CORRUPT_STORE', 'Missing Module in SQLite snapshot.');
-            reads.push(path.join(dir, 'revisions', revision, 'modules', featureId, `${moduleId}.json`));
+            logical_reads.push(`module:${key}`);
             cached = sqlite.readPinnedModule(revision, key, csum);
             if (cached.feature_id !== featureId || cached.module_id !== moduleId)
                 fail('CORRUPT_STORE', 'Module scope mismatch.');
             selected = key;
             return cached;
         };
-        return { project, revision, manifest, reads, readModule };
+        return { project, revision, manifest, reads, logical_reads, readModule };
     }
     queryIndex(projectId, name) {
         const project = this.project(projectId);
@@ -2170,13 +2171,13 @@ export class Store {
             const reads = [
                 path.join(dir, 'binding.json'),
                 path.join(dir, 'CURRENT'),
-                path.join(dir, 'revisions', revision, 'manifest.json'),
+                state.sqlite.dbPath,
             ];
-            const snapshot = this.buildSqliteSnapshotHandle(project, dir, state.sqlite, revision, manifest, modulesMap, reads);
+            const logical_reads = ['manifest', `index:${name}`];
+            const snapshot = this.buildSqliteSnapshotHandle(project, state.sqlite, revision, manifest, modulesMap, reads, logical_reads);
             const projection = manifest.projection_version;
             if (name === 'cr_statuses' ? !supportsCrStatuses(projection) : !supportsContinuityCommands(projection))
                 fail('UPGRADE_REQUIRED', name === 'cr_statuses' ? 'Upgrade to the current projection before using CR status filters.' : 'Upgrade Memory before reading this index.');
-            reads.push(path.join(dir, 'revisions', revision, `${name}.json`));
             return { snapshot, data };
         }
         const snapshot = this.snapshot(projectId);
@@ -2209,7 +2210,7 @@ export class Store {
             (!selected || relevantQuestion(q, selected.feature_id, selected.module_id, selected.requirement_key)) &&
             (status === 'all' || (status === 'attention' ? (q.status === 'open' || q.version_changed) : q.status === status))).map(questionSummary);
         const key = hash({ projectId, revision: snapshot.revision, feature: input.feature_id ?? null, module: input.module_id ?? null, key: input.requirement_key ?? null, status });
-        return boundedPage(rows, { project_id: projectId, revision: snapshot.revision, status, reads: snapshot.reads }, input, key);
+        return boundedPage(rows, { project_id: projectId, revision: snapshot.revision, status, reads: snapshot.reads, ...(snapshot.logical_reads ? { logical_reads: snapshot.logical_reads } : {}) }, input, key);
     }
     overview(projectId, request) {
         const input = obj(request, 'overview');
@@ -2222,13 +2223,13 @@ export class Store {
             const index = data;
             if (index.project_id !== projectId || index.schema_version !== '0.1')
                 fail('CORRUPT_STORE', 'Invalid CR status index.');
-            return queryCrStatuses(index, snapshot.revision, input, snapshot.reads);
+            return queryCrStatuses(index, snapshot.revision, input, snapshot.reads, snapshot.logical_reads);
         }
         const { snapshot, data } = this.queryIndex(projectId, 'overview');
         const index = data;
         if (index.project_id !== projectId || index.schema_version !== '0.1')
             fail('CORRUPT_STORE', 'Overview project or schema mismatch.');
-        return queryOverview(index, snapshot.revision, input, snapshot.reads);
+        return queryOverview(index, snapshot.revision, input, snapshot.reads, snapshot.logical_reads);
     }
     memoryReader(projectId, includeContinuity = false) {
         const project = this.project(projectId);
@@ -2239,24 +2240,24 @@ export class Store {
             const reads = [
                 path.join(dir, 'binding.json'),
                 path.join(dir, 'CURRENT'),
-                path.join(dir, 'revisions', pinned.revision, 'manifest.json'),
+                state.sqlite.dbPath,
             ];
-            const snapshot = this.buildSqliteSnapshotHandle(project, dir, state.sqlite, pinned.revision, pinned.manifest, pinned.modulesMap, reads);
+            const logical_reads = ['manifest', 'index:discovery'];
+            const snapshot = this.buildSqliteSnapshotHandle(project, state.sqlite, pinned.revision, pinned.manifest, pinned.modulesMap, reads, logical_reads);
             if (!supportsContinuityCommands(pinned.manifest.projection_version))
                 fail('UPGRADE_REQUIRED', 'Upgrade Memory before reading this index.');
-            reads.push(path.join(dir, 'revisions', pinned.revision, 'discovery.json'));
             const index = pinned.index;
             if (index.project_id !== projectId || index.schema_version !== '0.1' || !Array.isArray(index.rows))
                 fail('CORRUPT_STORE', 'Invalid discovery index.');
             if (includeContinuity) {
-                reads.push(path.join(dir, 'revisions', pinned.revision, 'continuity.json'));
+                logical_reads.push('index:continuity');
             }
             const read = (id) => {
                 validId(id, 'record_id');
                 const row = index.rows.find(r => r.id === id);
                 if (!row)
                     fail('RECORD_NOT_FOUND', `No current record ${id}.`);
-                reads.push(path.join(dir, 'revisions', pinned.revision, 'records', `${id}.json`));
+                logical_reads.push(`record:${id}`);
                 const record = pinned.readRecord(id);
                 if (record.id !== id || record.version !== row.version || record.kind !== row.kind || record.lifecycle !== row.lifecycle)
                     fail('CORRUPT_STORE', 'Current record and discovery index differ.');
@@ -2278,7 +2279,7 @@ export class Store {
             fail('CORRUPT_STORE', 'Current record and discovery index differ.'); return record; };
         return { snapshot, index, continuity, read };
     }
-    discover(projectId, input) { const { snapshot, index } = this.memoryReader(projectId); return discoverMemory(index, snapshot.revision, input, snapshot.reads); }
+    discover(projectId, input) { const { snapshot, index } = this.memoryReader(projectId); return discoverMemory(index, snapshot.revision, input, snapshot.reads, snapshot.logical_reads); }
     records(projectId, request) {
         const input = obj(request, 'records');
         fields(input, ['ids', 'max_bytes', 'cursor'], ['ids'], 'records');
@@ -2286,7 +2287,7 @@ export class Store {
         const { snapshot, index, read } = this.memoryReader(projectId);
         const missing = selected.filter(id => !index.rows.some(r => r.id === id));
         const rows = selected.filter(id => !missing.includes(id)).map(read);
-        return boundedPage(rows, { schema_version: '0.1', project_id: projectId, revision: snapshot.revision, missing, reads: snapshot.reads }, { ...input, max_bytes: input.max_bytes ?? 20000 }, hash({ revision: snapshot.revision, ids: selected }));
+        return boundedPage(rows, { schema_version: '0.1', project_id: projectId, revision: snapshot.revision, missing, reads: snapshot.reads, ...(snapshot.logical_reads ? { logical_reads: snapshot.logical_reads } : {}) }, { ...input, max_bytes: input.max_bytes ?? 20000 }, hash({ revision: snapshot.revision, ids: selected }));
     }
     sessionReview(projectId, input) {
         const { snapshot, index } = this.memoryReader(projectId);
@@ -2309,13 +2310,13 @@ export class Store {
         if (!continuity || continuity.project_id !== projectId || continuity.schema_version !== '0.1')
             fail('CORRUPT_STORE', 'Invalid continuity index.');
         const rows = index.rows.filter(r => r.kind === 'task' && r.lifecycle === 'active' && (input.status === 'all' || (input.status ? r.status === input.status : r.status !== 'completed'))).map(candidate);
-        return boundedPage(rows, { schema_version: '0.1', project_id: projectId, revision: snapshot.revision, active_task_id: continuity.active_task_id, reads: snapshot.reads }, input, hash({ revision: snapshot.revision, status: input.status ?? 'unfinished' }));
+        return boundedPage(rows, { schema_version: '0.1', project_id: projectId, revision: snapshot.revision, active_task_id: continuity.active_task_id, reads: snapshot.reads, ...(snapshot.logical_reads ? { logical_reads: snapshot.logical_reads } : {}) }, input, hash({ revision: snapshot.revision, status: input.status ?? 'unfinished' }));
     }
     resume(projectId, input) {
         const { snapshot, index, continuity, read } = this.memoryReader(projectId, true);
         if (!continuity || continuity.project_id !== projectId || continuity.schema_version !== '0.1')
             fail('CORRUPT_STORE', 'Invalid continuity index.');
-        return resumeMemory(input, { project_id: projectId, revision: snapshot.revision, workspace: snapshot.project.workspace, manifest: snapshot.manifest, index, continuity, read, reads: snapshot.reads });
+        return resumeMemory(input, { project_id: projectId, revision: snapshot.revision, workspace: snapshot.project.workspace, manifest: snapshot.manifest, index, continuity, read, reads: snapshot.reads, ...(snapshot.logical_reads ? { logical_reads: snapshot.logical_reads } : {}) });
     }
     prepare(projectId, request) {
         const input = obj(request, 'prepare');
@@ -2621,7 +2622,7 @@ export class Store {
                     missing.push(id);
             }
         }
-        const result = { project: snapshot.project, revision: snapshot.revision, compatibility: { memory_schema: snapshot.manifest?.schema_version ?? null, supported: ['0.1', '0.2', '0.3'], migration_required: !!snapshot.manifest && (snapshot.manifest.schema_version !== '0.3' || !supportsContinuityCommands(snapshot.manifest.projection_version) || !snapshot.manifest.legacy_write_guard || (snapshot.manifest.projection_version !== PRE_STATUS_PROJECTION && snapshot.manifest.projection_version !== PROJECTION_VERSION)) }, records, missing, reads: snapshot.reads };
+        const result = { project: snapshot.project, revision: snapshot.revision, compatibility: { memory_schema: snapshot.manifest?.schema_version ?? null, supported: ['0.1', '0.2', '0.3'], migration_required: !!snapshot.manifest && (snapshot.manifest.schema_version !== '0.3' || !supportsContinuityCommands(snapshot.manifest.projection_version) || !snapshot.manifest.legacy_write_guard || (snapshot.manifest.projection_version !== PRE_STATUS_PROJECTION && snapshot.manifest.projection_version !== PROJECTION_VERSION)) }, records, missing, reads: snapshot.reads, ...(snapshot.logical_reads ? { logical_reads: snapshot.logical_reads } : {}) };
         if (Buffer.byteLength(JSON.stringify(result), 'utf8') > budget)
             fail('BUDGET_TOO_SMALL', 'Current record inspection exceeds max_bytes; narrow IDs or increase budget. No history was read.');
         return result;

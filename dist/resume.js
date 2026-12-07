@@ -210,10 +210,10 @@ export function resume(inputValue, ctx) {
     }
     const uniqueGaps = [...new Map(gaps.map(g => [`${g.code}:${g.message}`, g])).values()];
     const omitted = [];
-    const readRoot = dirname(ctx.reads.find(p => p.endsWith('discovery.json')));
+    const readRoot = ctx.logical_reads ? dirname(ctx.reads[0]) : dirname(ctx.reads.find(p => p.endsWith('discovery.json')));
     const groupedBaselines = [...new Set(baselineResults.map(b => canonical(b.baseline)))].map(key => ({ record_ids: baselineResults.filter(b => canonical(b.baseline) === key).map(b => b.record_id), baseline: JSON.parse(key) }));
     const shared = { scopes: [], requirements: [], sources: [] };
-    const result = { ...base, status: uniqueGaps.some(g => g.blocking) ? 'needs_review' : 'ready', ready_for_requested_action: !uniqueGaps.some(g => g.blocking), task: compactRecord(record, groupedBaselines, ctx.project_id, shared), required_records: loaded.filter(r => r.id !== taskId).map(r => compactRecord(r, groupedBaselines, ctx.project_id, shared)), shared, verification, code_baselines: groupedBaselines, code_baseline_coverage: baselineResults.length ? 'recorded_files_only' : 'unknown', knowledge_candidates: knowledge, gaps: uniqueGaps, omitted, required_count: required.size, restored_count: loaded.length, read_root: readRoot, reads: ctx.reads.map(p => relative(readRoot, p).replaceAll('\\', '/')), budget: { limit_bytes: budget, used_bytes: 0 }, source_quotes: {}, metadata_details: { command: 'records', fields: ['question.latest_event_id', 'task.capture.reason unless incomplete'], question_created_at: 'equals updated_at when omitted' }, note: 'Compact: scope_ref/requirement_refs_ref/source_ref_id index shared.scopes/requirements/sources; common data fields are on envelope, statement/fact/text equal summary; code_baseline_refs index code_baselines; quote_ref indexes source_quotes. Use records for full editable data. Candidates are not authority; unchanged hashes are not tests.' };
+    const result = { ...base, status: uniqueGaps.some(g => g.blocking) ? 'needs_review' : 'ready', ready_for_requested_action: !uniqueGaps.some(g => g.blocking), task: compactRecord(record, groupedBaselines, ctx.project_id, shared), required_records: loaded.filter(r => r.id !== taskId).map(r => compactRecord(r, groupedBaselines, ctx.project_id, shared)), shared, verification, code_baselines: groupedBaselines, code_baseline_coverage: baselineResults.length ? 'recorded_files_only' : 'unknown', knowledge_candidates: knowledge, gaps: uniqueGaps, omitted, required_count: required.size, restored_count: loaded.length, read_root: readRoot, ...(ctx.logical_reads ? { logical_reads: ctx.logical_reads } : {}), reads: ctx.reads.map(p => relative(readRoot, p).replaceAll('\\', '/')), budget: { limit_bytes: budget, used_bytes: 0 }, source_quotes: {}, metadata_details: { command: 'records', fields: ['question.latest_event_id', 'task.capture.reason unless incomplete'], question_created_at: 'equals updated_at when omitted' }, note: 'Compact: scope_ref/requirement_refs_ref/source_ref_id index shared.scopes/requirements/sources; common data fields are on envelope, statement/fact/text equal summary; code_baseline_refs index code_baselines; quote_ref indexes source_quotes. Use records for full editable data. Candidates are not authority; unchanged hashes are not tests.' };
     factorSourceQuotes(result.task, result.source_quotes);
     factorSourceQuotes(result.required_records, result.source_quotes);
     factorSourceQuotes(result.verification, result.source_quotes);
@@ -233,6 +233,7 @@ export function resume(inputValue, ctx) {
         omitted.push({ kind: 'read_path_trace', count: result.reads.length, reason: 'budget; rerun resume with more max_bytes for paths only; all mandatory records remain' });
         result.reads = [];
         result.read_root = "";
+        delete result.logical_reads;
     }
     if (input.max_bytes === undefined && required.size <= 100 && bytes(result) > 20000) {
         budget = Math.min(65536, Math.ceil((bytes(result) + 256) / 4096) * 4096);
