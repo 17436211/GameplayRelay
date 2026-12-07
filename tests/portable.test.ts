@@ -232,6 +232,12 @@ test('Windows portable product survives relocation without installed Node, npm o
       }));
       assert.equal(upgraded.revision, plan.target_revision);
       assert.ok(upgraded.backup_id);
+      const sqliteBuild = invoke('build', '--query', queryInput);
+      assert.equal(sqliteBuild.context.current_requirements[0].id, result.context.current_requirements[0].id);
+      assert.ok(sqliteBuild.trace.reads.some((target: string) => target.endsWith(`${sep}memory.db`)));
+      assert.ok(sqliteBuild.trace.reads.every((target: string) => existsSync(target) && !target.includes(`${sep}revisions${sep}`)));
+      assert.equal(sqliteBuild.trace.logical_reads.filter((target: string) => target.startsWith('module:')).length, 1);
+      assert.equal(sqliteBuild.trace.budget.used_bytes, Buffer.byteLength(JSON.stringify(sqliteBuild.context), 'utf8'));
 
       const source_ref = authorization.source_ref;
       const common = { scopes: [], requirement_refs: [], source_ref, code_refs: [] };

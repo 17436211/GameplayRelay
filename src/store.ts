@@ -1565,7 +1565,7 @@ export class Store {
     if(input.requirement_key!==undefined&&!snapshot.manifest.active_requirements.some(r=>r.requirement_key===input.requirement_key&&r.feature_id===feature&&r.module_id===module))fail('INVALID_REFERENCE','Requirement key is outside this current scope.');
     const memory=snapshot.readModule(feature,module),items=(memory.lifecycle?.items??[]).filter(i=>(!input.kind||i.kind===input.kind)&&(!input.requirement_key||i.requirement_key===input.requirement_key));
     const key=hash({projectId,revision:snapshot.revision,feature,module,kind:input.kind??null,requirement_key:input.requirement_key??null});
-    return this.lifecyclePage(items,{project_id:projectId,revision:snapshot.revision,feature_id:feature,module_id:module,reads:snapshot.reads,logical_reads:snapshot.logical_reads},input,key);
+    return this.lifecyclePage(items,{project_id:projectId,revision:snapshot.revision,feature_id:feature,module_id:module,reads:snapshot.reads,...(snapshot.logical_reads ? {logical_reads:snapshot.logical_reads} : {})},input,key);
   }
   private buildSqliteSnapshotHandle(
     project: Project,
@@ -1634,7 +1634,7 @@ export class Store {
       (!selected||relevantQuestion(q,selected.feature_id,selected.module_id,selected.requirement_key))&&
       (status==='all'||(status==='attention'?(q.status==='open'||q.version_changed):q.status===status))).map(questionSummary);
     const key=hash({projectId,revision:snapshot.revision,feature:input.feature_id??null,module:input.module_id??null,key:input.requirement_key??null,status});
-    return boundedPage(rows,{project_id:projectId,revision:snapshot.revision,status,reads:snapshot.reads,logical_reads:snapshot.logical_reads},input,key);
+    return boundedPage(rows,{project_id:projectId,revision:snapshot.revision,status,reads:snapshot.reads,...(snapshot.logical_reads ? {logical_reads:snapshot.logical_reads} : {})},input,key);
   }
   overview(projectId: string, request: {status_id?: never; status_mode?: never; requirement_key?: never; [key: string]: unknown}): ReturnType<typeof queryOverview>;
   overview(projectId: string, request: {status_mode: 'definitions'} & Record<string, unknown>): Extract<ReturnType<typeof queryCrStatuses>, {status_set: string}>;
@@ -1703,7 +1703,7 @@ export class Store {
     const input=obj(request,'records');fields(input,['ids','max_bytes','cursor'],['ids'],'records');const selected=ids(input.ids,'ids',100);
     const {snapshot,index,read}=this.memoryReader(projectId);const missing=selected.filter(id=>!index.rows.some(r=>r.id===id));
     const rows=selected.filter(id=>!missing.includes(id)).map(read);
-    return boundedPage(rows,{schema_version:'0.1',project_id:projectId,revision:snapshot.revision,missing,reads:snapshot.reads,logical_reads:snapshot.logical_reads}, {...input,max_bytes:input.max_bytes??20000},hash({revision:snapshot.revision,ids:selected}));
+    return boundedPage(rows,{schema_version:'0.1',project_id:projectId,revision:snapshot.revision,missing,reads:snapshot.reads,...(snapshot.logical_reads ? {logical_reads:snapshot.logical_reads} : {})}, {...input,max_bytes:input.max_bytes??20000},hash({revision:snapshot.revision,ids:selected}));
   }
   sessionReview(projectId: string, input: unknown) {
     const { snapshot, index } = this.memoryReader(projectId);
@@ -1722,12 +1722,12 @@ export class Store {
     const {snapshot,index,continuity}=this.memoryReader(projectId,true);
     if(!continuity||continuity.project_id!==projectId||continuity.schema_version!=='0.1')fail('CORRUPT_STORE','Invalid continuity index.');
     const rows=index.rows.filter(r=>r.kind==='task'&&r.lifecycle==='active'&&(input.status==='all'||(input.status?r.status===input.status:r.status!=='completed'))).map(candidate);
-    return boundedPage(rows,{schema_version:'0.1',project_id:projectId,revision:snapshot.revision,active_task_id:continuity.active_task_id,reads:snapshot.reads,logical_reads:snapshot.logical_reads},input,hash({revision:snapshot.revision,status:input.status??'unfinished'}));
+    return boundedPage(rows,{schema_version:'0.1',project_id:projectId,revision:snapshot.revision,active_task_id:continuity.active_task_id,reads:snapshot.reads,...(snapshot.logical_reads ? {logical_reads:snapshot.logical_reads} : {})},input,hash({revision:snapshot.revision,status:input.status??'unfinished'}));
   }
   resume(projectId:string,input:unknown){
     const {snapshot,index,continuity,read}=this.memoryReader(projectId,true);
     if(!continuity||continuity.project_id!==projectId||continuity.schema_version!=='0.1')fail('CORRUPT_STORE','Invalid continuity index.');
-    return resumeMemory(input,{project_id:projectId,revision:snapshot.revision!,workspace:snapshot.project.workspace,manifest:snapshot.manifest!,index,continuity,read,reads:snapshot.reads,logical_reads:snapshot.logical_reads});
+    return resumeMemory(input,{project_id:projectId,revision:snapshot.revision!,workspace:snapshot.project.workspace,manifest:snapshot.manifest!,index,continuity,read,reads:snapshot.reads,...(snapshot.logical_reads ? {logical_reads:snapshot.logical_reads} : {})});
   }
   prepare(projectId:string,request:unknown):AppendRequest {
     const input=obj(request,'prepare');fields(input,['request_id','base_revision','authorization','changes','capture_code_baselines'],['request_id','base_revision','authorization','changes'],'prepare');validId(input.request_id,'request_id');
@@ -1931,7 +1931,7 @@ export class Store {
       const rows = [...memory.requirements, ...memory.states, ...memory.decision_refs, ...memory.code_pointers];
       for (const id of requested) { const item = rows.find(r => r.id === id); if (item) records.push(item); else missing.push(id); }
     }
-    const result = { project: snapshot.project, revision: snapshot.revision, compatibility: { memory_schema: snapshot.manifest?.schema_version ?? null, supported: ['0.1', '0.2', '0.3'], migration_required: !!snapshot.manifest && (snapshot.manifest.schema_version !== '0.3' || !supportsContinuityCommands(snapshot.manifest.projection_version) || !snapshot.manifest.legacy_write_guard || (snapshot.manifest.projection_version !== PRE_STATUS_PROJECTION && snapshot.manifest.projection_version !== PROJECTION_VERSION)) }, records, missing, reads: snapshot.reads, logical_reads: snapshot.logical_reads };
+    const result = { project: snapshot.project, revision: snapshot.revision, compatibility: { memory_schema: snapshot.manifest?.schema_version ?? null, supported: ['0.1', '0.2', '0.3'], migration_required: !!snapshot.manifest && (snapshot.manifest.schema_version !== '0.3' || !supportsContinuityCommands(snapshot.manifest.projection_version) || !snapshot.manifest.legacy_write_guard || (snapshot.manifest.projection_version !== PRE_STATUS_PROJECTION && snapshot.manifest.projection_version !== PROJECTION_VERSION)) }, records, missing, reads: snapshot.reads, ...(snapshot.logical_reads ? {logical_reads:snapshot.logical_reads} : {}) };
     if (Buffer.byteLength(JSON.stringify(result), 'utf8') > (budget as number)) fail('BUDGET_TOO_SMALL', 'Current record inspection exceeds max_bytes; narrow IDs or increase budget. No history was read.');
     return result;
   }

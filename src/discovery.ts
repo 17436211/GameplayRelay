@@ -59,5 +59,5 @@ export function discover(index:DiscoveryIndex,revision:string,inputValue:unknown
   const ranked=rank(index,input.query,input.scopes as Scope[]|undefined,input.kinds as string[]|undefined);
   const results=ranked.map(({r,score,matches,scope_matches})=>({...candidate(r),score,matched_terms:matches,matched_scope_terms:scope_matches,detail_query:{ids:[r.id]},execution_authority:false}));
   const key=hash({revision,query:input.query,kinds:input.kinds??null,scopes:input.scopes??null});
-  return boundedPage(results,{schema_version:'0.1',project_id:index.project_id,revision,status:results.length?'candidates':'no_match',execution_authority:false,reads,logical_reads}, {...input,max_bytes:input.max_bytes??20000},key);
+  return boundedPage(results,{schema_version:'0.1',project_id:index.project_id,revision,status:results.length?'candidates':'no_match',execution_authority:false,reads,...(logical_reads ? {logical_reads} : {})}, {...input,max_bytes:input.max_bytes??20000},key);
 }

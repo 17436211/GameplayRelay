@@ -1224,9 +1224,11 @@ test('interrupted SQLite writes: hot rollback journal and uncommitted orphan mem
 
 test('SQLite read traces report existing physical files and bounded logical reads before and after compact', t => {
   const s = fixture(t);
-  const legacy = build({ ...s.store.snapshot(s.id), query: s.selected('layout-v2') });
-  assert.ok(legacy.trace.reads.every(p => fs.existsSync(p)));
-  assert.equal(legacy.trace.logical_reads, undefined);
+  const legacy = s.store.snapshot(s.id);
+  legacy.readModule('observatory', 'layout');
+  assert.ok(legacy.reads.every(p => fs.existsSync(p)));
+  assert.ok(legacy.reads.some(p => p.endsWith(path.join('modules', 'observatory', 'layout.json'))));
+  assert.equal(legacy.logical_reads, undefined);
   s.upgrade();
   const check = () => {
     const before = fileDigest(s.projectDir);
@@ -1236,6 +1238,19 @@ test('SQLite read traces report existing physical files and bounded logical read
     const expected = ['binding.json', 'CURRENT', 'memory.db'].map(p => path.join(s.projectDir, p));
     assert.deepEqual(result.trace.reads, expected);
     assert.deepEqual(result.trace.logical_reads, ['manifest', 'module:observatory/layout']);
+    const snapshot = s.store.snapshot(s.id);
+    assert.deepEqual(snapshot.logical_reads, ['manifest']);
+    snapshot.readModule('observatory', 'layout');
+    snapshot.readModule('observatory', 'layout');
+    assert.deepEqual(snapshot.logical_reads, ['manifest', 'module:observatory/layout']);
+    const queryPath = path.join(s.dir, 'sqlite-trace-query.json');
+    fs.writeFileSync(queryPath, JSON.stringify(s.selected('layout-v2')));
+    const cli = spawnSync(process.execPath, [cliEntryPath, 'build', '--store', s.store.root, '--project', s.id, '--query', queryPath], { encoding: 'utf8' });
+    assert.equal(cli.status, 0, cli.stderr || cli.stdout);
+    const cliResult = JSON.parse(cli.stdout);
+    assert.deepEqual(cliResult.trace.reads, expected);
+    assert.deepEqual(cliResult.trace.logical_reads, result.trace.logical_reads);
+    assert.equal(cliResult.context.current_requirements[0].id, 'layout-v2');
     for (const [page, logical] of [
       [s.store.overview(s.id, {}), 'index:overview'],
       [s.store.overview(s.id, { status_mode: 'unfinished' }), 'index:cr_statuses'],
