@@ -52,12 +52,12 @@ export function rank(index:DiscoveryIndex,query:string,scope?:Scope[],kinds?:str
   }).filter(r=>r.score>0).sort((a,b)=>b.score-a.score||a.r.id.localeCompare(b.r.id,'en'));
 }
 export function candidate(row:DiscoveryRow){const {search_text:_search,terms:_terms,refs:_refs,code_refs:_code,...r}=row;return r;}
-export function discover(index:DiscoveryIndex,revision:string,inputValue:unknown,reads:string[]){
+export function discover(index:DiscoveryIndex,revision:string,inputValue:unknown,reads:string[],logical_reads?:string[]){
   const input=object(inputValue);fields(input,['query'],['kinds','scopes','max_bytes','cursor']);text(input.query,4000);
   if(input.kinds!==undefined&&(!Array.isArray(input.kinds)||input.kinds.some(k=>!['requirement','state','decision','scoped_decision','knowledge','task','question','code_pointer'].includes(k))))throw new RelayError('INVALID_DATA','Unknown discovery kind.');
   if(input.scopes!==undefined){if(!Array.isArray(input.scopes)||input.scopes.length>30)throw new RelayError('INVALID_SCOPE','At most 30 scope hints.');for(const x of input.scopes){const s=object(x);fields(s,['feature_id','module_id']);identifier(s.feature_id);if(s.module_id!==null)identifier(s.module_id);}}
   const ranked=rank(index,input.query,input.scopes as Scope[]|undefined,input.kinds as string[]|undefined);
   const results=ranked.map(({r,score,matches,scope_matches})=>({...candidate(r),score,matched_terms:matches,matched_scope_terms:scope_matches,detail_query:{ids:[r.id]},execution_authority:false}));
   const key=hash({revision,query:input.query,kinds:input.kinds??null,scopes:input.scopes??null});
-  return boundedPage(results,{schema_version:'0.1',project_id:index.project_id,revision,status:results.length?'candidates':'no_match',execution_authority:false,reads}, {...input,max_bytes:input.max_bytes??20000},key);
+  return boundedPage(results,{schema_version:'0.1',project_id:index.project_id,revision,status:results.length?'candidates':'no_match',execution_authority:false,reads,logical_reads}, {...input,max_bytes:input.max_bytes??20000},key);
 }

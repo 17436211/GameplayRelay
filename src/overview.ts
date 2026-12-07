@@ -34,7 +34,7 @@ export function decodeCursor(cursor:unknown):{key:string;offset:number;as_of?:st
   if(typeof cursor!=='string'||cursor.length>1024||!/^[A-Za-z0-9_-]+$/.test(cursor))throw new RelayError('INVALID_CURSOR','Invalid cursor.');
   try{const value=JSON.parse(Buffer.from(cursor,'base64url').toString('utf8'));if(!value||typeof value!=='object')throw Error();return value;}catch{throw new RelayError('INVALID_CURSOR','Malformed cursor.');}
 }
-export function queryOverview(index:OverviewIndex,revision:string,input:Record<string,unknown>,reads:string[]){
+export function queryOverview(index:OverviewIndex,revision:string,input:Record<string,unknown>,reads:string[],logical_reads?:string[]){
   const asOf=input.as_of??(input.cursor?decodeCursor(input.cursor).as_of:undefined)??new Date().toISOString();
   const now=typeof asOf==='string'?dateValue(asOf):null;if(now===null||now>Date.now())throw new RelayError('INVALID_TIME','as_of must be a valid nonfuture UTC Z timestamp.');
   if(input.module_id&&!input.feature_id)throw new RelayError('INVALID_SCOPE','module_id requires feature_id.');
@@ -53,10 +53,10 @@ export function queryOverview(index:OverviewIndex,revision:string,input:Record<s
     feature?feature.modules.map(m=>({type:'module',id:m.id,name:m.name,counts:count(scopeRows.filter(r=>r.module_id===m.id),feature.id,m.id),query:{feature_id:feature.id,module_id:m.id}})):
     index.features.map(f=>({type:'feature',id:f.id,name:f.name,counts:count(scopeRows.filter(r=>r.feature_id===f.id),f.id),query:{feature_id:f.id}}));
   const key=hash({project:index.project_id,revision,feature:input.feature_id??null,module:input.module_id??null,as_of:asOf});
-  return boundedPage(rows,{project_id:index.project_id,revision,as_of:asOf,counts:count(scopeRows,input.feature_id as string|undefined,input.module_id as string|undefined),counting_note:'Counts overlap. with_current_state means a recorded current fact, not proven implementation. Ancestor questions appear in child scopes; do not sum child question counts. No completion percentage.',reads},input,key,{as_of:asOf});
+  return boundedPage(rows,{project_id:index.project_id,revision,as_of:asOf,counts:count(scopeRows,input.feature_id as string|undefined,input.module_id as string|undefined),counting_note:'Counts overlap. with_current_state means a recorded current fact, not proven implementation. Ancestor questions appear in child scopes; do not sum child question counts. No completion percentage.',reads,logical_reads},input,key,{as_of:asOf});
 }
 
-export function queryCrStatuses(index: CrStatusIndex, revision: string, input: Record<string, unknown>, reads: string[]) {
+export function queryCrStatuses(index: CrStatusIndex, revision: string, input: Record<string, unknown>, reads: string[], logical_reads?: string[]) {
   const {feature_id, module_id, status_id, requirement_key} = input;
   const mode = input.status_mode === undefined ? 'all' : input.status_mode;
   if (!['all', 'unfinished', 'unset', 'definitions'].includes(mode as string))
@@ -71,7 +71,7 @@ export function queryCrStatuses(index: CrStatusIndex, revision: string, input: R
     throw new RelayError('INVALID_SCOPE', 'Module requires its Feature and must belong to it.');
   const cursorKey = hash({project: index.project_id, revision, feature_id: feature_id ?? null, module_id: module_id ?? null,
     requirement_key: requirement_key ?? null, status_id: status_id ?? null, mode});
-  const summary = {project_id: index.project_id, revision, feature_id: feature_id ?? null, module_id: module_id ?? null, reads};
+  const summary = {project_id: index.project_id, revision, feature_id: feature_id ?? null, module_id: module_id ?? null, reads, logical_reads};
   if (mode === 'definitions') {
     if (!feature || module_id !== undefined || requirement_key !== undefined)
       throw new RelayError('INVALID_SCOPE', 'Status definitions require a Feature only.');

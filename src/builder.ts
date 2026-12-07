@@ -175,7 +175,7 @@ export function build(input: BuildInput): BuildResult {
       trace: {
         schema_version: '0.1', rules_version: 'router-0.3.1', revision: input.revision,
         query_hash: createHash('sha256').update(stable(query)).digest('hex'), entries,
-        reads: [...(input.reads ?? [])], budget: { limit_bytes: limit, used_bytes: bytes(context), token_count: null },
+        reads: [...(input.reads ?? [])], ...(input.logical_reads ? { logical_reads: [...input.logical_reads] } : {}), budget: { limit_bytes: limit, used_bytes: bytes(context), token_count: null },
       },
     };
   };

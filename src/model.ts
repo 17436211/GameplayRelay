@@ -82,14 +82,14 @@ export type Context = {
 export type TraceEntry = { stage: string; id: string; decision: 'included' | 'excluded' | 'candidate'; reason: string; matches?: string[]; score?: number };
 export type Trace = {
   schema_version: '0.1'; rules_version: string; revision: string | null; query_hash: string;
-  entries: TraceEntry[]; reads: string[];
+  entries: TraceEntry[]; reads: string[]; logical_reads?: string[];
   budget: { limit_bytes: number; used_bytes: number; token_count: null };
 };
 export type BuildResult = { context: Context; trace: Trace };
 export type BuildInput = {
   project: Project; revision: string | null; manifest: Manifest | null;
   readModule: (featureId: string, moduleId: string) => ModuleMemory;
-  query: unknown; budgetBytes?: number; now?: string; reads?: string[];
+  query: unknown; budgetBytes?: number; now?: string; reads?: string[]; logical_reads?: string[];
 };
 export class RelayError extends Error {
   code: string;

@@ -70,7 +70,7 @@ build 返回 `{context, trace}`。Context.status 为 ready / ambiguous / incompl
 
 Context 包含 scope、candidates、task_constraints、current_requirements、current_state、decision_refs、code_pointers、gaps。Gap 包含 code、message、blocking 和可选来源。State 与需求冲突时不得静默覆盖。
 
-Trace 包含 rules_version、revision、query_hash、entries、reads 和 budget。entries 的 decision 为 included / excluded / candidate；reason 是实际规则依据。budget.limit_bytes 与 used_bytes 是 UTF-8 字节，token_count 当前为 null。
+Trace 包含 rules_version、revision、query_hash、entries、reads 和 budget。SQLite 投影的 reads 仅列真实物理文件（binding.json、CURRENT、memory.db）；可选 logical_reads 记录实际逻辑读取，如 manifest、module:<feature>/<module>、index:<name>、record:<id>，不是文件路径。文件投影保持原 reads 语义。返回 reads 的 SQLite 查询同样采用该约定；resume 的 reads 仍相对 read_root，逻辑读取不受路径转换影响。entries 的 decision 为 included / excluded / candidate；reason 是实际规则依据。budget.limit_bytes 与 used_bytes 是 UTF-8 字节，token_count 当前为 null。
 
 ## 候选与审核
 

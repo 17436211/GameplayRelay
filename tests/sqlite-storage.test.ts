@@ -1220,3 +1220,39 @@ test('interrupted SQLite writes: hot rollback journal and uncommitted orphan mem
     changed: false,
   });
 });
+
+
+test('SQLite read traces report existing physical files and bounded logical reads before and after compact', t => {
+  const s = fixture(t);
+  const legacy = build({ ...s.store.snapshot(s.id), query: s.selected('layout-v2') });
+  assert.ok(legacy.trace.reads.every(p => fs.existsSync(p)));
+  assert.equal(legacy.trace.logical_reads, undefined);
+  s.upgrade();
+  const check = () => {
+    const before = fileDigest(s.projectDir);
+    const result = build({ ...s.store.snapshot(s.id), query: s.selected('layout-v2') });
+    assert.equal(result.context.current_requirements[0].id, 'layout-v2');
+    assert.equal(result.trace.budget.used_bytes, Buffer.byteLength(JSON.stringify(result.context), 'utf8'));
+    const expected = ['binding.json', 'CURRENT', 'memory.db'].map(p => path.join(s.projectDir, p));
+    assert.deepEqual(result.trace.reads, expected);
+    assert.deepEqual(result.trace.logical_reads, ['manifest', 'module:observatory/layout']);
+    for (const [page, logical] of [
+      [s.store.overview(s.id, {}), 'index:overview'],
+      [s.store.overview(s.id, { status_mode: 'unfinished' }), 'index:cr_statuses'],
+      [s.store.questions(s.id, {}), 'index:questions'],
+      [s.store.discover(s.id, { query: 'layout' }), 'index:discovery'],
+      [s.store.records(s.id, { ids: ['layout-v2'] }), 'record:layout-v2'],
+      [s.store.tasks(s.id, {}), 'index:continuity'],
+      [s.store.reviews(s.id, { feature_id: 'observatory', module_id: 'layout' }), 'module:observatory/layout'],
+    ] as const) {
+      assert.deepEqual(page.reads, expected);
+      assert.ok(page.logical_reads?.includes(logical));
+      assert.ok(page.reads.every(p => fs.existsSync(p)));
+    }
+    assert.equal(fileDigest(s.projectDir), before);
+  };
+  check();
+  const plan = s.store.planCompact(s.id, { prune_legacy_layout: true });
+  s.store.compact(s.id, { base_revision: plan.base_revision, plan_id: plan.plan_id, prune_legacy_layout: true, authorization: s.auth('manage_project') });
+  check();
+});

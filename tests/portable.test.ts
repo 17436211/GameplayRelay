@@ -186,7 +186,14 @@ test('Windows portable product survives relocation without installed Node, npm o
         assert.equal(JSON.parse(overlap.stdout).error.code, 'STORE_OVERLAPS_WORKSPACE');
       }
       assert.equal(result.trace.budget.used_bytes, Buffer.byteLength(JSON.stringify(result.context), 'utf8'));
-      assert.ok(result.trace.reads.filter((target: string) => target.includes(`${sep}modules${sep}`)).length <= 1);
+      if (result.trace.logical_reads) {
+        assert.ok(result.trace.reads.some((target: string) => target.endsWith(`${sep}memory.db`)));
+        assert.equal(result.trace.logical_reads.filter((target: string) => target.startsWith('module:')).length, 1);
+        assert.ok(result.trace.reads.every((target: string) => !target.includes(`${sep}revisions${sep}`)));
+      } else {
+        assert.equal(result.trace.reads.filter((target: string) => target.includes(`${sep}modules${sep}`)).length, 1);
+      }
+      assert.ok(result.trace.reads.every((target: string) => existsSync(target)));
       assert.ok(result.trace.reads.every((target: string) => !target.includes(`${sep}history${sep}`) && !target.endsWith('events.json')));
       assert.equal(snapshotFiles(memory), before, 'build must not create caches or change Memory files.');
       const onlyContext = successJSON(launcher.invoke(['build', '--store', memory, '--project', projectId, '--query', queryInput, '--context-only']));
