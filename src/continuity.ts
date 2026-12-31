@@ -91,7 +91,9 @@ export class Continuity {
   readonly lifecycle: Lifecycle;
   readonly currentProjection: boolean;
   readonly supportsCrStatuses: boolean;
-  constructor(lifecycle: Lifecycle, currentProjection = true, supportsCrStatuses = false) {
+  readonly incrementalViews: boolean;
+  constructor(lifecycle: Lifecycle, currentProjection = true, supportsCrStatuses = false, incrementalViews = false) {
+    this.incrementalViews = incrementalViews;
     this.lifecycle = lifecycle;
     this.currentProjection = currentProjection;
     this.supportsCrStatuses = supportsCrStatuses;
@@ -136,7 +138,8 @@ export class Continuity {
     } else {
       if (e.expected_version !== null) invalid('STALE_RECORD', 'New records require expected_version=null.');
       if (this.lifecycle.hasHistoryIdCaseInsensitive(r.id as string)) invalid('DUPLICATE_ID', 'Record ID belongs to another record.');
-      if (this.records.size >= 3000) invalid('CONTINUITY_CAPACITY', 'At most 3000 continuity records.');
+      const limit = this.incrementalViews ? 50000 : 3000;
+      if (this.records.size >= limit) invalid('CONTINUITY_CAPACITY', `At most ${limit} continuity records.`);
     }
     if (kind === 'knowledge') {
       enumeration(r.kind, ['capability', 'architecture', 'solution', 'constraint']); text(r.body, 20000); texts(r.applies_when); texts(r.not_for); texts(r.aliases);
@@ -241,7 +244,7 @@ export class Continuity {
       return {...record, summary: capCodePoints(record.summary, 500), source_ref: {uri: record.source_ref.uri, anchor: record.source_ref.anchor}, search_text: capCodePoints(searchText, 8000), terms, status: String(data.status ?? (data.evidence as Knowledge['evidence'] | undefined)?.kind ?? ''), code_refs: codeRefs, refs: (data.record_refs ?? []) as RecordRef[], ...(data.version_changed===true?{version_changed:true}:{})};
     });
     const discovery: DiscoveryIndex = {schema_version: '0.1', project_id: compiled.manifest.project_id, rows};
-    if (bytes(discovery) > 8 * 1024 * 1024 || bytes(records) > 16 * 1024 * 1024) invalid('CONTINUITY_CAPACITY', 'Derived memory indexes exceed capacity.');
+    if (!this.incrementalViews && (bytes(discovery) > 8 * 1024 * 1024 || bytes(records) > 16 * 1024 * 1024)) invalid('CONTINUITY_CAPACITY', 'Derived memory indexes exceed capacity.');
     compiled.discovery = discovery; compiled.current_records = records;
     compiled.continuity = {schema_version: '0.1', project_id: compiled.manifest.project_id, active_task_id: this.activeTask, task_ids: [...this.records.values()].filter(r => r.kind === 'task' && r.lifecycle === 'active').map(r => r.id),
       ...(this.currentProjection?{recent_completed_task_ids:[...this.records.values()].filter(r=>r.kind==='task'&&r.lifecycle==='active'&&(r.data as TaskCheckpoint).status==='completed')

@@ -211,7 +211,14 @@ export function resume(inputValue, ctx) {
         result.budget.auto_expanded_from = 20000;
     }
     if (bytes(result) > budget || required.size > 100) {
-        const diagnostic = { ...base, status: 'incomplete', ready_for_requested_action: false, task_id: taskId, task_version: record.version, goal: task.goal.slice(0, 300), required_count: required.size, restored_count: 0, omitted: [{ kind: 'mandatory_context', count: required.size, reason: required.size > 100 ? 'record_limit' : 'budget' }], gaps: [{ code: 'mandatory_context_omitted', blocking: true, message: 'Required task context cannot fit together. Increase max_bytes or narrow task references. Do not execute with partial context.' }], recovery: { command: 'resume', task_id: taskId, max_bytes: 65536 }, budget: { limit_bytes: budget, used_bytes: 0 } };
+        const recovery = { command: 'resume', task_id: taskId, max_bytes: 65536,
+            ...(ctx.logical_reads ? { layered: true, requested_action: action, ...(input.as_of == null ? {} : { as_of: asOf }) } : {}) };
+        const message = ctx.logical_reads ? 'Continue with resume --layered. Do not execute with partial context.' :
+            'Required task context cannot fit together. Increase max_bytes or narrow task references. Do not execute with partial context.';
+        const diagnostic = { ...base, status: 'incomplete', ready_for_requested_action: false, task_id: taskId, task_version: record.version,
+            goal: [...task.goal].slice(0, 300).join(''), required_count: required.size, restored_count: 0,
+            omitted: [{ kind: 'mandatory_context', count: required.size, reason: required.size > 100 ? 'record_limit' : 'budget' }],
+            gaps: [{ code: 'mandatory_context_omitted', blocking: true, message }], recovery, budget: { limit_bytes: budget, used_bytes: 0 } };
         for (let i = 0; i < 3; i++)
             diagnostic.budget.used_bytes = bytes(diagnostic);
         if (bytes(diagnostic) > budget)
@@ -227,7 +234,7 @@ export function resume(inputValue, ctx) {
 export function questionsForRequirements(crs) {
     return (q) => crs.some(cr => relevantQuestion(q, cr.feature_id, cr.module_id, cr.key));
 }
-export function requiredForTask(ctx, taskId, task) {
+export function requiredForTask(ctx, taskId, task, rows) {
     const required = new Set([taskId, ...task.record_refs.map(r => r.id)]), gaps = [];
     const gap = (code, message, blocking = true) => gaps.push({ code, message, blocking });
     const current = new Map(ctx.manifest.active_requirements.map(r => [r.requirement_key ?? r.id, r]));
@@ -260,7 +267,7 @@ export function requiredForTask(ctx, taskId, task) {
             required.add(row.id);
     }
     for (const ref of task.record_refs) {
-        const row = ctx.index.rows.find(r => r.id === ref.id);
+        const row = rows ? rows.get(ref.id) : ctx.index.rows.find(r => r.id === ref.id);
         if (!row || row.version !== ref.version || !['active', 'open', 'resolved', 'dismissed'].includes(row.lifecycle))
             gap('record_changed', `${ref.id}: checkpoint v${ref.version}, current ${row ? `v${row.version} ${row.lifecycle}` : 'missing'}; revalidate the association.`);
         if (row?.replaced_by)

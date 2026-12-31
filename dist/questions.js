@@ -79,7 +79,7 @@ export class Questions {
         this.lifecycle.input.historyLowerIds.add(q.id.toLowerCase());
         return true;
     }
-    project(manifest, modules) {
+    project(manifest, modules, budget = 8 * 1024 * 1024) {
         manifest.scope_questions = [];
         for (const m of Object.values(modules))
             m.questions = [];
@@ -91,8 +91,8 @@ export class Questions {
             else
                 manifest.scope_questions.push(summary);
         }
-        if (bytes(rows) + bytes(manifest.scope_questions) + Object.values(modules).reduce((n, m) => n + bytes(m.questions), 0) > 8 * 1024 * 1024)
-            fail('QUESTION_CAPACITY', 'Question derived indexes exceed 8 MiB; Memory retained.');
+        if (bytes(rows) + bytes(manifest.scope_questions) + Object.values(modules).reduce((n, m) => n + bytes(m.questions), 0) > budget)
+            fail('QUESTION_CAPACITY', 'Question derived indexes exceed the projection budget; Memory retained.');
         return rows;
     }
 }

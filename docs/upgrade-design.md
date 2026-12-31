@@ -1,6 +1,16 @@
 # 升级兼容与项目管理（第二批已实现）
 
-## 1.0 M1 兼容窗口
+## 1.0 M2 升级与回滚
+
+先更新所有 CLI 和 Skill 入口，核对 `compatibility.target_projection` 为 `memory-1.0.0`。M1 与 M2 的 CLI 版本号相同。`CURRENT` 仍用 `sqlite:memory-0.6.0` 识别 SQLite 存储，实际布局由库内 `storage_format` 和当前修订的投影版本共同确定。旧版 `sqlite-v1` 支持读取和已提交请求的原样重试。准备或执行新写入前需授权迁移。新建库直接用 `sqlite-v2`。
+
+`upgrade-plan` 固定基础修订、目标修订和运行入口。`upgrade` 校验旧库并保留升级回执。SQLite 到 SQLite 的升级原样保留业务事件，重建并核对新投影，将格式切换、当前修订切换和维护缓存重置放进同一事务。提交前中断仍能读取旧库。提交后丢失响应可原样重试。旧文件库沿用分阶段建库、校验和原子切换流程。
+
+旧 CLI 在新库上可能返回 `CORRUPT_STORE` 和 `Unsupported SQLite store format.`。先检查所用构建，禁止手改标记。旧 M1 的手动维护会绕过格式检查，因此 v2 预置带布局列的进度表，旧的定长插入在扫描前即失败。请勿混用两个版本。
+
+无新增业务写入时，`rollback-upgrade` 核对前后事件、备份和当前修订后恢复旧格式，暂停自动升级。回到 v1 会清空 v2 的可重建视图并保留迁移事件链与回执，再次升级会重建这些视图。一旦写入新业务，直接回滚返回 `ROLLBACK_HAS_NEW_WRITES`，应保留新库并另行审阅后续变更。维护和压缩不缩短此窗口。
+
+## 1.0 M1 兼容窗口（历史）
 
 M1 保持 schema 0.3、SQLite 哨兵及 memory-0.6.0 投影。旧文件库仍需走现有 upgrade-plan 与授权升级。新 CLI 读取旧基线，缺少工作区身份证明且发现重绑定时返回 origin_unknown。首次写入带身份的 code_refs 之前自动追加 minimum_cli_version=1.0.0 的 compatibility_guard。旧版严格白名单入口会拒绝读取受保护的流。启用前更新所有入口，保留备份。不能删除保护事件强行降级。
 

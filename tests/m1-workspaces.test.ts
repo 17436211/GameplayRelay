@@ -172,7 +172,8 @@ test('classic prepare pins the original primary identity even across identical f
   const old=process.env.RELAY_BASELINE_CLI;
   if(old){
     const p=spawnSync(process.execPath,[old,'resume','--store',mem,'--project',id],{encoding:'utf8'});
-    assert.equal(p.status,1);assert.equal(JSON.parse(p.stdout).error.code,'CLI_TOO_OLD');
+    assert.equal(p.status,1);assert.equal(JSON.parse(p.stdout).error.code,'CORRUPT_STORE');
+   assert.match(JSON.parse(p.stdout).error.message,/Unsupported SQLite store format/);
   }
 });
 

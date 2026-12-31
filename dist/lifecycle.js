@@ -130,7 +130,7 @@ export class Lifecycle {
             fail('LIFECYCLE_CAPACITY', 'Review index exceeds 10000 entries.');
         return true;
     }
-    project(modules) {
+    project(modules, budget = 8 * 1024 * 1024) {
         for (const m of Object.values(modules)) {
             m.lifecycle = { items: [] };
             m.requirements = m.requirements.map(r => ({ ...r, requirement_key: this.versions.get(r.id).requirement_key, version_number: this.versions.get(r.id).version_number }));
@@ -220,8 +220,8 @@ export class Lifecycle {
             }
         for (const m of Object.values(modules))
             m.lifecycle.items.sort((a, b) => a.id.localeCompare(b.id, 'en'));
-        if (bytes([...this.versions.values()]) + Object.values(modules).reduce((n, m) => n + bytes(m.lifecycle), 0) > 8 * 1024 * 1024)
-            fail('LIFECYCLE_CAPACITY', 'Lifecycle derived indexes exceed 8 MiB; old Memory was retained.');
+        if (bytes([...this.versions.values()]) + Object.values(modules).reduce((n, m) => n + bytes(m.lifecycle), 0) > budget)
+            fail('LIFECYCLE_CAPACITY', 'Lifecycle derived indexes exceed the projection budget; old Memory was retained.');
     }
 }
 //# sourceMappingURL=lifecycle.js.map

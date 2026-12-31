@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {readDiscovery} from '../src/discovery-storage.ts';
 import {canonical,hash} from '../src/data.ts';
 import {bytes} from '../src/model.ts';
 import type {QuestionRecord} from '../src/model.ts';
@@ -32,7 +33,12 @@ function changeIndex<T>(file:string,rev:string,key:'questions'|'discovery',chang
     const {derived_map_json}=db.prepare('SELECT derived_map_json FROM revisions WHERE revision=?').get(rev)!;
     const map=JSON.parse(String(derived_map_json));
     const {payload_json}=db.prepare('SELECT payload_json FROM blobs WHERE checksum=?').get(map[key])!;
-    const items=change(JSON.parse(String(payload_json)));
+    // Inject a valid, readable flat snapshot so that the semantic check also
+    // exercises the legacy reader, independent of the v2 encoder's validation.
+    const read=db.prepare('SELECT payload_json FROM blobs WHERE checksum=?');
+    const items=change(key==='discovery'
+      ? readDiscovery(map[key],cs=>String(read.get(cs)!.payload_json)) as T
+      : JSON.parse(String(payload_json)));
     map[key]=hash(items);
     db.prepare('INSERT OR IGNORE INTO blobs(checksum,payload_json) VALUES (?,?)').run(map[key],canonical(items));
     db.prepare('UPDATE revisions SET derived_map_json=? WHERE revision=?').run(canonical(map),rev);

@@ -42,10 +42,10 @@ export class Questions{
     this.records.set(q.id,q);this.lowerIds.add(q.id.toLowerCase());const history=this.lifecycle.input.history.get(q.id)??[];
     history.push({event_id:e.id as string,at:e.recorded_at as string,type:'question',lifecycle:q.status,source_ref:e.source_ref as SourceRef,record:structuredClone(q)});this.lifecycle.input.history.set(q.id,history);this.lifecycle.input.historyLowerIds.add(q.id.toLowerCase());return true;
   }
-  project(manifest:Manifest,modules:Record<string,ModuleMemory>){
+  project(manifest:Manifest,modules:Record<string,ModuleMemory>, budget = 8 * 1024 * 1024){
     manifest.scope_questions=[];for(const m of Object.values(modules))m.questions=[];
     const rows=[...this.records.values()].map(q=>{const current=q.requirement_key?this.lifecycle.current(q.requirement_key)!.id:null;return{...q,current_version_id:current,version_changed:current!==q.reviewed_version_id};}).sort((a,b)=>a.id.localeCompare(b.id,'en'));
     for(const q of rows){const summary=questionSummary(q);if(q.module_id!==null)modules[moduleKey(q.feature_id!,q.module_id)].questions!.push(summary);else manifest.scope_questions.push(summary);}
-    if(bytes(rows)+bytes(manifest.scope_questions)+Object.values(modules).reduce((n,m)=>n+bytes(m.questions),0)>8*1024*1024)fail('QUESTION_CAPACITY','Question derived indexes exceed 8 MiB; Memory retained.');return rows;
+    if(bytes(rows)+bytes(manifest.scope_questions)+Object.values(modules).reduce((n,m)=>n+bytes(m.questions),0)> budget)fail('QUESTION_CAPACITY','Question derived indexes exceed the projection budget; Memory retained.');return rows;
   }
 }

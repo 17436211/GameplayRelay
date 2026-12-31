@@ -27,28 +27,47 @@ export const resetMaintenance = `
  DROP TABLE IF EXISTS relay_gc;
  DROP TABLE IF EXISTS relay_live;
 `;
-const init = `
+// v1 maintenance bypassed the store format check. Its positional six-column
+// INSERT must fail, even before the first maintenance batch on a v2 database.
+export const maintenanceSchema = `
  CREATE TABLE IF NOT EXISTS relay_gc(
-   id INTEGER PRIMARY KEY, indexed INTEGER, retired INTEGER, swept INTEGER, last_run INTEGER, dirty INTEGER
+   id INTEGER PRIMARY KEY, indexed INTEGER, retired INTEGER, swept INTEGER, last_run INTEGER, dirty INTEGER,
+   layout INTEGER NOT NULL CHECK(layout=2)
  );
- INSERT OR IGNORE INTO relay_gc VALUES(1,0,0,0,0,0);
+`;
+const init = `
+ ${maintenanceSchema}
+ INSERT OR IGNORE INTO relay_gc VALUES(1,0,0,0,0,0,2);
  CREATE TABLE IF NOT EXISTS relay_live(checksum TEXT PRIMARY KEY,n INTEGER NOT NULL CHECK(n>=0)) WITHOUT ROWID;
  CREATE INDEX IF NOT EXISTS relay_unused ON relay_live(n) WHERE n=0;
+ CREATE TRIGGER IF NOT EXISTS relay_dirty_live AFTER DELETE ON relay_live WHEN OLD.n>0
+   BEGIN UPDATE relay_gc SET dirty=1; END;
  CREATE TRIGGER IF NOT EXISTS relay_dirty_update AFTER UPDATE ON revisions BEGIN UPDATE relay_gc SET dirty=1; END;
  CREATE TRIGGER IF NOT EXISTS relay_dirty_delete AFTER DELETE ON revisions BEGIN UPDATE relay_gc SET dirty=1; END;
  CREATE INDEX IF NOT EXISTS relay_backup_before ON backups(before_revision);
  CREATE INDEX IF NOT EXISTS relay_backup_after ON backups(after_revision);
 `;
+// The cache and cursor belong together. A missing cache with an advanced
+// watermark must never be mistaken for an empty set of live objects.
+export function maintenanceState(db, incremental = true) {
+    const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
+    const hasWatermark = !!table.get('relay_gc');
+    const gc = hasWatermark ? db.prepare('SELECT * FROM relay_gc WHERE id=1').get() : undefined;
+    const hasLive = !!table.get('relay_live');
+    const missing = !gc ? hasLive : Number(gc.indexed) > 0 && (!hasLive || !db.prepare('SELECT 1 FROM relay_live LIMIT 1').get());
+    const incompatible = incremental && (!hasWatermark || (gc !== undefined && gc.layout !== 2));
+    return { gc, dirty: missing || incompatible || !!gc?.dirty };
+}
 export function batch(db, p, start, roots, verify, catchUp = false) {
     const expired = () => performance.now() - start >= p.max_ms;
     db.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE;');
     let units = 0, pruned = 0, removed = 0, inspected = 0, committed = false;
     const report = (status) => ({ status, units, pruned, removed, inspected, elapsed_ms: Math.ceil(performance.now() - start) });
     try {
+        if (maintenanceState(db).dirty)
+            throw new RelayError('STALE_MAINTENANCE', 'Reference cache missing. Refresh with manual compact.');
         db.exec(init);
         const state = db.prepare('SELECT * FROM relay_gc WHERE id=1').get();
-        if (state.dirty)
-            throw new RelayError('STALE_MAINTENANCE', 'Index invalidated. Refresh with manual compact.');
         const high = Number(db.prepare('SELECT max(rowid) AS id FROM revisions').get().id);
         // rowid is an ordered cursor, not a count. Manual compaction can leave
         // arbitrarily large holes. Both probes are bounded by the policy limits.

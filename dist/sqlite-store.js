@@ -1,4 +1,6 @@
-import { batch, resetMaintenance } from "./maintenance.js";
+import { encodeDiscovery, readDiscovery, discoveryChildren } from "./discovery-storage.js";
+import { PROJECTION_VERSION, PRE_INCREMENTAL_PROJECTION, READABLE_PROJECTIONS } from "./version.js";
+import { batch, maintenanceSchema, maintenanceState, resetMaintenance } from "./maintenance.js";
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -244,13 +246,18 @@ export class SqliteProjectStore {
             fail('CORRUPT_STORE', 'SQLite store project mismatch.');
         }
         const format = this.getMeta(db, 'storage_format');
-        if (format !== 'sqlite-v1') {
+        if (format !== 'sqlite-v1' && format !== 'sqlite-v2') {
             fail('CORRUPT_STORE', 'Unsupported SQLite store format.');
         }
         const revision = this.getMeta(db, 'current_revision');
         if (!revision || !REVISION.test(revision)) {
             fail('CORRUPT_STORE', 'Invalid current_revision in SQLite store.');
         }
+        const current = this.getRevisionRowInDb(db, revision);
+        if (current.projection_version && !READABLE_PROJECTIONS.includes(current.projection_version))
+            fail('UNSUPPORTED_PROJECTION', 'Unknown SQLite projection version.');
+        if ((format === 'sqlite-v2') !== (current.projection_version === PROJECTION_VERSION))
+            fail('CORRUPT_STORE', 'SQLite format and current projection disagree.');
         return revision;
     }
     getRevisionRowInDb(db, revision) {
@@ -286,6 +293,49 @@ export class SqliteProjectStore {
             fail('CORRUPT_STORE', `Snapshot checksum mismatch for ${label}: ${checksum}`);
         }
         return row.payload_json;
+    }
+    discoveryReader(db) {
+        const get = db.prepare('SELECT payload_json FROM blobs WHERE checksum = ?');
+        return (key) => {
+            const json = get.get(key)?.payload_json;
+            if (typeof json !== 'string')
+                fail('CORRUPT_STORE', 'Missing discovery object.');
+            return json;
+        };
+    }
+    verifyDerivedInDb(db, key, name, expected) {
+        if (!key || expected[name] === undefined)
+            fail('CORRUPT_STORE', `Missing ${name} projection.`);
+        if (name === 'discovery') {
+            // Compare each row independently. A valid aggregate can be larger than
+            // the per-object limit, so never serialize two complete indexes here.
+            const actual = readDiscovery(key, this.discoveryReader(db), this.projectId);
+            const index = expected.discovery;
+            if (actual.schema_version !== index.schema_version || actual.project_id !== index.project_id ||
+                actual.rows.length !== index.rows.length ||
+                actual.rows.some((r, i) => canonical(r) !== canonical(index.rows[i])))
+                fail('CORRUPT_STORE', 'Stored discovery projection differs from the committed events.');
+        }
+        else if (this.readRawBlobInDb(db, key, name) !== canonical(expected[name])) {
+            fail('CORRUPT_STORE', `Stored ${name} projection differs from the committed events.`);
+        }
+    }
+    readDerivedInDb(db, key, name) {
+        return name === 'discovery' ? readDiscovery(key, this.discoveryReader(db), this.projectId) : this.readBlobInDb(db, key, name);
+    }
+    // All collection paths must traverse the same graph. Stream roots are
+    // accounted separately because a view can be retired while its events live.
+    projectionRoots(db, row) {
+        const derived = this.parseChecksumMap(row.derived_map_json, 'derived');
+        const refs = new Set([row.manifest_checksum, row.records_map_checksum, row.history_map_checksum,
+            ...Object.values(derived), ...Object.values(this.parseChecksumMap(row.modules_map_json, 'modules')),
+            ...Object.values(this.readChecksumMapInDb(db, row.records_map_checksum, 'records_map')),
+            ...Object.values(this.readChecksumMapInDb(db, row.history_map_checksum, 'history_map'))]);
+        if (derived.discovery) {
+            for (const key of discoveryChildren(derived.discovery, this.discoveryReader(db), this.projectId))
+                refs.add(key);
+        }
+        return refs;
     }
     readBlobInDb(db, checksum, label = 'blob') {
         const raw = this.readRawBlobInDb(db, checksum, label);
@@ -540,6 +590,12 @@ export class SqliteProjectStore {
         const derivedMap = Object.create(null);
         for (const name of DERIVED_INDEXES) {
             if (compiled.compiled[name] !== undefined) {
+                if (name === 'discovery' && compiled.stream.projection_version === PROJECTION_VERSION) {
+                    const root = hasParentMaps && resolvedParent?.projection_version === PROJECTION_VERSION
+                        ? this.parseChecksumMap(resolvedParent.derived_map_json, 'derived').discovery : undefined;
+                    derivedMap[name] = encodeDiscovery(compiled.compiled.discovery, (key, raw) => { insBlob.run(key, raw); }, root ? { root, read: this.discoveryReader(db) } : undefined);
+                    continue;
+                }
                 const enc = encodeCanonical(compiled.compiled[name]);
                 insBlob.run(enc.checksum, enc.json);
                 derivedMap[name] = enc.checksum;
@@ -670,10 +726,7 @@ export class SqliteProjectStore {
                 const csum = derivedMap[name];
                 if (!csum)
                     fail('CORRUPT_STORE', `Missing derived index ${name} in SQLite revision.`);
-                const stored = this.readBlobInDb(db, csum, name);
-                if (canonical(stored) !== canonical(expected.compiled[name])) {
-                    fail('CORRUPT_STORE', 'Derived query index differs from events.');
-                }
+                this.verifyDerivedInDb(db, csum, name, expected.compiled);
             }
         }
         const modulesMap = this.parseChecksumMap(row.modules_map_json, 'modules');
@@ -747,7 +800,6 @@ export class SqliteProjectStore {
             db.exec('BEGIN IMMEDIATE;');
             try {
                 const putMeta = db.prepare('INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)');
-                putMeta.run('storage_format', 'sqlite-v1');
                 putMeta.run('project_id', this.projectId);
                 let hasCurrentFull = false;
                 for (const item of revisionsToImport) {
@@ -765,6 +817,10 @@ export class SqliteProjectStore {
                 if (!hasCurrentFull) {
                     fail('CORRUPT_STORE', 'Staged SQLite database is missing full compiled views for its target current_revision.');
                 }
+                const projection = this.getRevisionRowInDb(db, currentRevision).projection_version;
+                if (projection === PROJECTION_VERSION)
+                    db.exec(maintenanceSchema);
+                putMeta.run('storage_format', projection === PROJECTION_VERSION ? 'sqlite-v2' : 'sqlite-v1');
                 const insAudit = db.prepare(`
           INSERT OR REPLACE INTO audit_log (
             token, request_id, request_digest, revision, base_revision, committed, recorded_at, authorization_json
@@ -969,7 +1025,7 @@ export class SqliteProjectStore {
             const csum = derivedMap[name];
             if (!csum)
                 fail('CORRUPT_STORE', `Derived index ${name} is missing in revision ${revision}.`);
-            const data = this.readBlobInDb(db, csum, name);
+            const data = this.readDerivedInDb(db, csum, name);
             return { revision, manifest, modulesMap, data };
         });
     }
@@ -982,7 +1038,7 @@ export class SqliteProjectStore {
             const derivedMap = this.parseChecksumMap(row.derived_map_json, 'derived_indexes');
             if (!derivedMap.discovery)
                 fail('CORRUPT_STORE', 'Missing discovery index in SQLite revision.');
-            const index = this.readBlobInDb(db, derivedMap.discovery, 'discovery');
+            const index = readDiscovery(derivedMap.discovery, this.discoveryReader(db), this.projectId);
             let continuity;
             if (includeContinuity) {
                 if (!derivedMap.continuity)
@@ -995,7 +1051,8 @@ export class SqliteProjectStore {
                 questions: this.readBlobInDb(db, derivedMap.questions, 'questions'),
                 overview: this.readBlobInDb(db, derivedMap.overview, 'overview')
             } : {};
-            return { revision, manifest, modulesMap, index, continuity, recordsMap, ...extra };
+            const projectionDigest = hash([row.manifest_checksum, row.derived_map_json, row.records_map_checksum]);
+            return { revision, projectionDigest, manifest, modulesMap, index, continuity, recordsMap, ...extra };
         });
         const readRecord = (id) => {
             const csum = pinned.recordsMap[id];
@@ -1007,6 +1064,7 @@ export class SqliteProjectStore {
             revision: pinned.revision,
             manifest: pinned.manifest,
             modulesMap: pinned.modulesMap,
+            projectionDigest: pinned.projectionDigest,
             index: pinned.index, statuses: pinned.statuses, questions: pinned.questions, overview: pinned.overview,
             ...(pinned.continuity !== undefined ? { continuity: pinned.continuity } : {}),
             readRecord,
@@ -1102,11 +1160,8 @@ export class SqliteProjectStore {
             const expected = candidate ?? this.compileFn(this.reconstructStreamInDb(db, revision).stream);
             // Check both the physical blob and its association with this revision.
             // A stale entry in the map can point to a different, intact blob.
-            for (const name of DERIVED_INDEXES) {
-                const projection = expected.compiled[name];
-                if (projection === undefined || this.readRawBlobInDb(db, indexes[name], name) !== canonical(projection))
-                    fail('CORRUPT_STORE', `Stored ${name} projection differs from the committed events.`);
-            }
+            for (const name of DERIVED_INDEXES)
+                this.verifyDerivedInDb(db, indexes[name], name, expected.compiled);
             const { continuity, cr_statuses: statuses } = expected.compiled;
             if (!continuity || !statuses)
                 fail('CORRUPT_STORE', 'Missing task or CR status projection.');
@@ -1170,6 +1225,8 @@ export class SqliteProjectStore {
                         }
                     }
                 }
+                if (curMeta.projection_version !== PROJECTION_VERSION)
+                    fail('UPGRADE_REQUIRED', 'Run upgrade-plan before writing to a pre-incremental SQLite store.');
                 if (params.incremental && params.baseRevision !== currentRevision) {
                     params.onStaleRevision(currentRevision);
                 }
@@ -1254,7 +1311,10 @@ export class SqliteProjectStore {
                     db.prepare('INSERT INTO backups (backup_id, kind, before_revision, after_revision, checksum, payload_json) VALUES (?, ?, ?, ?, ?, ?)')
                         .run(params.backupId, 'upgrade', params.baseRevision, params.targetRevision, enc.checksum, enc.json);
                 }
+                db.exec(resetMaintenance + maintenanceSchema);
                 this.persistCompiledRevisionInDb(db, params.compiled, params.baseRevision);
+                this.verifyRevisionInDb(db, params.targetRevision, params.compiled);
+                db.prepare('UPDATE store_meta SET value = ? WHERE key = ?').run('sqlite-v2', 'storage_format');
                 db.prepare('INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)').run('current_revision', params.targetRevision);
                 params.beforeCommit?.();
                 db.exec('COMMIT;');
@@ -1281,6 +1341,14 @@ export class SqliteProjectStore {
                     this.persistCompiledRevisionInDb(db, this.compileFn(stream), row.parent_revision, { prefixVerified: true });
                 }
                 this.verifyRevisionInDb(db, targetRevision);
+                if (row.projection_version === PRE_INCREMENTAL_PROJECTION) {
+                    // The v1 collector cannot traverse v2 roots. Retain the reversible
+                    // migration stream and receipt, retiring only rebuilt v2 views.
+                    db.exec(resetMaintenance);
+                    db.prepare(`UPDATE revisions SET manifest_checksum='', derived_map_json='{}', modules_map_json='{}',
+            records_map_checksum='', history_map_checksum='' WHERE projection_version=?`).run(PROJECTION_VERSION);
+                    db.prepare('UPDATE store_meta SET value = ? WHERE key = ?').run('sqlite-v1', 'storage_format');
+                }
                 db.prepare('INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)').run('current_revision', targetRevision);
                 beforeCommit?.();
                 db.exec('COMMIT;');
@@ -1298,25 +1366,44 @@ export class SqliteProjectStore {
     }
     maintain(p, catchUp = false) {
         const start = performance.now();
-        return this.withWriteDb(db => batch(db, p, start, (id, indexing) => {
-            const row = this.getRevisionRowInDb(db, id), refs = new Set();
-            // A checksum used both as stream and view must survive view retirement.
-            const stream = new Set([row.delta_events_checksum, ...(row.base_events_checksum ? [row.base_events_checksum] : [])]);
-            if (this.hasProjections(row)) {
-                for (const key of [row.manifest_checksum, row.records_map_checksum, row.history_map_checksum,
-                    ...Object.values(this.parseChecksumMap(row.derived_map_json, 'derived')),
-                    ...Object.values(this.parseChecksumMap(row.modules_map_json, 'modules')),
-                    ...Object.values(this.readChecksumMapInDb(db, row.records_map_checksum, 'records_map')),
-                    ...Object.values(this.readChecksumMapInDb(db, row.history_map_checksum, 'history_map'))]) {
-                    if (!stream.has(key))
-                        refs.add(key);
+        return this.withWriteDb(db => {
+            this.requireCurrentRevisionInDb(db);
+            if (this.getMeta(db, 'storage_format') !== 'sqlite-v2')
+                fail('UPGRADE_REQUIRED', 'Upgrade before running maintenance.');
+            return batch(db, p, start, (id, indexing) => {
+                const row = this.getRevisionRowInDb(db, id), refs = new Set();
+                // A checksum used both as stream and view must survive view retirement.
+                const stream = new Set([row.delta_events_checksum, ...(row.base_events_checksum ? [row.base_events_checksum] : [])]);
+                if (this.hasProjections(row)) {
+                    for (const key of this.projectionRoots(db, row))
+                        if (!stream.has(key))
+                            refs.add(key);
                 }
-            }
-            if (indexing)
-                for (const key of stream)
-                    refs.add(key);
-            return refs;
-        }, id => { this.reconstructStreamRawInDb(db, id); }, catchUp));
+                if (indexing)
+                    for (const key of stream)
+                        refs.add(key);
+                return refs;
+            }, id => { this.reconstructStreamRawInDb(db, id); }, catchUp);
+        });
+    }
+    // A cheap read-only health sample. Do not materialize historical streams or
+    // walk the blob pool just to show page use and maintenance progress.
+    maintenanceSnapshot() {
+        return this.withReadDb(db => {
+            const revision = this.requireCurrentRevisionInDb(db);
+            const row = this.getRevisionRowInDb(db, revision);
+            const page = Number(db.prepare('PRAGMA page_size').get().page_size);
+            const { gc, dirty } = maintenanceState(db, row.projection_version === PROJECTION_VERSION);
+            return {
+                revision, projection_version: row.projection_version,
+                event_count: row.event_count, stream_bytes: row.stream_bytes,
+                db_bytes: page * Number(db.prepare('PRAGMA page_count').get().page_count),
+                freelist_bytes: page * Number(db.prepare('PRAGMA freelist_count').get().freelist_count),
+                latest_rowid: Number(db.prepare('SELECT max(rowid) AS n FROM revisions').get().n),
+                indexed_rowid: Number(gc?.indexed ?? 0), retired_rowid: Number(gc?.retired ?? 0),
+                swept_rowid: Number(gc?.swept ?? 0), maintenance_dirty: dirty
+            };
+        });
     }
     inspectCompaction(pruneLegacyLayout) {
         const dbFile = this.dbPath;
@@ -1345,7 +1432,7 @@ export class SqliteProjectStore {
                     fullPinned.add(b.after_revision);
                 if (b.kind === 'upgrade' && b.after_revision === currentRevision) {
                     const beforeMeta = allRevisions.find(r => r.revision === b.before_revision);
-                    if (!beforeMeta || beforeMeta.schema_version !== '0.3' || beforeMeta.projection_version !== 'memory-0.6.0') {
+                    if (!beforeMeta || beforeMeta.schema_version !== '0.3' || (beforeMeta.projection_version !== PRE_INCREMENTAL_PROJECTION && beforeMeta.projection_version !== PROJECTION_VERSION)) {
                         legacyRollbackWindowOpen = true;
                         protectedLegacyRevision = b.before_revision;
                     }
@@ -1388,21 +1475,8 @@ export class SqliteProjectStore {
                     referencedBlobs.add(row.delta_events_checksum);
                 }
                 if (fullPinned.has(rev) && this.hasProjections(row)) {
-                    referencedBlobs.add(row.manifest_checksum);
-                    referencedBlobs.add(row.records_map_checksum);
-                    referencedBlobs.add(row.history_map_checksum);
-                    const derivedMap = this.parseChecksumMap(row.derived_map_json, 'derived_indexes');
-                    for (const c of Object.values(derivedMap))
-                        referencedBlobs.add(c);
-                    const modulesMap = this.parseChecksumMap(row.modules_map_json, 'modules');
-                    for (const c of Object.values(modulesMap))
-                        referencedBlobs.add(c);
-                    const recordsMap = this.readChecksumMapInDb(db, row.records_map_checksum, 'records_map');
-                    for (const c of Object.values(recordsMap))
-                        referencedBlobs.add(c);
-                    const historyMap = this.readChecksumMapInDb(db, row.history_map_checksum, 'history_map');
-                    for (const c of Object.values(historyMap))
-                        referencedBlobs.add(c);
+                    for (const key of this.projectionRoots(db, row))
+                        referencedBlobs.add(key);
                 }
             }
             const allBlobs = db.prepare('SELECT checksum,length(CAST(payload_json AS BLOB)) AS size FROM blobs').all();
@@ -1497,6 +1571,8 @@ export class SqliteProjectStore {
             let committedTx = false;
             try {
                 db.exec(resetMaintenance);
+                if (this.getMeta(db, 'storage_format') === 'sqlite-v2')
+                    db.exec(maintenanceSchema);
                 const pinnedSet = new Set(info.pinnedRevisions);
                 const detachMemo = new Map();
                 const insBlob = db.prepare('INSERT OR IGNORE INTO blobs (checksum, payload_json) VALUES (?, ?)');
@@ -1535,17 +1611,8 @@ export class SqliteProjectStore {
                     if (row.base_events_checksum)
                         referencedBlobs.add(row.base_events_checksum);
                     if (this.hasProjections(row)) {
-                        referencedBlobs.add(row.manifest_checksum);
-                        referencedBlobs.add(row.records_map_checksum);
-                        referencedBlobs.add(row.history_map_checksum);
-                        for (const c of Object.values(this.parseChecksumMap(row.derived_map_json, 'derived_indexes')))
-                            referencedBlobs.add(c);
-                        for (const c of Object.values(this.parseChecksumMap(row.modules_map_json, 'modules')))
-                            referencedBlobs.add(c);
-                        for (const c of Object.values(this.readChecksumMapInDb(db, row.records_map_checksum, 'records_map')))
-                            referencedBlobs.add(c);
-                        for (const c of Object.values(this.readChecksumMapInDb(db, row.history_map_checksum, 'history_map')))
-                            referencedBlobs.add(c);
+                        for (const key of this.projectionRoots(db, row))
+                            referencedBlobs.add(key);
                     }
                 }
                 const allBlobs = db.prepare('SELECT checksum FROM blobs').all();

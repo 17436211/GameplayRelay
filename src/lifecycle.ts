@@ -66,7 +66,7 @@ export class Lifecycle {
     }
     if(this.priorReviews.size+this.associationReviews.size>10000)fail('LIFECYCLE_CAPACITY','Review index exceeds 10000 entries.');return true;
   }
-  project(modules:Record<string,ModuleMemory>){
+  project(modules:Record<string,ModuleMemory>, budget = 8 * 1024 * 1024){
     for(const m of Object.values(modules)){m.lifecycle={items:[]};m.requirements=m.requirements.map(r=>({...r,requirement_key:this.versions.get(r.id)!.requirement_key,version_number:this.versions.get(r.id)!.version_number}));}
     const push=(target:RequirementVersion,item:ReviewItem)=>{
       // Current summaries retain locators, not source quotes or historical bodies.
@@ -97,6 +97,6 @@ export class Lifecycle {
     const obsolete=new Map([...this.versions.values()].filter(v=>!this.input.currentReq.has(v.id)).map(v=>[v.id,v]));
     for(const m of Object.values(modules))for(const r of m.requirements){const text=[r.statement,...r.acceptance.flatMap(c=>[c.precondition,c.action,c.expected])].join('\n');const tokens=new Set((text.match(/[A-Za-z0-9][A-Za-z0-9_.-]*/g)??[]).map(t=>t.replace(/\.+$/,'')));for(const token of tokens){const v=obsolete.get(token);if(v)push(this.versions.get(r.id)!,{id:`text:${r.id}:${token}`,kind:'text_reference',requirement_key:r.requirement_key!,target_version_id:r.id,from_version_id:token,current_target_version_id:this.current(v.requirement_key)!.id,status:'needs_review',source_ref:r.source_ref});}}
     for(const m of Object.values(modules))m.lifecycle!.items.sort((a,b)=>a.id.localeCompare(b.id,'en'));
-    if(bytes([...this.versions.values()])+Object.values(modules).reduce((n,m)=>n+bytes(m.lifecycle),0)>8*1024*1024)fail('LIFECYCLE_CAPACITY','Lifecycle derived indexes exceed 8 MiB; old Memory was retained.');
+    if(bytes([...this.versions.values()])+Object.values(modules).reduce((n,m)=>n+bytes(m.lifecycle),0)> budget)fail('LIFECYCLE_CAPACITY','Lifecycle derived indexes exceed the projection budget; old Memory was retained.');
   }
 }

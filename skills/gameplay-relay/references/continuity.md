@@ -144,7 +144,7 @@ capture 必须包含 requirements/states/decisions/questions/knowledge/pointers 
 
 prepare 自动生成 ID/记录时间；结果未知时重试原 append 文件，不重新 prepare 生成不同时间。STALE_REVISION 时读取当前相关记录，合并后以新 request_id 重新准备。expected_version 不能只自增绕过冲突。prepare 回执列出 counts 和 task_capture；append 成功证明整批提交。调用方仍需核对本轮事实是否完整入库。
 
-当前版本使用 schema 0.3 和单文件 SQLite 投影 `memory-0.6.0`（最低 CLI 0.6.0）。`memory-0.5.0` / `0.4.1` 旧文件型存储可通过 `ensure-ready`（配合有效自动政策）或 `upgrade-plan` → `upgrade` 平滑迁入 `memory.db`，随后可用 `compact-plan` → `compact` 无损回收旧散落目录空间。迁移及授权见 [CLI 参考](cli.md)。
+当前版本使用 schema 0.3 和 `memory-1.0.0` 投影，需要支持 `sqlite-v2` 的 CLI。`memory-0.6.0` SQLite 库及旧文件库可通过 `ensure-ready`（配合有效自动政策）或 `upgrade-plan` → `upgrade` 平滑迁入 `memory.db`，随后可用 `compact-plan` → `compact` 无损回收旧散落目录空间。迁移及授权见 [CLI 参考](cli.md)。
 
 ## 0.4.1 / 0.4.2 写入与接续
 

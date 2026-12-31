@@ -43,14 +43,17 @@ export function budgetOf(v) {
     return v;
 }
 export function binding(p, root) { return hash({ root, project: p }); }
-export function selectedTask(view, id, scope) {
+export function selectedTask(view, id, scope, resuming = false) {
     const key = id === undefined ? view.continuity.active_task_id : id;
     if (key === null)
         return null;
     identifier(key);
     const row = view.index.rows.find(r => r.id === key && r.kind === 'task' && r.lifecycle === 'active' && r.status !== 'completed');
-    if (!row || !covers(scope, row.scopes))
+    if (!row || !covers(scope, row.scopes)) {
+        if (resuming)
+            invalid('STALE_CURSOR', 'Task selection or scope changed.');
         invalid('INVALID_TASK', 'Select a current task in scope.');
+    }
     return view.read(row.id);
 }
 const TTL = 30 * 60 * 1000;
@@ -80,6 +83,20 @@ function requirementKeys(value) {
     const keys = new Set();
     value.forEach((item, i) => atField('requirement_keys[' + i + ']', () => { identifier(item); keys.add(item); }));
     return [...keys];
+}
+// Keep scratch allocation proportional to a single page even when the
+// serialized task contains hundreds of thousands of Unicode code points.
+export function segmentWindow(serialized, offset, limit) {
+    let total = 0, start = 0, end = serialized.length;
+    for (let i = 0; i < serialized.length;) {
+        if (total === offset)
+            start = i;
+        if (total === offset + limit)
+            end = i;
+        i += serialized.codePointAt(i) > 0xffff ? 2 : 1;
+        total++;
+    }
+    return { total, points: offset >= total ? [] : [...serialized.slice(start, end)] };
 }
 // The query is stateless. The continuation pins both its parameters and the
 // first token's expiration, so reading another page cannot renew a stale token.
@@ -132,13 +149,13 @@ export function handoff(v, value) {
     const { rows: all } = checkedIndexes(v);
     const o = object(value);
     fields(o, [], ['task_id', 'scope', 'requested_action', 'query', 'requirement_keys', 'max_bytes', 'cursor']);
-    const scope = readScope(o.scope), task = selectedTask(v, o.task_id, scope), action = actionOf(o.requested_action);
+    const scope = readScope(o.scope), task = selectedTask(v, o.task_id, scope, o.cursor !== undefined), action = actionOf(o.requested_action);
     const limit = budgetOf(o.max_bytes), t = task?.data;
     if (o.query !== undefined)
         text(o.query);
     const rows = v.index.rows.filter(r => covers(scope, r.scopes));
     const visible = new Set(rows.map(r => r.id));
-    const dependencies = t ? requiredForTask(v, t.id, t) : undefined;
+    const dependencies = t ? requiredForTask(v, t.id, t, all) : undefined;
     const required = dependencies?.required ?? new Set();
     const gaps = [];
     // Aggregation keeps the header bounded and does not expose out-of-scope IDs.
@@ -199,75 +216,132 @@ export function handoff(v, value) {
     const blockers = questions.filter(q => q.status === 'open' && q.blocks_actions.some(a => a === action));
     const linked = rows.filter(r => required.has(r.id) || r.requirement_refs.some(ref => available.has(ref.key)));
     const matches = o.query ? rank({ ...v.index, rows }, o.query).map(x => x.r) : [];
-    const candidates = [...new Set([...linked, ...matches])].filter(r => !['task', 'requirement', 'question'].includes(r.kind)).map(candidate);
-    const tasks = task ? [] : rows.filter(r => r.kind === 'task' && r.lifecycle === 'active' && r.status !== 'completed').map(candidate);
+    const candidates = [...new Set([...linked, ...matches])].filter(r => !['task', 'requirement', 'question'].includes(r.kind));
+    const tasks = task ? [] : rows.filter(r => r.kind === 'task' && r.lifecycle === 'active' && r.status !== 'completed');
     const details = t ? { goal: t.goal, in_progress: t.in_progress, next_action: t.next_action, last_completed: t.last_completed,
         preconditions: t.preconditions, scopes: t.scopes, capture: t.capture } : null;
-    // Long fields cannot be part of every page. Keep small checkpoints inline
-    // and reserve most of the budget for CRs, questions and candidate records.
-    const paged = details !== null && bytes(details) > limit / 3;
-    const header = t && task ? { id: task.id, version: task.version, status: t.status,
-        record_refs: t.record_refs.filter(r => visible.has(r.id)).map(({ id, version }) => ({ id, version })),
-        ...(paged ? { details_paged: true } : details) } : null;
-    const groups = { questions, requirements: crs, status_sets: sets, tasks, candidates };
-    const flat = [];
-    const ordered = { questions, requirements: crs, status_sets: sets, tasks, task: paged ? [details] : [], candidates };
-    for (const [group, items] of Object.entries(ordered))
-        items.forEach((item, index) => flat.push({ group, index, item }));
-    const key = hash([v.revision, binding(v.project, v.root), scope, task?.id ?? null, action, o.query ?? null, explicit, limit]);
-    const { position, offset, until, encode } = pagePosition(o.cursor, key, flat.length);
+    // Keep common checkpoints inline. Reserve room for a cursor and at least
+    // one slice even when many references, changed keys or paths fill the header.
+    const refs = t?.record_refs.filter(r => visible.has(r.id)).map(({ id, version }) => ({ id, version })) ?? [];
+    let refsPaged = bytes(refs) > limit / 3;
+    let detailsPaged = details !== null && bytes(details) > limit / 3;
+    const header = () => t && task ? { id: task.id, version: task.version, status: t.status,
+        ...(refsPaged ? { record_refs_paged: true, record_refs_offset: 0, record_refs: [] } : { record_refs: refs }),
+        ...(detailsPaged ? { details_paged: true } : details) } : null;
     const page = { requirements: [], status_sets: [], candidates: [], questions: [], tasks: [] };
-    const out = { budget: { limit_bytes: limit, used_bytes: 0 }, as_of: new Date(until - TTL).toISOString(), contract_version: '1.0',
-        project_id: v.project.id, base_revision: v.revision, context_token: issue(v, task, action, scope, until),
+    const total = { questions: questions.length, requirements: crs.length, status_sets: sets.length,
+        tasks: tasks.length, candidates: candidates.length };
+    const out = { budget: { limit_bytes: limit, used_bytes: 0 }, as_of: new Date().toISOString(), contract_version: '1.0',
+        project_id: v.project.id, base_revision: v.revision, context_token: issue(v, task, action, scope),
         execution_authority: false, status: task ? 'selected' : tasks.length ? 'task_selection_required' : 'no_task', requested_action: action,
-        task: header, ...page, gaps, blocking_count: blockers.length + gaps.reduce((n, g) => n + (g.blocking ? (g.count ?? 1) : 0), 0),
-        total: Object.fromEntries(Object.entries(groups).map(([k, a]) => [k, a.length])), next_cursor: null,
-        segment: null, reads: v.reads, logical_reads: v.logical_reads };
-    function fits(next, at = 0) {
-        out.next_cursor = next < flat.length ? encode(next, at, until) : null;
-        for (let i = 0; i < 5; i++) {
-            const n = bytes(out);
-            if (out.budget.used_bytes === n)
-                return n <= limit;
-            out.budget.used_bytes = n;
+        task: header(), ...page, gaps, blocking_count: blockers.length + gaps.reduce((n, g) => n + (g.blocking ? (g.count ?? 1) : 0), 0),
+        total, next_cursor: null, segment: null, reads: v.reads, logical_reads: v.logical_reads };
+    const crowded = () => bytes(out) + 256 > limit;
+    if (details && !detailsPaged && crowded()) {
+        detailsPaged = true;
+        out.task = header();
+    }
+    if (refs.length && !refsPaged && crowded()) {
+        refsPaged = true;
+        out.task = header();
+    }
+    if (refsPaged)
+        total.record_refs = refs.length;
+    if (crowded()) {
+        // The requirements themselves still carry the changed flag for each key.
+        const changed = gaps.filter(g => g.code === 'requirement_changed');
+        if (changed.length > 1) {
+            out.gaps = gaps.filter(g => g.code !== 'requirement_changed');
+            out.gaps.push({ code: 'requirement_changed', blocking: true, count: changed.length });
         }
-        return false;
+    }
+    if (crowded() && out.reads.length) {
+        out.reads = [];
+        Object.assign(out, { reads_omitted: true });
+    }
+    // Group offsets avoid constructing or copying candidates on later pages.
+    // Paged refs come first, in checkpoint order; their offset counts visible refs.
+    const groups = { record_refs: refsPaged ? refs : [], questions, requirements: crs,
+        status_sets: sets, tasks, task: detailsPaged ? [details] : [], candidates };
+    const length = Object.values(groups).reduce((n, items) => n + items.length, 0);
+    const key = hash([v.revision, v.projectionDigest ?? null, binding(v.project, v.root), scope, task?.id ?? null,
+        action, o.query ?? null, explicit, limit, refsPaged, detailsPaged]);
+    const { position, offset, until, encode } = pagePosition(o.cursor, key, length);
+    out.as_of = new Date(until - TTL).toISOString();
+    out.context_token = issue(v, task, action, scope, until);
+    if (out.task && 'record_refs_offset' in out.task)
+        out.task.record_refs_offset = Math.min(position, refs.length);
+    // Price each item once. The envelope starts with empty arrays, a null
+    // segment and cursor, and one decimal digit for used_bytes.
+    const envelope = bytes(out);
+    let added = 0;
+    function fits(next, at = 0, extra = added) {
+        const cursor = next < length ? encode(next, at, until) : null;
+        const n = envelope + extra + (cursor ? cursor.length - 2 : 0);
+        const sized = n + String(n).length - 1;
+        if (n + String(sized).length - 1 > limit)
+            return false;
+        out.next_cursor = cursor;
+        return true;
     }
     if (!fits(position, offset))
         invalid('BUDGET_TOO_SMALL', 'Increase the context budget for task metadata.');
-    for (let i = position; i < flat.length && i < position + 100; i++) {
-        const { group, index, item } = flat[i];
-        if (!offset && group !== 'task') {
-            page[group].push(item);
-            if (fits(i + 1))
-                continue;
-            page[group].pop();
+    let start = 0;
+    groupsLoop: for (const [group, items] of Object.entries(groups)) {
+        const end = start + items.length;
+        for (let i = Math.max(start, position); i < end; i++) {
+            if (i >= position + 100)
+                break groupsLoop;
+            const index = i - start;
+            const item = group === 'tasks' || group === 'candidates' ? candidate(items[index]) : items[index];
+            if ((i > position || !offset) && group !== 'task') {
+                const target = group === 'record_refs' ? out.task.record_refs : page[group];
+                const cost = bytes(item) + (target.length ? 1 : 0);
+                if (fits(i + 1, 0, added + cost)) {
+                    target.push(item);
+                    added += cost;
+                    continue;
+                }
+            }
+            if (i > position)
+                break groupsLoop;
+            const { points, total } = segmentWindow(JSON.stringify(item), offset, limit);
+            if (offset >= total)
+                invalid('STALE_CURSOR', 'Invalid context offset.');
+            const put = (n) => {
+                const segment = { group, index, offset, total, part: points.slice(0, n).join('') };
+                const cost = bytes(segment) - 4;
+                if (!(offset + n === total ? fits(i + 1, 0, cost) : fits(i, offset + n, cost)))
+                    return false;
+                out.segment = segment;
+                return true;
+            };
+            // The last chunk can fit despite a smaller one overflowing because it
+            // may drop the cursor. Check that boundary before the monotonic search.
+            if (put(points.length))
+                break groupsLoop;
+            let lo = 0, hi = points.length - 1;
+            while (lo < hi) {
+                const mid = Math.ceil((lo + hi) / 2);
+                if (put(mid))
+                    lo = mid;
+                else
+                    hi = mid - 1;
+            }
+            if (!lo)
+                invalid('BUDGET_TOO_SMALL', 'Increase the context budget for a segment.');
+            put(lo);
+            break groupsLoop;
         }
-        if (i > position) {
-            fits(i);
+        start = end;
+    }
+    for (let i = 0; i < 4; i++) {
+        const n = bytes(out);
+        if (n > limit)
+            invalid('BUDGET_TOO_SMALL', 'Increase the context budget.');
+        if (out.budget.used_bytes === n)
             break;
-        }
-        // A single valid item (including the task body) can exceed even 64 KiB.
-        // Split only between Unicode code points, including JSON wire escaping.
-        const points = [...JSON.stringify(item)];
-        if (offset >= points.length)
-            invalid('STALE_CURSOR', 'Invalid context offset.');
-        const put = (n) => {
-            out.segment = { group, index, offset, total: points.length, part: points.slice(offset, offset + n).join('') };
-            return offset + n === points.length ? fits(i + 1) : fits(i, offset + n);
-        };
-        let lo = 0, hi = Math.min(limit, points.length - offset);
-        while (lo < hi) {
-            const mid = Math.ceil((lo + hi) / 2);
-            if (put(mid))
-                lo = mid;
-            else
-                hi = mid - 1;
-        }
-        if (!lo)
-            invalid('BUDGET_TOO_SMALL', 'Increase the context budget for a segment.');
-        put(lo);
-        break;
+        out.budget.used_bytes = n;
     }
     return out;
 }

@@ -1,8 +1,10 @@
-# GameplayRelay 1.0（M1 开发分支）
+# GameplayRelay 1.0（M2 开发分支）
 
 为持续开发中的 Gameplay 任务恢复当前有效事实，生成有界 Task Context，并通过 Context Trace 解释信息选择。部署形式为 CLI + Skill。`ready` 表示资料足以开始当前任务；实际完成条件由 Requirement 的 Verification Contract 定义。
 
-已初始化 SQLite 项目的常规交接使用 `ensure-ready --cr-statuses` → `handoff context` → `prepare --preview-resume --out` → `append --verify`。只读预演省略 `--out`。恢复大任务用 `resume --layered`，未读齐时保持未就绪。详见 [M1 交接、辅助工作区和空间治理](skills/gameplay-relay/references/handoff.md)。
+已初始化 SQLite 项目的常规交接使用 `ensure-ready --cr-statuses` → `handoff context` → `prepare --preview-resume --out` → `append --verify`。只读预演省略 `--out`。恢复大任务用 `resume --layered`，未读齐时保持未就绪。详见 [交接与恢复](skills/gameplay-relay/references/handoff.md)。
+
+M2 按记录保存检索索引，未变化的行跨修订复用。用 `doctor` 检查基线漂移、引用、候选重叠和空间，用 `maintain` 查看只读维护计划。只有执行 `maintain --run` 才会按授权处理一批历史投影和孤立对象。详见 [诊断与维护](skills/gameplay-relay/references/maintenance.md)。
 
 此分支仍在分阶段验收，尚未发布 1.0。首次记录新工作区身份后，原有入口必须升级到支持该格式的 CLI。
 
@@ -39,7 +41,7 @@ Memory 和工程工作区必须互不包含。以下路径仅为示例：
 
 ## 已有 Memory 升级
 
-升级既有文件快照库前，先核对 CLI 0.6.0 入口，再用 `upgrade-plan` 预览升级到单文件 SQLite 投影 `memory-0.6.0`。Memory schema 仍为 0.3，原 CR ID、事件、来源和替代关系保留，已有 CR 的状态保持不变（旧库未设置状态从「未设置」开始）。0.4.1 投影上的原有命令可继续使用。升级后的库需要 CLI 0.6.0 或更新版本。已有有效的 `upgrade-policy` 时，`ensure-ready`（在 0.4.1 上加 `--cr-statuses`）可按授权执行迁移。迁移完成后可用 `compact-plan` / `compact` 无损清理历史散落 `revisions/` 目录释放磁盘空间。迁移后若已有新业务写入，直接回滚会被拒绝。
+从文件快照库、0.6.x 或 M1 SQLite 库升级前，先将所有入口切换到当前分支构建的 CLI。M1 也使用版本号 1.0.0，请通过 `compatibility` 核对 `target_projection` 为 `memory-1.0.0`，再用 `upgrade-plan` 预览。Memory schema 仍为 0.3，原 CR ID、事件、来源和替代关系保留，已有 CR 的状态保持不变（旧库未设置状态从「未设置」开始）。0.4.1 投影上的原有命令可继续使用。升级后的库需要支持 `sqlite-v2` 的 CLI。已有有效的 `upgrade-policy` 时，`ensure-ready`（在 0.4.1 上加 `--cr-statuses`）可按授权执行迁移。迁移完成后可用 `compact-plan` / `compact` 无损清理历史散落 `revisions/` 目录释放磁盘空间。迁移后若已有新业务写入，直接回滚会被拒绝。
 
 `time-plan / time-prepare` 提供有界批量日期预览与新请求文件；通过 append 原子补录或纠错，不换 CR ID、不改实测结果。
 

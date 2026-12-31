@@ -212,7 +212,7 @@ export class CrStatuses {
         });
         this.history.set(versionId, entries);
     }
-    project(overview) {
+    project(overview, budget = 8 * 1024 * 1024) {
         const features = overview.features.map((feature) => {
             const customstate = this.sets.get(feature.id);
             return { id: feature.id, modules: feature.modules.map(module => module.id), ...(customstate ? { customstate } : {}), by_status: Object.create(null) };
@@ -234,8 +234,8 @@ export class CrStatuses {
             (buckets[assignment?.status_id ?? UNSET_CR_STATUS_BUCKET] ??= []).push(requirement_key);
         }
         const index = { schema_version: '0.1', project_id: overview.project_id, features, rows };
-        if (bytes(index) > 8 * 1024 * 1024)
-            invalid('CR_STATUS_CAPACITY', 'CR status index exceeds 8 MiB; Memory retained.');
+        if (bytes(index) > budget)
+            invalid('CR_STATUS_CAPACITY', 'CR status index exceeds the projection budget; Memory retained.');
         return index;
     }
 }

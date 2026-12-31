@@ -21,6 +21,8 @@ Usage: node dist/cli.js <command> [options]
   upgrade       --store DIR --project ID --input FILE
   upgrade-policy --store DIR --project ID --input FILE
   rollback-upgrade --store DIR --project ID --input FILE
+  doctor --store DIR --project ID [--input FILE | [--cursor C] [--max-bytes N]]
+  maintain --store DIR --project ID [--run [--input FILE]]
   maintenance-policy --store DIR --project ID [--input FILE | --run]
   compact-plan  --store DIR --project ID [--input FILE] [--no-vacuum]
   compact       --store DIR --project ID --input FILE [--no-vacuum]
@@ -76,6 +78,7 @@ export function run(argv: string[]): unknown {
     register: ['store','project','workspace','input'], list: ['store','include-unregistered'],
     compatibility: ['store','project'], 'ensure-ready': ['store','project','cr-statuses'], 'upgrade-plan': ['store','project'],
     upgrade: ['store','project','input'], 'upgrade-policy': ['store','project','input'], 'rollback-upgrade': ['store','project','input'],
+    doctor:['store','project','input','max-bytes','cursor'], maintain:['store','project','input','run'],
     'maintenance-policy':['store','project','input','run'],'compact-plan': ['store','project','input','no-vacuum'], compact: ['store','project','input','no-vacuum'],
     handoff:['store','project','input'],discover:['store','project','input'],records:['store','project','input'],tasks:['store','project','input'],resume:['store','project','input','layered'],prepare:['store','project','input','out','preview-resume'],
     questions:['store','project','input'],overview:['store','project','input','feature','module','as-of','cursor','max-bytes','status','status-mode','requirement-key'],
@@ -141,6 +144,21 @@ export function run(argv: string[]): unknown {
   if (command === 'upgrade') return store.upgrade(projectId, readJSON(required('input')));
   if (command === 'upgrade-policy') return store.configureUpgrade(projectId, readJSON(required('input')));
   if (command === 'rollback-upgrade') return store.rollbackUpgrade(projectId, readJSON(required('input')));
+  if(command==='doctor'){
+    if(flags.input!==undefined){
+      if(flags.cursor!==undefined||flags['max-bytes']!==undefined)
+        throw new RelayError('invalid_arguments','Choose --input or doctor paging flags.');
+      return store.doctor(projectId,readJSON(required('input'),32_768));
+    }
+    return store.doctor(projectId,{
+      ...(flags.cursor!==undefined?{cursor:flags.cursor}:{}),
+      ...(flags['max-bytes']!==undefined?{max_bytes:Number(flags['max-bytes'])}:{})
+    });
+  }
+  if(command==='maintain'){
+    if(flags.input!==undefined&&!flags.run)throw new RelayError('invalid_arguments','Only maintain --run accepts --input.');
+    return store.maintain(projectId,flags.input===undefined?{}:readJSON(required('input')),!!flags.run);
+  }
   if(command==='maintenance-policy'){
     if(flags.run&&flags.input)throw new RelayError('invalid_arguments','Use --run or --input, not both.');
     return flags.run?store.runMaintenance(projectId):store.maintenancePolicy(projectId,flags.input?readJSON(flags.input):undefined);

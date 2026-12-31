@@ -4,7 +4,7 @@ import {assessCriterion,stateEligibility,dateValue} from './evidence.ts';
 import {hash} from './data.ts';
 import {crStatusDefinitions, UNSET_CR_STATUS_BUCKET} from './cr-status.ts';
 import type {CrStatusIndex} from './cr-status.ts';
-export function overviewIndex(compiled:Compiled):OverviewIndex{
+export function overviewIndex(compiled:Compiled, budget = 8 * 1024 * 1024):OverviewIndex{
   const requirements:OverviewRequirement[]=Object.values(compiled.modules).flatMap(m=>m.requirements.map(r=>{
     const items=m.lifecycle?.items.filter(i=>i.target_version_id===r.id)??[];
     return{id:r.id,requirement_key:r.requirement_key!,version_number:r.version_number!,feature_id:r.feature_id,module_id:r.module_id,excerpt:[...r.statement].slice(0,160).join(''),excerpt_truncated:[...r.statement].length>160,effective_at:r.effective_at??null,criterion_ids:r.acceptance.map(c=>c.id),
@@ -12,7 +12,7 @@ export function overviewIndex(compiled:Compiled):OverviewIndex{
       pending_reviews:items.filter(i=>i.status==='needs_review').length,needs_changes:items.filter(i=>i.status==='needs_changes').length,invalid_associations:items.filter(i=>(i.kind==='relation'||i.kind==='association')&&i.status==='needs_review').length,prior_work:items.filter(i=>i.kind==='prior_work').length};
   })).sort((a,b)=>a.id.localeCompare(b.id,'en'));
   const result:OverviewIndex={schema_version:'0.1',project_id:compiled.manifest.project_id,features:compiled.manifest.features.map(f=>({id:f.id,name:f.name,modules:f.modules.map(m=>({id:m.id,name:m.name}))})),requirements,questions:(compiled.questions??[]).map(({id,feature_id,module_id,requirement_key,status,version_changed})=>({id,feature_id,module_id,requirement_key,status,version_changed}))};
-  if(bytes(result)>8*1024*1024)throw new RelayError('OVERVIEW_CAPACITY','Overview index exceeds 8 MiB; Memory retained.');return result;
+  if(bytes(result)> budget)throw new RelayError('OVERVIEW_CAPACITY','Overview index exceeds the projection budget; Memory retained.');return result;
 }
 export function overviewStats(row:OverviewRequirement,now:number){
   const requirement={id:row.id,effective_at:row.effective_at,acceptance:row.criterion_ids.map(id=>({id}))};

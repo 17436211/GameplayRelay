@@ -127,7 +127,9 @@ export class Continuity {
     lifecycle;
     currentProjection;
     supportsCrStatuses;
-    constructor(lifecycle, currentProjection = true, supportsCrStatuses = false) {
+    incrementalViews;
+    constructor(lifecycle, currentProjection = true, supportsCrStatuses = false, incrementalViews = false) {
+        this.incrementalViews = incrementalViews;
         this.lifecycle = lifecycle;
         this.currentProjection = currentProjection;
         this.supportsCrStatuses = supportsCrStatuses;
@@ -190,8 +192,9 @@ export class Continuity {
                 invalid('STALE_RECORD', 'New records require expected_version=null.');
             if (this.lifecycle.hasHistoryIdCaseInsensitive(r.id))
                 invalid('DUPLICATE_ID', 'Record ID belongs to another record.');
-            if (this.records.size >= 3000)
-                invalid('CONTINUITY_CAPACITY', 'At most 3000 continuity records.');
+            const limit = this.incrementalViews ? 50000 : 3000;
+            if (this.records.size >= limit)
+                invalid('CONTINUITY_CAPACITY', `At most ${limit} continuity records.`);
         }
         if (kind === 'knowledge') {
             enumeration(r.kind, ['capability', 'architecture', 'solution', 'constraint']);
@@ -337,7 +340,7 @@ export class Continuity {
             return { ...record, summary: capCodePoints(record.summary, 500), source_ref: { uri: record.source_ref.uri, anchor: record.source_ref.anchor }, search_text: capCodePoints(searchText, 8000), terms, status: String(data.status ?? data.evidence?.kind ?? ''), code_refs: codeRefs, refs: (data.record_refs ?? []), ...(data.version_changed === true ? { version_changed: true } : {}) };
         });
         const discovery = { schema_version: '0.1', project_id: compiled.manifest.project_id, rows };
-        if (bytes(discovery) > 8 * 1024 * 1024 || bytes(records) > 16 * 1024 * 1024)
+        if (!this.incrementalViews && (bytes(discovery) > 8 * 1024 * 1024 || bytes(records) > 16 * 1024 * 1024))
             invalid('CONTINUITY_CAPACITY', 'Derived memory indexes exceed capacity.');
         compiled.discovery = discovery;
         compiled.current_records = records;

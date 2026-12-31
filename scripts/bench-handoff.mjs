@@ -47,7 +47,7 @@ export function handoffInput(regular,context,oldTask){
    ...(regular?{set_status,new_question}:{}),checkpoint:{next_action}};
 }
 async function trial(regular,modern,interactive=false){
- const root=mkdtempSync(join(tmpdir(),'m1-bench-')),cli=modern?current:baseline;
+ const root=mkdtempSync(join(tmpdir(),'m2-bench-')),cli=modern?current:baseline;
  let calls=0,input_bytes=0,output_bytes=0,cli_ms=0,peak_sampled_temp=0,internal_bytes=0,argument_bytes=0;
  let prepare_input_bytes=0,host_prompt_bytes=0,started,phase='setup';
  const stats=()=>({calls,input_bytes,prepare_input_bytes,argument_bytes,output_bytes,internal_bytes,
@@ -100,7 +100,8 @@ async function trial(regular,modern,interactive=false){
      finally{reader.close();}
    };
    started=performance.now();
-   await launch('ensure-ready',['--cr-statuses']);
+   const ready=await launch('ensure-ready',['--cr-statuses']);
+   if(modern)assert.equal(ready.target_projection,'memory-1.0.0');
    let input;
    if(modern){
      const context=await launch('handoff',['context']);
@@ -134,7 +135,7 @@ async function trial(regular,modern,interactive=false){
  }catch(error){
    // One line per failed attempt, including time and I/O before the failure.
    // Do not retry implicitly or replace failed samples with a successful one.
-   console.error(JSON.stringify({scenario:regular?'R':'S',build:modern?'M1':'0.6.1',phase,failed:true,
+   console.error(JSON.stringify({scenario:regular?'R':'S',build:modern?'M2':'0.6.1',phase,failed:true,
      ...stats(),host_prompt_bytes,reason:error.message.slice(0,500)}));
    throw error;
  }finally{rmSync(root,{recursive:true,force:true});}
@@ -148,8 +149,8 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  assert.equal(once(baseline,['--version']).version,'0.6.1');
  if(process.argv[2]==='--host'){
    const [scenario,build]=process.argv.slice(3);
-   assert.ok(['S','R'].includes(scenario)&&['0.6.1','M1'].includes(build));
-   const {payload,...stats}=await trial(scenario==='R',build==='M1',true);
+   assert.ok(['S','R'].includes(scenario)&&['0.6.1','M2'].includes(build));
+   const {payload,...stats}=await trial(scenario==='R',build==='M2',true);
    console.log(JSON.stringify({scenario,build,...stats,payload_sha256:payloadSha(payload)}));
  }else{
    const runs=Number(process.argv[2]??20);
@@ -166,7 +167,7 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
      const reference_ms=regular?60000:20000;
      assert.equal(b.calls.max,4);
      const over=rows=>rows.filter(r=>r.elapsed_ms>reference_ms).length;
-     console.log(JSON.stringify({scenario:regular?'R':'S',runs,payload_sha256:payloadSha(next[0].payload),reference_ms,over:[over(old),over(next)],first_cli_ms:[old[0].cli_ms,next[0].cli_ms],baseline:a,m1:b,input_drop_pct:pct('input_bytes'),prepare_input_drop_pct:pct('prepare_input_bytes'),cli_drop_pct:pct('cli_ms')}));
+     console.log(JSON.stringify({scenario:regular?'R':'S',runs,payload_sha256:payloadSha(next[0].payload),reference_ms,over:[over(old),over(next)],first_cli_ms:[old[0].cli_ms,next[0].cli_ms],baseline:a,m2:b,input_drop_pct:pct('input_bytes'),prepare_input_drop_pct:pct('prepare_input_bytes'),cli_drop_pct:pct('cli_ms')}));
    }
  }
 }

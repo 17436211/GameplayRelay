@@ -109,7 +109,7 @@ test('bounded record/discovery cursors pin revision; corruption and record ident
  assert.throws(()=>s.store.discover(s.id,{query:'新问题',cursor:first.next_cursor}),code('INVALID_CURSOR'));
  assert.throws(()=>prepare(s,[{type:'put_knowledge',expected_version:null,knowledge:knowledge('layout-v2'),source_ref:source}],'collision'),code('DUPLICATE_ID'));
  const revision=s.store.snapshot(s.id).revision!;
- {const db=new DatabaseSync(join(s.projectDir,'memory.db'));const revRow=db.prepare('SELECT derived_map_json FROM revisions WHERE revision=?').get(revision) as {derived_map_json:string};const csum=JSON.parse(revRow.derived_map_json).discovery;const orig=(db.prepare('SELECT payload_json FROM blobs WHERE checksum=?').get(csum) as {payload_json:string}).payload_json;const damaged=JSON.parse(orig);damaged.rows[0].summary='corrupt';db.prepare('UPDATE blobs SET payload_json=? WHERE checksum=?').run(JSON.stringify(damaged),csum);db.close();}
+ {const db=new DatabaseSync(join(s.projectDir,'memory.db'));const revRow=db.prepare('SELECT derived_map_json FROM revisions WHERE revision=?').get(revision) as {derived_map_json:string};const csum=JSON.parse(revRow.derived_map_json).discovery;const orig=(db.prepare('SELECT payload_json FROM blobs WHERE checksum=?').get(csum) as {payload_json:string}).payload_json;const damaged=JSON.parse(orig);damaged.buckets[0]='corrupt';db.prepare('UPDATE blobs SET payload_json=? WHERE checksum=?').run(JSON.stringify(damaged),csum);db.close();}
  assert.throws(()=>s.store.discover(s.id,{query:'x'}),code('CORRUPT_STORE'));
 });
 

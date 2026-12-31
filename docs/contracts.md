@@ -1,5 +1,22 @@
 # 数据与 CLI 契约
 
+## 1.0 M2 契约
+
+新库为 schema `0.3`、投影 `memory-1.0.0`、格式 `sqlite-v2`。`compatibility` 给出本地 `projection_version` 和 `target_projection`。旧库的只读查询和原请求回执仍可用，旧 SQLite 新写入报 `UPGRADE_REQUIRED`。先按 [升级流程](upgrade-design.md) 核对计划和授权。写入以本次固定修订为准，不重放跨会话差异。
+
+| 项目 | M2 上限 |
+|---|---|
+| 普通单次请求 | 8 MiB，细分命令可有更低限制 |
+| 完整 write | 32 MiB + 64 KiB，含授权和封装 |
+| 规范事件流 | 128 MiB，100,000 事件，单次 append 至多 50,000 个 |
+| discovery | 200,000 行，各对象至多 8 MiB，行的 JSON 合计至多 256 MiB |
+| 连续性记录 | 50,000 条，记录按 ID 独立存储 |
+| 生命周期、问题、overview、CR 状态 | 各自 128 MiB，保留关系、问题及复核键数量限制 |
+
+`REQUEST_TOO_LARGE`、`STREAM_TOO_LARGE` 和各投影容量错误均不推进修订。超过完整 write 限额后仍可分批 append 到累计上限。旧投影沿用原编译限制。`handoff context` 遇到超长引用列表时，按 `task.record_refs_offset` 拼接至 `total.record_refs`。`resume` 提示 `recovery.layered` 时按 [交接参考](../skills/gameplay-relay/references/handoff.md) 续读。
+
+`doctor` 和 `maintain` 均需要 `--store DIR --project ID`。`doctor` 只读，支持 `--input FILE` 或 `--cursor C --max-bytes N`，按 `baselines`、`references`、`overlap`、`space` 输出复核项和下一页。`maintain` 默认只读，返回 `base_revision`、`plan_id`、`policy_state`、`budget` 和 `space`。`maintain --run` 在已启用策略下执行一个批次，未配置策略时需 `--input FILE` 提供计划标识、基础修订和 `manage_project` 授权。暂停或撤销返回 `MAINTENANCE_DISABLED`，过期计划或修订分别返回 `STALE_PLAN` 或 `STALE_REVISION`，失效缓存返回 `STALE_MAINTENANCE`。执行结果包含 `maintenance`、`space_after` 与 `business_written=false`。见 [诊断与维护](../skills/gameplay-relay/references/maintenance.md)。
+
 ## 1.0 M1 增量契约
 
 完整输入输出与错误处理见随 CLI 交付的 `references/handoff.md`。`handoff context` 默认项目内只读。令牌只绑定一致性条件。写入仍要求显式 authorization。准备阶段从固定修订派生 expected_version、问题状态、CR 版本及任务指针校验。`prepared.json` 沿用 request_id、base_revision、authorization、events，新增 handoff 子对象保存 context_token、scope、binding、candidate_revision、preconditions 和 baselines。验证目标直接从事件派生，无需宿主生成清单。旧 append 格式继续可用。
@@ -117,7 +134,7 @@ review 包含 schema_version、candidate_digest、user_text、source_ref、appro
 
 产品目录可以整体移动；Memory 目录与工程目录仍须显式设置且互不包含。既有 Memory 的 workspace 绑定和 source_ref 保留原值，移动目录或换机不会自动重映射。复用旧库前先核对项目身份和历史来源；本版本支持有授权与预览的升级、重绑定；继续使用原 store 和稳定 ID，不另建库替代既有 Memory。
 
-CLI 输入需为普通 JSON 文件。单次 append/Query/候选/审核/inspect/history 请求文件上限 8 MiB；完整 write 文件上限 32 MiB + 64 KiB（包含授权与 JSON 参数配置）。累计事件流按 canonical JSON 限制 32 MiB、最多 50,000 事件；每个持久化 JSON 文件上限 32 MiB + 64 KiB（包含 envelope 与换行），读写使用相同约束。超限不切换 CURRENT；大存量可用小 append 继续追加到累计上限。JSON 空格仍计入请求文件容量，不计入 canonical 事件容量。review-import 不覆盖已有的两个输出文件；promote 的输出文件也必须不存在。promote 可加 --base-revision 校验当前修订，首次空存储对应字符串 null。build 可用 --workspace 定位已注册项目；同时给出 --project 时，workspace 必须处于其绑定目录内。命令不会扫描源码来推断项目事实。
+CLI 输入需为普通 JSON 文件。单次 append/Query/候选/审核/inspect/history 请求文件上限 8 MiB；完整 write 文件上限 32 MiB + 64 KiB（包含授权与 JSON 参数配置）。M2 累计事件流按 canonical JSON 限制 128 MiB、最多 100,000 事件。单个持久化 JSON 的通用上限为 128 MiB + 64 KiB（包含 envelope 与换行），读写使用相同约束。超限不切换 CURRENT；大存量可用小 append 继续追加到累计上限。JSON 空格仍计入请求文件容量，不计入 canonical 事件容量。review-import 不覆盖已有的两个输出文件；promote 的输出文件也必须不存在。promote 可加 --base-revision 校验当前修订，首次空存储对应字符串 null。build 可用 --workspace 定位已注册项目；同时给出 --project 时，workspace 必须处于其绑定目录内。命令不会扫描源码来推断项目事实。
 
 build 不保存文件；若需保留诊断，由调用方将 stdout 保存到独立诊断位置。--context-only 只改变 stdout 内容。
 
@@ -382,7 +399,7 @@ review_prior_work 只允许同 key 旧版本仍有效的 State；review_associat
 
 `reviews --store DIR --project ID --input reviews.json` 输入 `{feature_id,module_id,requirement_key?,kind?,cursor?,max_bytes?}`。返回 revision、作用域、total、pending、items、next_cursor、reads；只读取一个当前 Module，不读 events 或历史正文。kind 支持上述四种摘要；游标绑定项目、修订、范围和过滤器。预算与 change-plan 相同；翻页可以调整预算，不能改变过滤条件。Query 0.4 内联列表被裁剪时仍保留总数及此入口。
 
-旧 8 MiB 请求 / 32 MiB canonical 事件 / 50000 事件限制继续有效；衍生身份与生命周期索引总计额外限制 8 MiB，项目最多 2000 条关系（包括退役记录）、10000 个 State/关联目标复核键。重复复核同一键不增加键数，但仍计入历史事件。超限保留原 CURRENT，不能另建旁路存储规避限制。relation/review ID 与其他历史记录 ID 不得冲突。
+M2 衍生身份与生命周期索引共用 128 MiB 预算，项目最多 2000 条关系（包括退役记录）、10000 个 State/关联目标复核键。重复复核同一键不增加键数，但仍计入历史事件。超限保留原 CURRENT，不能另建旁路存储规避限制。relation/review ID 与其他历史记录 ID 不得冲突。
 
 第二批 OpenQuestion 与跨 Module overview 尚未实现；reviews 仅是第一批的单 Module 复核列表。
 
@@ -463,7 +480,7 @@ status 为 `open`（默认）、`resolved`、`dismissed`、`all` 或 `attention`
 
 open 可转 resolved/dismissed；已关闭可转 open（重开）。每次转移都必须有 reason、source_ref 和 expected_status，关联时 current_version_id 必须是当前版本，无关联时为 null。内容修订后仍保留提出时版本及来源，version_changed 表示当前版本不同于最后处理时核对的版本；已关闭的事项不会偷偷重开，但会作为待复核结论显示。复核需要按实际情况重开、再关闭，不能静默更新日期。状态转移不修改 CR、不产生通过结论；如结论改变需求，先准备内容修订，两类事件可以在同一 append 事务中提交，按事件顺序校验。
 
-底层新增事件 `record_question` 含 question；`transition_question` 含 question_id、expected_status、status、current_version_id、reason。均有 `id,type,recorded_at,source_ref`，复用授权、锁、CAS、前缀保护和整批校验。每项目最多 2000 个事项（含已关闭），事项及各范围投影总共不超过 8 MiB；overview 索引另有 8 MiB 上限。8 MiB 单次请求 / 32 MiB 累计流限制不变，容量错误不发布部分修订。
+底层新增事件 `record_question` 含 question；`transition_question` 含 question_id、expected_status、status、current_version_id、reason。均有 `id,type,recorded_at,source_ref`，复用授权、锁、CAS、前缀保护和整批校验。每项目最多 2000 个事项（含已关闭），M2 事项及各范围投影共用 128 MiB 预算。overview 和 CR 状态索引各有 128 MiB 上限。容量错误不发布部分修订。
 
 ### Query 与 Context
 

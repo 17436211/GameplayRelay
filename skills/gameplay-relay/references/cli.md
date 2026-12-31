@@ -1,6 +1,10 @@
 # GameplayRelay CLI 参考
 
-1.0 M1 开发版请先看 [交接命令](handoff.md)，含无文件预演、分层恢复、定点验证、工作区和清理策略。以下继续保留 0.5.0 的调用形式。玩法状态集、注册参数、CR 状态写入与 overview 筛选见 [CR 状态参考](cr-status.md)。统一授权、恢复预算、决定替代与字段报错见 [v0.4.2 契约](#v042-当前授权与跨会话契约)。旧版章节保留兼容说明。
+1.0 M2 开发版使用 `memory-1.0.0` 投影和 `sqlite-v2` 布局。从 M1 或 0.6.x 升级前，请通过 `compatibility` 核对 `target_projection`，再使用 `upgrade-plan` 和授权的 `upgrade`。所有入口都应切到本次构建。旧 SQLite 库可读，升级前新写入返回 `UPGRADE_REQUIRED`。没有新增业务写入时可用 `rollback-upgrade` 回滚。迁移后重新获取上下文和令牌。
+
+使用 `doctor --store DIR --project ID` 只读检查基线、引用、候选重叠与空间。`maintain --store DIR --project ID` 返回计划，按 [诊断与维护](maintenance.md) 核对策略和授权后加 `--run` 执行一个批次。
+
+交接请先看 [交接命令](handoff.md)，含无文件预演、分层恢复、定点验证、工作区和清理策略。以下继续保留 0.5.0 的调用形式。玩法状态集、注册参数、CR 状态写入与 overview 筛选见 [CR 状态参考](cr-status.md)。统一授权、恢复预算、决定替代与字段报错见 [v0.4.2 契约](#v042-当前授权与跨会话契约)。旧版章节保留兼容说明。
 
 从本 SKILL.md 的实际路径自定位：便携版同级有 dist/cli.js 与 runtime/node.exe，该目录即产品根；仓库版位于 skills/gameplay-relay 时向上两级定位产品根。不要用调用时的工作目录推断位置。以下 `<relay>` 必须替换为该产品根的绝对路径，其他占位符替换为当前环境的实际路径或 ID。
 
@@ -171,7 +175,7 @@ Query 0.3 ambiguous Context 带 candidate_page `{type,total,revision,next_cursor
 
 ## 容量、时间与来源
 
-单次 append/Query/候选/审核/inspect/history 文件上限 8 MiB；完整 write 文件上限 32 MiB + 64 KiB，参数配置也计入文件大小。累计 canonical 事件流上限 32 MiB、50,000 事件；持久化 JSON 文件上限 32 MiB + 64 KiB，包括 envelope 和换行。超限不切换 CURRENT。保留事件前缀按 canonical 内容一致性检查，对象字段顺序/空格不影响一致性，数组顺序有意义。
+单次 append/Query/候选/审核/inspect/history 文件上限 8 MiB；完整 write 文件上限 32 MiB + 64 KiB，参数配置也计入文件大小。M2 累计 canonical 事件流上限 128 MiB、100,000 事件。单个持久化 JSON 的通用上限为 128 MiB + 64 KiB，包括 envelope 和换行。超限不切换 CURRENT。保留事件前缀按 canonical 内容一致性检查，对象字段顺序/空格不影响一致性，数组顺序有意义。
 
 0.1 时间为 UTC Z，可无小数秒或 1～3 位；Node 使用 new Date().toISOString()，PowerShell 使用 [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")。不会自动调整真实测试时间。
 
@@ -371,7 +375,7 @@ review_prior_work 只允许同 key 旧版本仍有效的 State；review_associat
 
 `reviews --store DIR --project ID --input reviews.json` 输入 `{feature_id,module_id,requirement_key?,kind?,cursor?,max_bytes?}`。返回 revision、作用域、total、pending、items、next_cursor、reads；只读取一个当前 Module，不读 events 或历史正文。kind 支持上述四种摘要；游标绑定项目、修订、范围和过滤器。预算与 change-plan 相同；翻页可以调整预算，不能改变过滤条件。Query 0.4 内联列表被裁剪时仍保留总数及此入口。
 
-旧 8 MiB 请求 / 32 MiB canonical 事件 / 50000 事件限制继续有效；衍生身份与生命周期索引总计额外限制 8 MiB，项目最多 2000 条关系（包括退役记录）、10000 个 State/关联目标复核键。重复复核同一键不增加键数，但仍计入历史事件。超限保留原 CURRENT，不能另建旁路存储规避限制。relation/review ID 与其他历史记录 ID 不得冲突。
+M2 衍生身份与生命周期索引共用 128 MiB 预算，项目最多 2000 条关系（包括退役记录）、10000 个 State/关联目标复核键。重复复核同一键不增加键数，但仍计入历史事件。超限保留原 CURRENT，不能另建旁路存储规避限制。relation/review ID 与其他历史记录 ID 不得冲突。
 
 第二批 OpenQuestion 与跨 Module overview 尚未实现；reviews 仅是第一批的单 Module 复核列表。
 
@@ -452,7 +456,7 @@ status 为 `open`（默认）、`resolved`、`dismissed`、`all` 或 `attention`
 
 open 可转 resolved/dismissed；已关闭可转 open（重开）。每次转移都必须有 reason、source_ref 和 expected_status，关联时 current_version_id 必须是当前版本，无关联时为 null。内容修订后仍保留提出时版本及来源，version_changed 表示当前版本不同于最后处理时核对的版本；已关闭的事项不会偷偷重开，但会作为待复核结论显示。复核需要按实际情况重开、再关闭，不能静默更新日期。状态转移不修改 CR、不产生通过结论；如结论改变需求，先准备内容修订，两类事件可以在同一 append 事务中提交，按事件顺序校验。
 
-底层新增事件 `record_question` 含 question；`transition_question` 含 question_id、expected_status、status、current_version_id、reason。均有 `id,type,recorded_at,source_ref`，复用授权、锁、CAS、前缀保护和整批校验。每项目最多 2000 个事项（含已关闭），事项及各范围投影总共不超过 8 MiB；overview 索引另有 8 MiB 上限。8 MiB 单次请求 / 32 MiB 累计流限制不变，容量错误不发布部分修订。
+底层新增事件 `record_question` 含 question；`transition_question` 含 question_id、expected_status、status、current_version_id、reason。均有 `id,type,recorded_at,source_ref`，复用授权、锁、CAS、前缀保护和整批校验。每项目最多 2000 个事项（含已关闭），M2 事项及各范围投影共用 128 MiB 预算。overview 和 CR 状态索引各有 128 MiB 上限。容量错误不发布部分修订。
 
 ### Query 与 Context
 

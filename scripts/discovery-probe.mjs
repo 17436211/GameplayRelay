@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import {seed,id,authorization,capture,source_ref,scope} from '../tests/handoff-fixture.ts';
 import {canonical,hash} from '../dist/data.js';
 import {Store} from '../dist/store.js';
+import {discoveryChildren,readDiscovery} from '../dist/discovery-storage.js';
 
 const baseline=process.env.RELAY_BASELINE_CLI;
 assert.ok(baseline&&basename(baseline)==='cli.js'&&existsSync(baseline),
@@ -17,6 +18,34 @@ const fromBaseline=file=>import(pathToFileURL(resolve(dirname(baseline),file)).h
 assert.equal((await fromBaseline('version.js')).CLI_VERSION,'0.6.1','Expected the v0.6.1 baseline.');
 const {Store:Original}=await fromBaseline('store.js');
 const rounds=20;
+
+// A separate in-memory sizing experiment for ModuleMemory. Preserve the
+// existing per-module root, replacing record arrays with ordered digests.
+// Include each new object's key, but ignore identical revision map overhead.
+function moduleProbe(){
+ const blobs=new Map();
+ const stats={wholeBytes:0,wholeObjects:0,splitBytes:0,splitObjects:0};
+ const put=(item,i)=>{
+  const key=hash(item);
+  if(!blobs.has(key)){
+   const raw=canonical(item);
+   blobs.set(key,raw);
+   if(i){stats.splitBytes+=Buffer.byteLength(raw)+Buffer.byteLength(key);stats.splitObjects++;}
+  }
+  return key;
+ };
+ const get=key=>JSON.parse(blobs.get(key));
+ const mapLists=(module,fn)=>Object.fromEntries(Object.entries(module).map(([key,value])=>
+  [key,Array.isArray(value)?value.map(fn):value]));
+ function record(key,raw,i){
+  if(i){stats.wholeBytes+=Buffer.byteLength(raw)+Buffer.byteLength(key);stats.wholeObjects++;}
+  const value=JSON.parse(raw);
+  assert.equal(hash(value),key);
+  const root=put(mapLists(value,item=>put(item,i)),i);
+  assert.deepEqual(mapLists(get(root),get),value);
+ }
+ return {stats,record};
+}
 
 function collect(Implementation,addState,short){
  const root=mkdtempSync(join(tmpdir(),'relay-test-only-'));
@@ -50,19 +79,43 @@ function collect(Implementation,addState,short){
   const read=db.prepare('SELECT payload_json FROM blobs WHERE checksum=?');
   const revisions=db.prepare('SELECT derived_map_json,modules_map_json FROM revisions ORDER BY rowid').all();
   assert.equal(revisions.length,rounds+1);
-  const modules=new Set();
+  const modules=new Set(),seen=new Set();
+  const moduleLayout=moduleProbe();
+  const raw=key=>read.get(key)?.payload_json;
+  // Charge each newly reachable object once, including rows, routing lists
+  // and roots. Attribute digest keys and per-revision root pointers separately.
+  const discovery={payloadBytes:0,keyBytes:0,pointerBytes:0,objects:0,totalBytes:0};
   let moduleBytes=0;
   const projections=revisions.map(({derived_map_json,modules_map_json},i)=>{
    const key=JSON.parse(derived_map_json).discovery;
-   const value=JSON.parse(read.get(key).payload_json);
-   assert.equal(hash(value),key);
+   const value=readDiscovery(key,raw,id);
+   const children=discoveryChildren(key,raw,id);
+   if(Implementation===Original){
+    assert.equal(children.size,0);
+    assert.equal(hash(value),key);
+   }else{
+    assert.equal(JSON.parse(raw(key)).layout,'discovery-v1');
+    assert.ok(children.size>value.rows.length,'Expected row objects and routing lists.');
+   }
+   if(i)discovery.pointerBytes+=Buffer.byteLength(key);
+   for(const digest of [key,...children]){
+    if(i&&!seen.has(digest)){
+     discovery.objects++;
+     discovery.payloadBytes+=Buffer.byteLength(raw(digest));
+     discovery.keyBytes+=Buffer.byteLength(digest);
+    }
+    seen.add(digest);
+   }
    for(const k of Object.values(JSON.parse(modules_map_json))){
-    if(i&&!modules.has(k))moduleBytes+=Buffer.byteLength(read.get(k).payload_json);
+    if(modules.has(k))continue;
+    moduleLayout.record(k,raw(k),i);
+    if(i)moduleBytes+=Buffer.byteLength(raw(k));
     modules.add(k);
    }
    return value;
   });
-  return {projections,moduleBytes,dbGrowth:size()-initial};
+  discovery.totalBytes=discovery.payloadBytes+discovery.keyBytes+discovery.pointerBytes;
+  return {projections,moduleBytes,modules:moduleLayout.stats,dbGrowth:size()-initial,discovery};
  }finally{db?.close();rmSync(root,{recursive:true,force:true});}
 }
 
@@ -113,12 +166,23 @@ for(const short of [false,true])for(const addState of [false,true]){
  const a=collect(Original,addState,short),b=collect(Store,addState,short);
  assert.deepEqual(a.projections,b.projections);
  assert.equal(a.moduleBytes,b.moduleBytes);
+ assert.deepEqual(a.modules,b.modules);
+ assert.equal(a.discovery.objects,rounds);
+ // Test the unrounded ratio from the actual two product stores. A good
+ // prototype result alone does not satisfy the production storage gate.
+ const actualDrop=k=>Number((100*(1-b.discovery[k]/a.discovery[k])).toFixed(2));
+ const product={baseline:a.discovery,m2:b.discovery,
+  payloadDrop:actualDrop('payloadBytes'),storageDrop:actualDrop('totalBytes')};
  const whole=measure(a.projections,false),split=measure(b.projections,true);
  const buckets=measure(b.projections,true,true);
+ assert.equal(whole.payloadGrowth,a.discovery.payloadBytes);
  assert.equal(split.changedRows,rounds*(addState?2:1));
  assert.equal(buckets.changedRows,split.changedRows);
  const drop=(k,layout=split)=>Number((100*(1-layout[k]/whole[k])).toFixed(2));
  console.log(JSON.stringify({short,addState,rounds,seedRows:a.projections[0].rows.length,
-  finalRows:a.projections.at(-1).rows.length,baselineDbGrowth:a.dbGrowth,m1DbGrowth:b.dbGrowth,
-  moduleBytes:b.moduleBytes,whole,split,payloadDrop:drop('payloadGrowth'),blobFileDrop:drop('blobFileGrowth'),buckets,bucketPayloadDrop:drop('payloadGrowth',buckets),bucketFileDrop:drop('blobFileGrowth',buckets)}));
+  finalRows:a.projections.at(-1).rows.length,baselineDbGrowth:a.dbGrowth,m2DbGrowth:b.dbGrowth,product,
+  moduleBytes:b.moduleBytes,modules:b.modules,whole,split,payloadDrop:drop('payloadGrowth'),blobFileDrop:drop('blobFileGrowth'),buckets,bucketPayloadDrop:drop('payloadGrowth',buckets),bucketFileDrop:drop('blobFileGrowth',buckets)}));
+ for(const k of ['payloadBytes','totalBytes']){
+  assert.ok(b.discovery[k]*10<=a.discovery[k],'Expected at least 90% lower discovery growth for '+k);
+ }
 }

@@ -2,7 +2,7 @@ import {hash,canonical} from './data.ts';
 import {bytes} from './model.ts';
 import type {SourceRef} from './model.ts';
 import type {CurrentRecord,RequirementRef,Scope,TaskCheckpoint} from './continuity-model.ts';
-import {actionOf,binding,budgetOf,checkedIndexes,covers,readScope,selectedTask} from './handoff.ts';
+import {actionOf,binding,budgetOf,checkedIndexes,covers,readScope,segmentWindow,selectedTask} from './handoff.ts';
 import type {View} from './handoff.ts';
 import {fields,invalid,object,text} from './continuity.ts';
 import {requiredForTask} from './resume.ts';
@@ -89,7 +89,7 @@ export function layered(v:View,input:unknown){
    const parts=o.continuation.split('.');
    if(parts.length!==6||!['F','L'].includes(parts[3]))invalid('INVALID_CURSOR','Malformed continuation.');
    [pos,offset,origin]=parts.slice(0,3).map(Number);[mode,chain,signature]=parts.slice(3);
-   if(![pos,offset,origin].every(x=>Number.isSafeInteger(x)&&x>=0)||origin>now||!(pos||offset))invalid('INVALID_CURSOR','Invalid position.');
+   if(![pos,offset,origin].every((x,i)=>Number.isSafeInteger(x)&&x>=0&&parts[i]===String(x))||origin>now||!(pos||offset))invalid('INVALID_CURSOR','Invalid position.');
  }
  if(o.as_of!==undefined){
    text(o.as_of);const stamp=dateValue(o.as_of);
@@ -100,14 +100,14 @@ export function layered(v:View,input:unknown){
  // criterion and expiry against one clock sample, including the final page.
  const time=mode==='F'?origin:now;
  const {rows,questions}=checkedIndexes(v);
- const t=selectedTask(v,o.task_id,scope);
+ const t=selectedTask(v,o.task_id,scope,o.continuation!==undefined);
  if(!t){
    if(o.continuation)invalid('STALE_CURSOR','Task selection changed.');
    const needs=v.index.rows.some(r=>r.kind==='task'&&r.lifecycle==='active'&&r.status!=='completed'&&covers(scope,r.scopes));
    return {revision:v.revision,status:needs?'task_selection_required':'no_task',ready_for_requested_action:false,execution_authority:false,continuation:null};
  }
  const task=t.data as TaskCheckpoint;
- const {required,gaps,gap,current}=requiredForTask(v,t.id,task);
+ const {required,gaps,gap,current}=requiredForTask(v,t.id,task,rows);
  // Filter the serialized view only. All original dependencies still gate
  // readiness, even when the requested scope hides their identity.
  let taskView=t;
@@ -145,7 +145,7 @@ export function layered(v:View,input:unknown){
  const order=(id:string)=>id===t.id?0:blocking.has(id)?1:rows.get(id)?.kind==='requirement'?2:rows.get(id)?.kind?.includes('decision')?3:4;
  ids.sort((a,b)=>order(a)-order(b)||a.localeCompare(b,'en'));
  const identity=digest([binding(v.project,v.root),v.revision,t.id,t.version,scope,action,origin,mode,ids,
-   ids.filter(id=>questions.has(id)).map(id=>questions.get(id))]);
+   v.projectionDigest??ids.filter(id=>questions.has(id)).map(id=>questions.get(id))]);
  const sign=(i:number,j:number,c:string)=>digest([identity,i,j,c]);
  if(o.continuation&&(pos>=ids.length||signature!==sign(pos,offset,chain)))invalid('STALE_CURSOR','Restart the task from the current revision.');
  // Discovery already carries every code reference. Never reopen prior pages of bodies.
@@ -157,9 +157,10 @@ export function layered(v:View,input:unknown){
    }
  };
  checkFiles();
- const core={verification,goal:task.goal.slice(0,200),next_action:task.next_action.slice(0,200),preconditions:task.preconditions.slice(0,3).map(x=>x.slice(0,160)),
+ const prefix=(s:string,max:number)=>[...s].slice(0,max).join('');
+ const core={verification,goal:prefix(task.goal,200),next_action:prefix(task.next_action,200),preconditions:task.preconditions.slice(0,3).map(x=>prefix(x,160)),
    blockers:blockers.slice(0,4),gaps:gaps.slice(0,6).map(x=>({code:x.code,blocking:x.blocking,message:scope&&['record_changed','requirement_changed'].includes(x.code)
-     ?'Review changed associations using a full context without scope.':x.message.slice(0,140)}))};
+     ?'Review changed associations using a full context without scope.':prefix(x.message,140)}))};
  const page:unknown[]=[];
  const encoder=pageEncoder();
  const emptyShared={quotes:[],sources:[],scopes:[],requirements:[]};
@@ -207,13 +208,18 @@ export function layered(v:View,input:unknown){
    result.status=result.ready_for_requested_action?'ready':result.continuation?'incomplete':'needs_review';
    return size();
  };
- while(update()+128>limit){
-   if(core.gaps.length>1)core.gaps.pop();
-   else if(core.preconditions.length)core.preconditions.pop();
-   else if(core.goal||core.next_action){core.goal='';core.next_action='';}
+ function trimCore(){
+   if(core.goal||core.next_action){
+     const max=Math.floor(Math.max([...core.goal].length,[...core.next_action].length)/2);
+     core.goal=prefix(core.goal,max);core.next_action=prefix(core.next_action,max);
+   }else if(core.preconditions.length)core.preconditions.pop();
+   else if(core.gaps.length>1)core.gaps.pop();
+   else if(core.blockers.length>1)core.blockers.pop();
+   else if(core.gaps[0]?.message)core.gaps[0].message='';
    else if(core.blockers.length)core.blockers.pop();
    else invalid('BUDGET_TOO_SMALL','Increase max_bytes to include a page and the recovery metadata.');
  }
+ while(update()>limit)trimCore();
  // Budget checks operate on at most one page. A large body is split on Unicode code points.
  while(pos<ids.length&&page.length<100){
    const record=ids[pos]===t.id?taskView:v.read(ids[pos]);
@@ -227,18 +233,27 @@ export function layered(v:View,input:unknown){
      packed.reject();page.pop();pos=at;chain=prior;
      if(page.length)break;
    }
-   const points=[...canonical(record)],record_digest=digest(record);
-   if(from>=points.length)invalid('INVALID_CURSOR','Invalid record offset.');
-   let lo=0,hi=Math.min(points.length-from,limit);
+   const {points,total}=segmentWindow(canonical(record),from,limit),record_digest=digest(record);
+   if(from>=total)invalid('INVALID_CURSOR','Invalid record offset.');
    const put=(n:number)=>{
-     const chunk={id:record.id,record_digest,offset:from,total:points.length,part:points.slice(from,from+n).join('')};
+     const chunk={id:record.id,record_digest,offset:from,total,part:points.slice(0,n).join('')};
      page[0]=chunk;offset=from+n;pos=at;
-     if(offset===points.length){pos++;offset=0;}
+     if(offset===total){pos++;offset=0;}
      chain=digest([prior,chunk]);
      return update();
    };
+   // Measure the actual chunk, including escaped JSON, digest and cursor.
+   // An estimated overhead can fail after a long core consumed the page.
+   if(put(points.length)<=limit)break;
+   // A one-character page can require thousands of round trips. Prefer
+   // at least a quarter-page payload over repeating long task excerpts.
+   const reserve=Math.min(512,Math.floor(limit/4));
+   while(put(1)>limit-reserve&&(core.goal||core.next_action||core.preconditions.length||core.gaps.length>1||core.blockers.length>1))trimCore();
+   while(put(1)>limit)trimCore();
+   // Trimming may have made the shorter final envelope fit.
+   if(from+points.length===total&&at+1===ids.length&&put(points.length)<=limit)break;
+   let lo=1,hi=points.length;
    while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(put(mid)<=limit)lo=mid;else hi=mid-1;}
-   if(!lo)invalid('BUDGET_TOO_SMALL','Cannot fit a record segment.');
    put(lo);break;
  }
  if(update()>limit)invalid('BUDGET_TOO_SMALL','Cannot fit recovery page.');

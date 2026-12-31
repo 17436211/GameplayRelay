@@ -77,7 +77,8 @@ test('trusted evidence identity isolates equal relative paths and revocation, al
  const old=process.env.RELAY_BASELINE_CLI;
  if(old){
    const r=spawnSync(process.execPath,[old,'resume','--store',mem,'--project',id],{encoding:'utf8'});
-   assert.equal(r.status,1);assert.equal(JSON.parse(r.stdout).error.code,'CLI_TOO_OLD');
+   assert.equal(r.status,1);assert.equal(JSON.parse(r.stdout).error.code,'CORRUPT_STORE');
+   assert.match(JSON.parse(r.stdout).error.message,/Unsupported SQLite store format/);
  }
 });
 test('rebind rejects a new stale append but a committed replay checks the receipt first, even after expiry',t=>{

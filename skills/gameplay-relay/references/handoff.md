@@ -1,4 +1,4 @@
-# 1.0 M1 交接命令（开发版）
+# 1.0 交接命令（开发版）
 
 所有命令使用同一已核对的 CLI、绝对路径的 Memory 目录和项目 ID。全局参数可以放在命令前后。文件为 UTF-8 JSON。以下为命令顺序，省略启动器及每次都要传的 `--store DIR --project ID`。
 
@@ -17,7 +17,11 @@ append --input prepared.json --verify
 
 限定 `scope` 时，任务的 `record_refs` 和 `requirement_refs` 可能未完整展示。只改任务进度时省略两个数组。显式传入会替换整个数组，切勿用可见子集覆盖原值。准备和追加都要求范围外引用集合的标识与版本保持不变。需要解绑或改版时，先不带 `scope` 重取完整上下文，核对关联和写入授权。
 
-`task.record_refs` 只含可见的 id 与 version。更新被引用的知识后，显式核对任务引用并在本次 checkpoint.record_refs 中填入更新后的版本，保留其余有效引用。若 task.details_paged 为 true，任务身份、引用、阻塞摘要及令牌留在首屏，详细字段由后续分段交付。按顺序将 next_cursor 作为下次 cursor，保持查询、动作、范围和 max_bytes 一致，续读沿用原令牌与到期时间。普通页的 segment 为空。遇到 `segment:{group,index,offset,total,part}` 时按 Unicode 码点连续拼接同一组和位置的 part，到 total 后 JSON.parse。group 为 task 时将详情合入任务头，其他组按 index 放回原数组。令牌有效不代表读取完成。
+`task.record_refs` 只含可见的 id 与 version，通常在任务头完整列出。若 `task.record_refs_paged` 为 true，按 `task.record_refs_offset` 从 0 起拼接每页的 record_refs，直至数量等于 `total.record_refs`。后续页的引用数组可以为空。切勿用单页覆盖完整引用。更新被引用的知识后，在本次 checkpoint.record_refs 中填入更新后的版本，保留其余有效引用。
+
+任务身份、阻塞摘要及令牌留在首屏。若 `task.details_paged` 为 true，详细字段另行分段。按顺序将 next_cursor 作为下次 cursor，保持查询、任务、动作、范围和 max_bytes 一致，续读沿用原令牌与到期时间。遇到 `segment:{group,index,offset,total,part}` 时按 Unicode 码点连续拼接同一组和位置的 part，到 total 后 JSON.parse。group 为 task 时将详情合入任务头，为 record_refs 时按 index 放回任务引用，其他组按 index 放回原数组。令牌有效不代表读取完成。
+
+小预算下，多项 requirement_changed 缺口可合并计数，逐键核对 requirements 中的 changed。若 reads_omitted 为 true，省略的是本机路径，logical_reads 仍列出逻辑读取项。
 
 检查 status、task、requirements、status_sets、candidates、questions、gaps、blocking_count、base_revision、total 和 next_cursor。游标非空时保留其余查询条件补页。候选需核对正文，不可据排序决定替代。`task_selection_required` 需要明确任务，读指定任务不切换持久指针。`no_task` 没有活动目标。`missing_memory` 走常规首次建库流程。
 
@@ -62,11 +66,11 @@ append --input prepared.json --verify
 
 `resume --layered [--input F]` 接受 task_id、requested_action、scope、max_bytes、as_of 和 continuation。默认 65,536 B，按紧凑 JSON 计 UTF-8 字节，不含行尾。budget.by_section 分列核心、记录、证据、共享来源和封装开销。分段文本计入 records。预演的 first_page_bytes 是实际恢复页大小，full_required_bytes 是未分段必读数组大小，无法完整计量时为 null。预演不返回正文和未提交修订的游标。
 
-首批指定 as_of 时全程固定该时间，后页可省略或重复相同值。首批省略 as_of 时按实时模式读，续读仍省略该参数，每页以同一个当页时刻复核统计和过期缺口。交接查询和分层恢复都会双向核对 discovery 与 questions。问题缺失、状态、换版标记或归属不一致，以及分层恢复时必读问题正文与索引不一致，均返回 CORRUPT_STORE。翻页间索引变化可能使旧游标失效。
+首批指定 as_of 时全程固定该时间，后页可省略或重复相同值。首批省略 as_of 时按实时模式读，续读仍省略该参数，每页以同一个当页时刻复核统计和过期缺口。交接查询和分层恢复都会双向核对 discovery 与 questions。问题缺失、状态、换版标记或归属不一致，以及分层恢复时必读问题正文与索引不一致，均返回 CORRUPT_STORE。翻页间若修订、绑定或所用投影发生变化，丢弃旧链，从第一页重读。
 
 完整记录只引用本页 shared。source_ref_id、scope_ref、requirement_refs_ref 分别指向 shared.sources、shared.scopes、shared.requirements，来源内 quote_ref 指向 shared.quotes。内层来源如 effective_source_ref_id 也查 shared.sources。summary_ref 与 data.body_ref 指向本页前一条完整记录的数组下标。data 与外层相同的 id、summary、source_ref、scopes、requirement_refs 只保留一份。按类型还原与摘要相同的 statement、fact 或 text。所有下标从 0 开始，禁止跨页使用。分段 part 是独立的记录 JSON，不依赖 shared。限定范围时，完整页和分段中的任务均只列出可见引用，隐藏依赖仍计入阻塞。
 
-先看 core 的约束、阻塞、证据统计。按顺序消费 page，每批至多 100 项。遇到 part 时按 id、record_digest 和 Unicode 码点 offset 连续拼到 total，再解析 JSON。保持任务、动作、时间与范围，传回上一页的 continuation。未齐为 incomplete，禁止跳页。末页复核证据、阻塞与代码基线后直接给 ready 或 needs_review。无需另发确认。ready 不能证明测试通过，也不授权执行。旧 resume 保留原预算和上限。
+先看 core 的约束、阻塞、证据统计。小预算时 core 只保留部分摘要，阻塞总数见 blocking_count。按顺序消费 page，每批至多 100 项。遇到 part 时按 id、record_digest 和 Unicode 码点 offset 连续拼到 total，再解析 JSON。保持任务、动作、时间与范围，传回上一页的 continuation。可调整 max_bytes，禁止混用其他链的正文。未齐为 incomplete，禁止跳页。末页复核证据、阻塞与代码基线后直接给 ready 或 needs_review。无需另发确认。ready 不能证明测试通过，也不授权执行。旧 resume 保留原预算和上限。SQLite 项目返回 incomplete 且 recovery.layered 为 true 时，改用 `resume --layered`，将 recovery 中除 command 和 layered 以外的字段作为输入。
 
 `append --verify` 检查 committed_revision，核对回执、增量事件、受影响记录以及 continuity、cr_statuses、questions、discovery、overview 与本次提交的预期内容。最新 revision 可能已前进。验证成功返回 verification.status=passed。历史视图已清理时从保留事件重建核验。退出 0 仍须检查业务状态。退出 1 读取 stdout 的 error.code / message / details。
 

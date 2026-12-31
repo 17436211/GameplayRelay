@@ -30,6 +30,10 @@ scope 可省略。限定范围下不要用可见子集覆盖 record_refs 或 req
 
 恢复大任务优先用 `resume --layered`，按 continuation 连续读取，shared 仅在当前页有效。显式 as_of 固定时刻，实时恢复全程省略 as_of。末页 ready_for_requested_action 为真后仍须核对用户授权。若未就绪，先报告阻塞和缺口。完成交接和通过业务验收分别说明。
 
+## 诊断与维护
+
+用 `doctor` 查看基线、引用、候选重叠和空间。候选冲突交由宿主复核。先用 `maintain` 取只读计划，按 [诊断与维护参考](references/maintenance.md) 核对项目管理授权、暂停状态与预算，再用 `maintain --run` 执行一批。历史投影回收不会删除事件或减少累计事件字节数。
+
 ## 兼容流程与完整更新
 
 先执行 ensure-ready。用户说“继续”“上次做到哪”或交接后恢复时，先 `resume`，不要从 overview 猜当前任务。恢复包包含任务目标、上一步、下一步、已确认决定及理由、关联知识正文、未决问题和代码基线变化。无当前任务时先说明无进行中任务；`resume.recent_completed` 是最近已完成交接，按其 detail_query 用 records 补正文，不能自动重开或选中它。另有未完成任务时用 `tasks` 给出短选项；明确指向已有任务时可用 resume.task_id 只读恢复。切换持久当前任务用 select_task，不能让普通 State 或另一个任务的更新覆盖它。
@@ -42,7 +46,7 @@ scope 可省略。限定范围下不要用可见子集覆盖 record_refs 或 req
 
 每次更新都检查本轮涉及的 CR 状态。仅在 handoff context 缺少相关定义或需要另查时，用 `overview --feature ID --status-mode definitions` 读取玩法当前状态集，用 `overview --requirement-key KEY` 核对当前版本和已存状态。根据用户指定或本轮有依据的进展提交 `set_cr_status`，写状态 ID、原因及具体未完成项。有新缺口时即使状态 ID 相同也要更新。需求调整配置后核对新版本再写。无法确认时使用玩法定义中的待核对状态或保留未设置，在 capture.cr_statuses 标记 incomplete 并说明缺口。无需逐条检查未涉及的 CR。
 
-将 `set_cr_status` 和本轮其他记忆一起 prepare / append。回执分别说明 CR 状态变化、仍缺的实现和验证结果。首次接入或从旧版文件快照库（`<= memory-0.5.0`）升级到单文件 SQLite 投影（`memory-0.6.0`）时，用 `ensure-ready`（配合有效自动策略）或 `upgrade-plan` / `upgrade`。升级完成后若需回收历史散落修订目录的磁盘空间，先用 `compact-plan` 预览无损回收范围与回滚窗口影响，经 `manage_project` 授权后执行 `compact`。状态配置和完整写入格式见 [references/cr-status.md](references/cr-status.md)。
+将 `set_cr_status` 和本轮其他记忆一起 prepare / append。回执分别说明 CR 状态变化、仍缺的实现和验证结果。首次接入或从旧版文件库、0.6.x 和 M1 的 `memory-0.6.0` 库升级到 `memory-1.0.0` 时，用 `ensure-ready`（配合有效自动策略）或 `upgrade-plan` / `upgrade`。升级完成后若需回收历史散落修订目录的磁盘空间，先用 `compact-plan` 预览无损回收范围与回滚窗口影响，经 `manage_project` 授权后执行 `compact`。状态配置和完整写入格式见 [references/cr-status.md](references/cr-status.md)。
 
 所有授权入口均可省略 authorization.user_text，由工具按当前 source_ref.quote 逐字补齐（含直接 write/append、升级与项目管理）；action、project_id 和真实来源仍必填。promote 顶层 review.user_text 是独立的候选批准，仍须填写。不得改写授权原话，若显式填写两处仍须一致。字段校验错误先读 details.field / record_id 定位，不反复猜测整批输入。文件级 code_refs 在 prepare 中用 scope=file 且不填 symbol，工具保存为明确的 @file 标记，不冒充函数名。替代旧 record_decision 可用 put_scoped_decision.supersedes 指向旧 ID，一次提交退役旧决定并记录新决定。
 
