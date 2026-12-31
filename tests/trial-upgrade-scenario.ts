@@ -159,6 +159,12 @@ export function runTrialUpgrade({ oldVersion, root, workspace, memory, invoke, a
   run('export', ['--out', final]);
   const finalEvents = JSON.parse(readFileSync(final, 'utf8')).stream.events;
   assert.deepEqual(finalEvents.slice(0, oldEvents.length), oldEvents);
-  assert.equal(finalEvents.length, plan.events + 5);
+  const added = finalEvents.slice(plan.events);
+  assert.deepEqual(added.map((event: { type: string }) => event.type), [
+    'compatibility_guard', 'put_scoped_decision', 'record_question', 'put_task', 'select_task', 'put_task',
+  ]);
+  assert.equal(added[0].minimum_cli_version, '1.0.0');
+  assert.ok(added[3].task.code_refs[0].workspace_id);
+  assert.equal(added[5].task.code_refs[0].workspace_id, added[3].task.code_refs[0].workspace_id);
   return { preserved: oldEvents.length, before: meta.revision, after: upgraded.revision, sessionA: revisionA, sessionB: revisionB };
 }

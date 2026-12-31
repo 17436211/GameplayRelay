@@ -4,6 +4,8 @@
 
 完整输入输出与错误处理见随 CLI 交付的 `references/handoff.md`。`handoff context` 默认项目内只读。令牌只绑定一致性条件。写入仍要求显式 authorization。准备阶段从固定修订派生 expected_version、问题状态、CR 版本及任务指针校验。`prepared.json` 沿用 request_id、base_revision、authorization、events，新增 handoff 子对象保存 context_token、scope、binding、candidate_revision、preconditions 和 baselines。验证目标直接从事件派生，无需宿主生成清单。旧 append 格式继续可用。
 
+`handoff context` 将 requirement_keys 与任务 CR 引用按键合并，保留 task.record_refs 中可见的紧凑版本引用。超长元素由 segment 和 next_cursor 续读。`resume --layered` 的 shared 仅在单页有效，实时链每页统一取时，历史链固定首批 as_of。问题换版后 `transition_question` 必须显式确认 current_version_id。`append --verify` 同时核对五类派生索引，已提交后读回不一致返回 COMMITTED_VERIFY_FAILED。
+
 CodeBaseline 的可选 workspace_alias 由调用方显式指定。新身份由 CLI 生成 workspace_id，按身份与相对路径去重。失去可信来源标为 origin_unknown。任务 capture 持久化 requirements、states、decisions、questions、knowledge、pointers、cr_statuses 七类。`review` 仅适合完成全部核对且可共用原因的情况。不同原因、未完成项和不适用项使用 capture_groups。重复证据完整比对，独立 State ID 不推断为同一观察。
 
 源码仓库的运行时类型定义见 `src/model.ts`；便携包的自包含字段参考见 `references/cli.md`，不要求源码文件存在。所有 JSON 以 UTF-8 编码。未知事实保留为未知，空字符串不能充当来源。

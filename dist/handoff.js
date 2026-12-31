@@ -1,6 +1,7 @@
 import { bytes } from "./model.js";
-import { fields, identifier, object, invalid, text } from "./continuity.js";
+import { atField, fields, identifier, object, invalid, text } from "./continuity.js";
 import { hash } from "./data.js";
+import { requiredForTask } from "./resume.js";
 import { rank, candidate } from "./discovery.js";
 import { crStatusDefinitions } from "./cr-status.js";
 export function compiledView(project, root, revision, data) {
@@ -71,75 +72,173 @@ export function validateToken(v, token, scope) {
         invalid('STALE_CONTEXT', 'Project, revision, task, binding or scope changed. Recheck context.');
     return { task, action };
 }
+function requirementKeys(value) {
+    if (value === undefined)
+        return [];
+    if (!Array.isArray(value))
+        invalid('INVALID_DATA', 'requirement_keys must be an array of identifiers.');
+    const keys = new Set();
+    value.forEach((item, i) => atField('requirement_keys[' + i + ']', () => { identifier(item); keys.add(item); }));
+    return [...keys];
+}
+// The query is stateless. The continuation pins both its parameters and the
+// first token's expiration, so reading another page cannot renew a stale token.
+function pagePosition(cursor, key, length) {
+    const now = Date.now();
+    const encode = (position, offset, until) => [position, offset, until, hash([key, position, offset, until])].join('.');
+    if (cursor === undefined)
+        return { position: 0, offset: 0, until: now + TTL, encode };
+    text(cursor, 120);
+    const [position, offset, until] = cursor.split('.').slice(0, 3).map(Number);
+    if (![position, offset, until].every(n => Number.isSafeInteger(n) && n >= 0) || position >= length ||
+        !(position || offset) || cursor !== encode(position, offset, until))
+        invalid('STALE_CURSOR', 'Restart this context.');
+    if (until <= now)
+        invalid('CONTEXT_EXPIRED', 'Request a new context and review changes.');
+    return { position, offset, until, encode };
+}
 export function handoff(v, value) {
     const o = object(value);
-    fields(o, [], ['task_id', 'scope', 'requested_action', 'query', 'max_bytes', 'cursor']);
+    fields(o, [], ['task_id', 'scope', 'requested_action', 'query', 'requirement_keys', 'max_bytes', 'cursor']);
     const scope = readScope(o.scope), task = selectedTask(v, o.task_id, scope), action = actionOf(o.requested_action);
     const limit = budgetOf(o.max_bytes), t = task?.data;
     if (o.query !== undefined)
         text(o.query);
     const rows = v.index.rows.filter(r => covers(scope, r.scopes));
-    const requested = t?.requirement_refs ?? [];
-    const crs = requested.map(({ key, version_id }) => {
-        const r = v.statuses.rows[key];
-        if (!r || !covers(scope, [r]))
-            return { key, unavailable: true };
-        return { key, version_id: r.id, version_number: r.version_number, feature_id: r.feature_id, module_id: r.module_id,
-            changed: r.id !== version_id, excerpt: r.excerpt, assignment: r.assignment ?? null, status_review: r.status_review ?? null };
-    });
-    const features = new Set(crs.map(r => r.feature_id).filter(Boolean));
+    const visible = new Set(rows.map(r => r.id)), all = new Map(v.index.rows.map(r => [r.id, r]));
+    const dependencies = t ? requiredForTask(v, t.id, t) : undefined;
+    const required = dependencies?.required ?? new Set();
+    const gaps = [];
+    // Aggregation keeps the header bounded and does not expose out-of-scope IDs.
+    function addGap(code, blocking = true) {
+        const gap = gaps.find(g => g.code === code && g.blocking === blocking && g.count !== undefined);
+        if (gap?.count !== undefined)
+            gap.count++;
+        else
+            gaps.push({ code, blocking, count: 1 });
+    }
+    const indexedQuestions = new Set(v.questions.map(q => q.id));
+    for (const id of required) {
+        const row = all.get(id);
+        if (!row)
+            addGap('record_missing');
+        else if (!visible.has(id))
+            addGap('scope_blocked');
+        else if (row.kind === 'question' && !indexedQuestions.has(id))
+            addGap('question_index_missing');
+    }
+    for (const g of dependencies?.gaps ?? [])
+        if (g.code !== 'requirement_changed')
+            addGap(g.code, g.blocking);
+    // Keep the checkpoint version even when the same key was also requested.
+    const explicit = requirementKeys(o.requirement_keys);
+    const checkpoint = new Map(t?.requirement_refs.map(ref => [ref.key, ref.version_id]));
+    const requested = new Set([...checkpoint.keys(), ...explicit]);
+    const available = new Set(), features = new Set();
+    const crs = [];
+    for (const key of requested) {
+        const r = Object.hasOwn(v.statuses.rows, key) ? v.statuses.rows[key] : undefined;
+        if (!r || !covers(scope, [r])) {
+            if (!r || !checkpoint.has(key))
+                addGap('requirement_unavailable');
+            continue;
+        }
+        available.add(key);
+        features.add(r.feature_id);
+        const changed = checkpoint.has(key) && r.id !== checkpoint.get(key);
+        if (changed)
+            gaps.push({ code: 'requirement_changed', key, blocking: true });
+        crs.push({ key, version_id: r.id, version_number: r.version_number, feature_id: r.feature_id, module_id: r.module_id,
+            changed, excerpt: r.excerpt, assignment: r.assignment ?? null, status_review: r.status_review ?? null });
+    }
     for (const s of t?.scopes ?? [])
         features.add(s.feature_id);
     if (scope)
         features.add(scope.feature_id);
     const sets = v.statuses.features.filter(f => features.has(f.id)).map(f => ({ feature_id: f.id, definitions: crStatusDefinitions(f) }));
-    const applies = (s) => !t?.scopes.length || t.scopes.some(x => x.feature_id === s.feature_id && (!x.module_id || !s.module_id || x.module_id === s.module_id));
-    const questions = v.questions.filter(q => (q.status === 'open' || q.version_changed) && (!q.feature_id ||
-        (covers(scope, [{ feature_id: q.feature_id, module_id: q.module_id }]) && applies({ feature_id: q.feature_id, module_id: q.module_id }))) &&
-        (!q.requirement_key || !t || requested.some(r => r.key === q.requirement_key))).map(q => ({ id: q.id, status: q.status, text: q.text, blocks_actions: q.blocks_actions, current_version_id: q.current_version_id, version_changed: q.version_changed }));
-    const explicit = new Set(t?.record_refs.map(r => r.id));
-    const linked = rows.filter(r => explicit.has(r.id) || r.requirement_refs.some(ref => requested.some(cr => cr.key === ref.key)));
+    const questions = v.questions.filter(q => {
+        if (q.status !== 'open' && !q.version_changed)
+            return false;
+        if (q.feature_id && !covers(scope, [{ feature_id: q.feature_id, module_id: q.module_id }]))
+            return false;
+        return !task || required.has(q.id) || (q.requirement_key !== null && available.has(q.requirement_key));
+    }).map(q => ({ id: q.id, status: q.status, text: q.text, blocks_actions: q.blocks_actions, current_version_id: q.current_version_id, version_changed: q.version_changed }));
+    for (const q of questions)
+        if (q.version_changed)
+            addGap('question_version_changed');
+    const blockers = questions.filter(q => q.status === 'open' && q.blocks_actions.some(a => a === action));
+    const linked = rows.filter(r => required.has(r.id) || r.requirement_refs.some(ref => available.has(ref.key)));
     const matches = o.query ? rank({ ...v.index, rows }, o.query).map(x => x.r) : [];
     const candidates = [...new Set([...linked, ...matches])].filter(r => !['task', 'requirement', 'question'].includes(r.kind)).map(candidate);
     const tasks = task ? [] : rows.filter(r => r.kind === 'task' && r.lifecycle === 'active' && r.status !== 'completed').map(candidate);
-    const token = issue(v, task, action, scope);
+    const details = t ? { goal: t.goal, in_progress: t.in_progress, next_action: t.next_action, last_completed: t.last_completed,
+        preconditions: t.preconditions, scopes: t.scopes, capture: t.capture } : null;
+    // Long fields cannot be part of every page. Keep small checkpoints inline
+    // and reserve most of the budget for CRs, questions and candidate records.
+    const paged = details !== null && bytes(details) > limit / 3;
+    const header = t && task ? { id: task.id, version: task.version, status: t.status,
+        record_refs: t.record_refs.filter(r => visible.has(r.id)).map(({ id, version }) => ({ id, version })),
+        ...(paged ? { details_paged: true } : details) } : null;
     const groups = { questions, requirements: crs, status_sets: sets, tasks, candidates };
-    const flat = Object.entries(groups).flatMap(([k, items]) => items.map(item => ({ k, item })));
-    const key = hash([v.revision, binding(v.project, v.root), scope, task?.id ?? null, action, o.query ?? null]);
-    let start = 0;
-    if (o.cursor !== undefined) {
-        text(o.cursor, 120);
-        const [pos, tag] = o.cursor.split('.');
-        start = Number(pos);
-        if (!Number.isSafeInteger(start) || start <= 0 || start >= flat.length || tag !== hash([key, start]))
-            invalid('STALE_CURSOR', 'Restart this context.');
-    }
+    const flat = [];
+    const ordered = { questions, requirements: crs, status_sets: sets, tasks, task: paged ? [details] : [], candidates };
+    for (const [group, items] of Object.entries(ordered))
+        items.forEach((item, index) => flat.push({ group, index, item }));
+    const key = hash([v.revision, binding(v.project, v.root), scope, task?.id ?? null, action, o.query ?? null, explicit, limit]);
+    const { position, offset, until, encode } = pagePosition(o.cursor, key, flat.length);
     const page = { requirements: [], status_sets: [], candidates: [], questions: [], tasks: [] };
-    const gaps = crs.filter(r => r.changed || r.unavailable).map(r => ({ code: 'requirement_changed', key: r.key }));
-    const out = { budget: { limit_bytes: limit, used_bytes: 0 }, as_of: new Date().toISOString(), contract_version: '1.0', project_id: v.project.id, base_revision: v.revision, context_token: token,
+    const out = { budget: { limit_bytes: limit, used_bytes: 0 }, as_of: new Date(until - TTL).toISOString(), contract_version: '1.0',
+        project_id: v.project.id, base_revision: v.revision, context_token: issue(v, task, action, scope, until),
         execution_authority: false, status: task ? 'selected' : tasks.length ? 'task_selection_required' : 'no_task', requested_action: action,
-        task: t ? { id: task.id, version: task.version, goal: t.goal, in_progress: t.in_progress, next_action: t.next_action, preconditions: t.preconditions, scopes: t.scopes, capture: t.capture } : null,
-        ...page, gaps, blocking_count: questions.filter(q => q.status === 'open' && q.blocks_actions.some(a => a === action)).length,
-        total: Object.fromEntries(Object.entries(groups).map(([k, a]) => [k, a.length])), next_cursor: null, reads: v.reads, logical_reads: v.logical_reads };
-    let end = start;
-    for (; end < flat.length && end < start + 100; end++) {
-        const { k, item } = flat[end];
-        page[k].push(item);
-        if (bytes(out) + 84 > limit) {
-            page[k].pop();
+        task: header, ...page, gaps, blocking_count: blockers.length + gaps.reduce((n, g) => n + (g.blocking ? (g.count ?? 1) : 0), 0),
+        total: Object.fromEntries(Object.entries(groups).map(([k, a]) => [k, a.length])), next_cursor: null,
+        segment: null, reads: v.reads, logical_reads: v.logical_reads };
+    function fits(next, at = 0) {
+        out.next_cursor = next < flat.length ? encode(next, at, until) : null;
+        for (let i = 0; i < 5; i++) {
+            const n = bytes(out);
+            if (out.budget.used_bytes === n)
+                return n <= limit;
+            out.budget.used_bytes = n;
+        }
+        return false;
+    }
+    if (!fits(position, offset))
+        invalid('BUDGET_TOO_SMALL', 'Increase the context budget for task metadata.');
+    for (let i = position; i < flat.length && i < position + 100; i++) {
+        const { group, index, item } = flat[i];
+        if (!offset && group !== 'task') {
+            page[group].push(item);
+            if (fits(i + 1))
+                continue;
+            page[group].pop();
+        }
+        if (i > position) {
+            fits(i);
             break;
         }
+        // A single valid item (including the task body) can exceed even 64 KiB.
+        // Split only between Unicode code points, including JSON wire escaping.
+        const points = [...JSON.stringify(item)];
+        if (offset >= points.length)
+            invalid('STALE_CURSOR', 'Invalid context offset.');
+        const put = (n) => {
+            out.segment = { group, index, offset, total: points.length, part: points.slice(offset, offset + n).join('') };
+            return offset + n === points.length ? fits(i + 1) : fits(i, offset + n);
+        };
+        let lo = 0, hi = Math.min(limit, points.length - offset);
+        while (lo < hi) {
+            const mid = Math.ceil((lo + hi) / 2);
+            if (put(mid))
+                lo = mid;
+            else
+                hi = mid - 1;
+        }
+        if (!lo)
+            invalid('BUDGET_TOO_SMALL', 'Increase the context budget for a segment.');
+        put(lo);
+        break;
     }
-    if (end < flat.length)
-        out.next_cursor = end + '.' + hash([key, end]);
-    for (let i = 0; i < 5; i++) {
-        const n = bytes(out);
-        if (out.budget.used_bytes === n)
-            break;
-        out.budget.used_bytes = n;
-    }
-    if (bytes(out) > limit || (start === end && end < flat.length))
-        invalid('BUDGET_TOO_SMALL', 'Increase the context budget.');
     return out;
 }
 // Derived from committed projections, never supplied by the host. The base

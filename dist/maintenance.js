@@ -12,7 +12,10 @@ export function policy(value) {
             invalid('INVALID_DATA', 'Invalid policy budget ' + k);
         return n;
     }
-    return { state, threshold_revisions: amount('threshold_revisions', 8, 10000), max_revisions: amount('max_revisions', 24, 256),
+    const max_revisions = amount('max_revisions', 24, 256);
+    if (state === 'enabled' && max_revisions < 2)
+        invalid('INVALID_DATA', 'An enabled policy needs at least two revision units per batch.');
+    return { state, threshold_revisions: amount('threshold_revisions', 8, 10000), max_revisions,
         max_blobs: amount('max_blobs', 128, 4096), max_ms: amount('max_ms', 40, 2000), retain_recent: amount('retain_recent', 2, 500) };
 }
 // Refcounts are a rebuildable cache. A watermark prevents sweeping before *every*
@@ -36,7 +39,7 @@ const init = `
  CREATE INDEX IF NOT EXISTS relay_backup_before ON backups(before_revision);
  CREATE INDEX IF NOT EXISTS relay_backup_after ON backups(after_revision);
 `;
-export function batch(db, p, start, roots, verify) {
+export function batch(db, p, start, roots, verify, catchUp = false) {
     const expired = () => performance.now() - start >= p.max_ms;
     db.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE;');
     let units = 0, pruned = 0, removed = 0, inspected = 0, committed = false;
@@ -47,11 +50,22 @@ export function batch(db, p, start, roots, verify) {
         if (state.dirty)
             throw new RelayError('STALE_MAINTENANCE', 'Index invalidated. Refresh with manual compact.');
         const high = Number(db.prepare('SELECT max(rowid) AS id FROM revisions').get().id);
-        if (high - state.last_run < p.threshold_revisions && state.indexed >= state.last_run && state.retired >= state.last_run - p.retain_recent) {
+        // rowid is an ordered cursor, not a count. Manual compaction can leave
+        // arbitrarily large holes. Both probes are bounded by the policy limits.
+        const boundary = db.prepare(`SELECT min(seq) AS first FROM
+     (SELECT rowid AS seq FROM revisions WHERE rowid<=? ORDER BY rowid DESC LIMIT ?)`);
+        const keepFrom = (end) => Number(boundary.get(end, p.retain_recent).first ?? 0);
+        const pendingBefore = (cut) => !!db.prepare('SELECT 1 FROM revisions WHERE rowid>? AND rowid<? LIMIT 1')
+            .get(state.retired, cut);
+        const thresholdReached = high - state.last_run >= p.threshold_revisions &&
+            !!db.prepare('SELECT 1 FROM revisions WHERE rowid>? ORDER BY rowid LIMIT 1 OFFSET ?')
+                .get(state.last_run, p.threshold_revisions - 1);
+        if (!catchUp && !thresholdReached && state.indexed >= state.last_run && !pendingBefore(keepFrom(state.last_run))) {
             db.exec('COMMIT');
             committed = true;
             return report('below_threshold');
         }
+        const keep = keepFrom(high);
         const active = db.prepare("SELECT value FROM store_meta WHERE key='current_revision'").get()?.value;
         if (!active)
             invalid('CORRUPT_STORE', 'No current revision.');
@@ -61,12 +75,14 @@ export function batch(db, p, start, roots, verify) {
         const dec = db.prepare('UPDATE relay_live SET n=n-1 WHERE checksum=? AND n>0');
         const clear = db.prepare("UPDATE revisions SET manifest_checksum='',derived_map_json='{}',modules_map_json='{}',records_map_checksum='',history_map_checksum='' WHERE revision=?");
         const stop = {};
-        // A single oversized indexing operation may roll back to the preceding unit.
+        // A slow first unit must finish or the same revision could starve on
+        // every restart. Subsequent units can be rolled back at the deadline.
+        const timedOut = () => units > 0 && expired();
         function unit(action) {
             db.exec('SAVEPOINT one');
             try {
                 action();
-                if (expired())
+                if (timedOut())
                     throw stop;
                 db.exec('RELEASE one');
                 return true;
@@ -78,19 +94,22 @@ export function batch(db, p, start, roots, verify) {
                 throw e;
             }
         }
-        while (units < p.max_revisions && !expired()) {
-            const indexing = state.indexed < high;
-            const row = next.get(indexing ? state.indexed : state.retired);
-            if (!row || (!indexing && row.rowid > high - p.retain_recent))
+        while (units < p.max_revisions && !timedOut()) {
+            // Finish an already indexed, eligible prefix before chasing newer writes.
+            const oldest = next.get(state.retired);
+            const retireIndexed = oldest && oldest.rowid < keep && oldest.rowid <= state.indexed;
+            const indexing = !retireIndexed;
+            const row = retireIndexed ? oldest : next.get(state.indexed);
+            if (!row)
                 break;
             // During catch-up, retire an eligible prefix in the same unit as
             // indexing. Do not let a small budget indefinitely defer old projections.
-            const retire = !indexing || (state.indexed === state.retired && row.rowid <= high - p.retain_recent);
+            const retire = !indexing || (state.indexed === state.retired && row.rowid < keep);
             const prune = retire && !!row.manifest_checksum && row.revision !== active && !pinned.get(row.revision, row.revision);
             if (!unit(() => {
                 if (prune) {
                     verify(row.revision);
-                    if (expired())
+                    if (timedOut())
                         throw stop;
                     if (indexing)
                         clear.run(row.revision);
@@ -98,7 +117,7 @@ export function batch(db, p, start, roots, verify) {
                 if (indexing || prune) {
                     let count = 0;
                     for (const key of roots(row.revision, indexing)) {
-                        if (++count % 32 === 0 && expired())
+                        if (++count % 32 === 0 && timedOut())
                             throw stop;
                         if (indexing)
                             add.run(key);
@@ -125,7 +144,7 @@ export function batch(db, p, start, roots, verify) {
             const referenced = db.prepare('SELECT 1 FROM relay_live WHERE checksum=? AND n>0');
             const forget = db.prepare('DELETE FROM relay_live WHERE checksum=? AND n=0');
             const del = db.prepare('DELETE FROM blobs WHERE checksum=?');
-            while (inspected < p.max_blobs && !expired()) {
+            while (inspected < p.max_blobs && ((!units && !inspected) || !expired())) {
                 const victim = unused.get() ?? sweep.get(state.swept);
                 if (!victim) {
                     state.swept = 0;
@@ -141,9 +160,9 @@ export function batch(db, p, start, roots, verify) {
             }
         }
         db.prepare('UPDATE relay_gc SET indexed=?, retired=?, swept=?, last_run=?,dirty=0 WHERE id=1').run(state.indexed, state.retired, state.swept, high);
+        const pending = state.indexed < high || pendingBefore(keep) || inspected === p.max_blobs;
         db.exec('COMMIT');
         committed = true;
-        const pending = state.indexed < high || state.retired < high - p.retain_recent || inspected === p.max_blobs;
         return report(expired() || pending ? 'budget_exhausted' : 'completed');
     }
     finally {

@@ -10,7 +10,7 @@ import { build } from './builder.ts';
 import { readClaudeSession } from './session-source.ts';
 import { candidateDigest, prepareWrite, reviewMarkdown, validateCandidates } from './importer.ts';
 
-const BOOLEAN_FLAGS = ['preview-resume','layered','verify','no-vacuum','context-only', 'include-unregistered', 'cr-statuses'];
+const BOOLEAN_FLAGS = ['run','preview-resume','layered','verify','no-vacuum','context-only', 'include-unregistered', 'cr-statuses'];
 const HELP = `GameplayRelay ${CLI_VERSION} — CLI + Skill (Node.js 24+)
 Usage: node dist/cli.js <command> [options]
   register      --store DIR --project ID --workspace DIR [--input FILE]
@@ -21,7 +21,7 @@ Usage: node dist/cli.js <command> [options]
   upgrade       --store DIR --project ID --input FILE
   upgrade-policy --store DIR --project ID --input FILE
   rollback-upgrade --store DIR --project ID --input FILE
-  maintenance-policy --store DIR --project ID [--input FILE]
+  maintenance-policy --store DIR --project ID [--input FILE | --run]
   compact-plan  --store DIR --project ID [--input FILE] [--no-vacuum]
   compact       --store DIR --project ID --input FILE [--no-vacuum]
   change-plan   --store DIR --project ID --input FILE
@@ -76,7 +76,7 @@ export function run(argv: string[]): unknown {
     register: ['store','project','workspace','input'], list: ['store','include-unregistered'],
     compatibility: ['store','project'], 'ensure-ready': ['store','project','cr-statuses'], 'upgrade-plan': ['store','project'],
     upgrade: ['store','project','input'], 'upgrade-policy': ['store','project','input'], 'rollback-upgrade': ['store','project','input'],
-    'maintenance-policy':['store','project','input'],'compact-plan': ['store','project','input','no-vacuum'], compact: ['store','project','input','no-vacuum'],
+    'maintenance-policy':['store','project','input','run'],'compact-plan': ['store','project','input','no-vacuum'], compact: ['store','project','input','no-vacuum'],
     handoff:['store','project','input'],discover:['store','project','input'],records:['store','project','input'],tasks:['store','project','input'],resume:['store','project','input','layered'],prepare:['store','project','input','out','preview-resume'],
     questions:['store','project','input'],overview:['store','project','input','feature','module','as-of','cursor','max-bytes','status','status-mode','requirement-key'],
     'change-plan':['store','project','input'], 'change-prepare':['store','project','input','out'], reviews:['store','project','input'],
@@ -141,7 +141,10 @@ export function run(argv: string[]): unknown {
   if (command === 'upgrade') return store.upgrade(projectId, readJSON(required('input')));
   if (command === 'upgrade-policy') return store.configureUpgrade(projectId, readJSON(required('input')));
   if (command === 'rollback-upgrade') return store.rollbackUpgrade(projectId, readJSON(required('input')));
-  if(command==='maintenance-policy')return store.maintenancePolicy(projectId,flags.input?readJSON(flags.input):undefined);
+  if(command==='maintenance-policy'){
+    if(flags.run&&flags.input)throw new RelayError('invalid_arguments','Use --run or --input, not both.');
+    return flags.run?store.runMaintenance(projectId):store.maintenancePolicy(projectId,flags.input?readJSON(flags.input):undefined);
+  }
   if(command==='compact-plan'||command==='compact'){
     const data=command==='compact'||flags.input?readJSON(required('input')):{};
     if(!data||typeof data!=='object'||Array.isArray(data))throw new RelayError('INVALID_DATA','Expected compact options.');

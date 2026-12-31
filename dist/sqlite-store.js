@@ -1099,11 +1099,17 @@ export class SqliteProjectStore {
             const records = this.readChecksumMapInDb(db, row.records_map_checksum, 'records_map');
             const history = this.readChecksumMapInDb(db, row.history_map_checksum, 'history_map');
             const indexes = this.parseChecksumMap(row.derived_map_json, 'derived indexes');
-            const statuses = this.readBlobInDb(db, indexes.cr_statuses, 'cr_statuses');
-            const continuity = this.readBlobInDb(db, indexes.continuity, 'continuity');
             const expected = candidate ?? this.compileFn(this.reconstructStreamInDb(db, revision).stream);
-            if (canonical(continuity) !== canonical(expected.compiled.continuity) || canonical(statuses) !== canonical(expected.compiled.cr_statuses))
-                fail('CORRUPT_STORE', 'Task or status projection differs from submitted events.');
+            // Check both the physical blob and its association with this revision.
+            // A stale entry in the map can point to a different, intact blob.
+            for (const name of DERIVED_INDEXES) {
+                const projection = expected.compiled[name];
+                if (projection === undefined || this.readRawBlobInDb(db, indexes[name], name) !== canonical(projection))
+                    fail('CORRUPT_STORE', `Stored ${name} projection differs from the committed events.`);
+            }
+            const { continuity, cr_statuses: statuses } = expected.compiled;
+            if (!continuity || !statuses)
+                fail('CORRUPT_STORE', 'Missing task or CR status projection.');
             const current = new Map(expected.compiled.current_records?.map(record => [record.id, record]));
             const touched = new Set();
             for (const id of ids) {
@@ -1290,7 +1296,7 @@ export class SqliteProjectStore {
             }
         });
     }
-    maintain(p) {
+    maintain(p, catchUp = false) {
         const start = performance.now();
         return this.withWriteDb(db => batch(db, p, start, (id, indexing) => {
             const row = this.getRevisionRowInDb(db, id), refs = new Set();
@@ -1310,7 +1316,7 @@ export class SqliteProjectStore {
                 for (const key of stream)
                     refs.add(key);
             return refs;
-        }, id => { this.reconstructStreamRawInDb(db, id); }));
+        }, id => { this.reconstructStreamRawInDb(db, id); }, catchUp));
     }
     inspectCompaction(pruneLegacyLayout) {
         const dbFile = this.dbPath;

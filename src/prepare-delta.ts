@@ -180,7 +180,11 @@ export function expandDelta(v:View,input:unknown,history:Event[]){
      const q=v.questions.find(q=>q.id===c.question_id);
      if(!q)invalid('INVALID_REFERENCE','Unknown question.');
      if(!('expected_status' in c))c.expected_status=q.status;
-     if(!('current_version_id' in c))c.current_version_id=q.current_version_id;
+     atField('current_version_id',()=>{
+       if(!('current_version_id' in c)&&!q.version_changed)c.current_version_id=q.current_version_id;
+       if(c.current_version_id!==q.current_version_id)
+         invalid('STALE_QUESTION','Review the linked requirement and explicitly acknowledge its current version.');
+     });
    }
    if(type==='record_state'){
      const state=object(c.state);state.source_ref??=c.source_ref;

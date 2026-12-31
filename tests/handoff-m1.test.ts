@@ -239,8 +239,9 @@ test('layered read is bounded per page, covers more than 100 bodies and rechecks
  assert.equal(preview.status,'incomplete');assert.ok(preview.full_required_bytes>65536);
  assert.ok(preview.largest_items.length);assert.ok(!('page' in preview)&&!('continuation' in preview));
  s.appendVerified(id,request);
- const first=s.layered(id,{max_bytes:20000,as_of:preview.as_of}) as any;
- assert.equal(first.revision,report.candidate_revision);assert.equal(first.budget.used_bytes,preview.first_page_bytes);
+ const forecast=s.layered(id,{max_bytes:20000,as_of:preview.as_of}) as any;
+ assert.equal(forecast.revision,report.candidate_revision);assert.equal(forecast.budget.used_bytes,preview.first_page_bytes);
+ const first=s.layered(id,{max_bytes:20000}) as any;
  assert.throws(()=>s.layered(id,{max_bytes:512}),code('BUDGET_TOO_SMALL'));
  for(const limit of [65535,65536]){
    const part=s.layered(id,{max_bytes:limit}) as any;
@@ -329,7 +330,7 @@ test('same-path re-registration does not inherit historical baseline identity an
  assert.ok((s.resume(id,{}) as any).gaps.some((g:any)=>g.code==='code_origin_unknown'));
  assert.equal(s.appendVerified(id,first).changed,false);
 });
-test('maintenance time budget aborts work without losing the commit, and malformed policy can be revoked',t=>{
+test('maintenance soft time budget finishes one unit without losing the commit, and malformed policy can be revoked',t=>{
  const {s,mem,db}=fixture(t);
  s.maintenancePolicy(id,{state:'enabled',authorization:manage,max_ms:1,threshold_revisions:1,retain_recent:1});
  const request=prepare(s);
@@ -338,8 +339,8 @@ test('maintenance time budget aborts work without losing the commit, and malform
  const outcome=s.appendVerified(id,request) as any;
  clock.mock.restore();
  assert.equal(outcome.maintenance.status,'budget_exhausted');
- assert.equal(outcome.maintenance.units,0);assert.equal(outcome.verification.status,'passed');
- withDb(db,d=>assert.equal(d.prepare("SELECT count(*) n FROM revisions WHERE manifest_checksum=''").get()!.n,0));
+ assert.equal(outcome.maintenance.units,1);assert.equal(outcome.verification.status,'passed');
+ withDb(db,d=>assert.equal(d.prepare("SELECT count(*) n FROM revisions WHERE manifest_checksum=''").get()!.n,1));
  writeFileSync(join(mem,'projects',id,'maintenance-policy.json'),'TEST ONLY invalid');
  assert.equal((s.maintenancePolicy(id,{state:'revoked',authorization:manage}).policy as {state:string}).state,'revoked');
 });

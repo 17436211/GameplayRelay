@@ -87,7 +87,9 @@ test('0.4.1 helper gate: oral authorization is copied exactly, mismatch rejected
     changes: [{ type: 'put_scoped_decision', expected_version: null, decision: d, source_ref: source }] };
   const p = s.store.prepare(s.id, input);
   assert.equal(p.authorization.user_text, quote); assert.equal(p.authorization.source_ref.quote, quote);
-  const code: any = (p.events[0] as any).decision.code_refs[0];
+  assert.equal(p.events[0].type, 'compatibility_guard');
+  const code = p.events.find(e => e.type === 'put_scoped_decision')!.decision.code_refs[0];
+  assert.ok(code.workspace_id);
   assert.equal(code.symbol, '@file'); assert.equal(Object.hasOwn(code, 'scope'), false);
   assert.equal(code.sha256, createHash('sha256').update(readFileSync(file)).digest('hex'));
   s.store.append(s.id, p);

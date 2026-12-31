@@ -24,11 +24,11 @@ description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前任�
 
 ## 1.0 交接与恢复
 
-已初始化的 SQLite 项目常规更新优先按 [交接参考](references/handoff.md) 使用 `ensure-ready --cr-statuses` → `handoff context` → `prepare --preview-resume --out` → `append --verify`。仅预演时省略 --out。当前任务、相关版本、状态集和问题齐全时直接填写差异。依据实际核对结果选择 review 或 capture_groups，不能假定未查事项已核实。新来源、观察、验证与缺口必须保留。即使只有一个候选也不能自动替换 State。
+已初始化的 SQLite 项目常规更新优先按 [交接参考](references/handoff.md) 使用 `ensure-ready --cr-statuses` → `handoff context` → `prepare --preview-resume --out` → `append --verify`。仅预演时省略 --out。任务没关联本轮 CR 时传 requirement_keys，检查显式引用的开放问题与 gaps。超长任务按 next_cursor 补齐详情。更新被引用知识要同步核对 task.record_refs 版本。问题换版时必须核实并显式提交 current_version_id。依据实际核对结果选择 review 或 capture_groups，不能假定未查事项已核实。新来源、观察、验证与缺口必须保留。即使只有一个候选也不能自动替换 State。
 
-scope 可省略。context_token 只校验前置条件，必须另有明确写入授权。过期后重取上下文并审阅。只在获准登记的辅助目录使用 workspace_alias 采集证据。发现 code_origin_unknown 需重新核实归属。切勿以最近目录替补。已提交但回读失败或结果未知时，保留原文件并原样重试。维护失败单列，禁止因维护失败重写业务。
+scope 可省略。context_token 只校验前置条件，必须另有明确写入授权。过期后重取上下文并审阅。只在获准登记的辅助目录使用 workspace_alias 采集证据。跨项目共享根目录只用于取证，不传递 Memory 写权限。发现 code_origin_unknown 需重新核实归属。切勿以最近目录替补。已提交但回读失败或结果未知时，保留原文件并原样重试。维护失败单列，禁止因维护失败重写业务。
 
-恢复大任务优先用 `resume --layered`，按 continuation 连续读取。末页 ready_for_requested_action 为真后仍须核对用户授权。若未就绪，先报告阻塞和缺口。完成交接和通过业务验收分别说明。
+恢复大任务优先用 `resume --layered`，按 continuation 连续读取，shared 仅在当前页有效。显式 as_of 固定时刻，实时恢复全程省略 as_of。末页 ready_for_requested_action 为真后仍须核对用户授权。若未就绪，先报告阻塞和缺口。完成交接和通过业务验收分别说明。
 
 ## 兼容流程与完整更新
 

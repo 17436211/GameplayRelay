@@ -4,7 +4,7 @@
 
 ## 本地构建和自动对照
 
-以下示例使用 Bash，从目标分支工作树根目录执行。需要 Node.js 24 或更新版本。基线也可以使用已经独立核验的同一提交构建产物。
+`npm test` 串行调度测试文件，以免其他测试同时密集构建数据库而干扰既有单次追加的 150 ms 限值。用例内部仍会并发启动写入与读取。以下示例使用 Bash，从目标分支工作树根目录执行。需要 Node.js 24 或更新版本。基线也可以使用已经独立核验的同一提交构建产物。
 
 ```sh
 base="$(mktemp -d)"
@@ -31,10 +31,10 @@ node scripts/bench-handoff.mjs --host R 0.6.1
 node scripts/bench-handoff.mjs --host R M1
 ```
 
-每次命令等待宿主依据实际 revision 或 context_token 给出一行 prepare JSON。两侧均采用固定 CLI 编排，宿主自行生成输入，禁止用自动压测的生成函数代填。比较有序业务载荷的 payload_sha256，逐次保留 CLI 耗时、端到端耗时、输入、输出及内部文件字节。宿主自行生成量只计算给 prepare 的 JSON，旧版适配器固定生成的查询 JSON 在 input_bytes 内，需另外扣除。使用相同目标与事实。
+每次命令等待宿主依据实际 revision 或 context_token 给出一行 prepare JSON。两侧均采用固定 CLI 编排，宿主自行生成输入，禁止用自动压测的生成函数代填。比较有序业务载荷的 payload_sha256，逐次保留 CLI 耗时、端到端耗时、输入、输出及内部文件字节。宿主自行生成量只计算给 prepare 的 JSON，prepare_input_bytes 为宿主实际输入行的 UTF-8 字节数，排除行尾、适配器生成的固定查询和 CLI 生成的提交文件。input_bytes 另含查询文件。output_bytes 为适配器读取的全部 CLI stdout，host_prompt_bytes 为转交宿主的上下文行。失败时按 phase 输出诊断并退出。每次重试保留原始失败记录和额外开销。使用相同目标与事实。
 
 1. 使用 fixture:lantern 的 seed 锚点和测试来源，写入 `probe-b`，归属 `rib-0`，事实为 `Edge closed`，观察时间为 `2025-02-01T00:00:00Z`，已实现未验证，不替换既有 State。
 2. R 在其后写 `rib-0` 的 implemented 状态并以该事实为原因，随后在 `rib-1` 新建 `check-dye` 问题 `Which pigment?`，不阻塞操作。
 3. 更新 `lamp` 的下一步为 `Measure the shade`，七类原因均为 `TEST ONLY reviewed`。
 
-每场景运行 3 至 5 组，交替先后顺序。主要判断以两版端到端中位数的相对降幅至少 50%、常规调用至多 4 次及 AI 自写入参至少减少 70% 为准。另报逐对降幅中位数，20 秒和 60 秒作为参考。真实场景遇到失败和额外调用须如实计入，不能用脚本成功时间覆盖重试。
+本轮联合评审复测每场景固定运行 5 组，交替先后顺序。主要判断以两版端到端中位数的相对降幅至少 50%、常规调用至多 4 次及 AI 自写入参至少减少 70% 为准。另报逐对降幅中位数，20 秒和 60 秒作为参考。真实场景遇到失败和额外调用须如实计入，不能用脚本成功时间覆盖重试。

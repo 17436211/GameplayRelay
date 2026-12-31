@@ -1,6 +1,7 @@
 // Run with Node >=24 after build. Both executables must be local GameplayRelay builds.
 import {mkdtempSync,mkdirSync,rmSync,writeFileSync,statSync,readdirSync,readFileSync,existsSync} from 'node:fs';
 import {createInterface} from 'node:readline/promises';
+import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {resolve,join} from 'node:path';
 import {spawnSync,spawn} from 'node:child_process';
@@ -10,6 +11,7 @@ import {seed,id,source_ref,authorization,capture,scope} from '../tests/handoff-f
 const current=fileURLToPath(new URL('../dist/cli.js',import.meta.url));
 const baseline=process.env.RELAY_BASELINE_CLI;
 const size=x=>Buffer.byteLength(JSON.stringify(x));
+const payloadSha=events=>createHash('sha256').update(JSON.stringify(events)).digest('hex');
 const tree=dir=>readdirSync(dir,{withFileTypes:true}).reduce((sum,f)=>sum+(f.isDirectory()?tree(join(dir,f.name)):statSync(join(dir,f.name)).size),0);
 const once=(cli,args)=>{
  const p=spawnSync(process.execPath,[cli,...args],{encoding:'utf8'});
@@ -46,10 +48,13 @@ export function handoffInput(regular,context,oldTask){
 }
 async function trial(regular,modern,interactive=false){
  const root=mkdtempSync(join(tmpdir(),'m1-bench-')),cli=modern?current:baseline;
+ let calls=0,input_bytes=0,output_bytes=0,cli_ms=0,peak_sampled_temp=0,internal_bytes=0,argument_bytes=0;
+ let prepare_input_bytes=0,host_prompt_bytes=0,started,phase='setup';
+ const stats=()=>({calls,input_bytes,prepare_input_bytes,argument_bytes,output_bytes,internal_bytes,
+   cli_ms,elapsed_ms:started===undefined?0:performance.now()-started,peak_sampled_temp});
  try{
    const {g,mem}=setup(root,cli,regular),before=tree(mem),out=join(root,'append.json');
    const dir=join(mem,'projects',id);
-   let calls=0,input_bytes=0,output_bytes=0,cli_ms=0,peak_sampled_temp=0,internal_bytes=0,argument_bytes=0;
    const sample=()=>{
      let sum=0;
      for(const f of readdirSync(dir))if(!['CURRENT','binding.json','memory.db'].includes(f))sum+=statSync(join(dir,f),{throwIfNoEntry:false})?.size??0;
@@ -57,9 +62,11 @@ async function trial(regular,modern,interactive=false){
      peak_sampled_temp=Math.max(sum,peak_sampled_temp);
    };
    const launch=async(cmd,options=[],input)=>{
+     phase=cmd;
      const args=[cmd,...options,...g];
      if(input!==undefined){
        input_bytes+=size(input);
+       if(cmd==='prepare'&&!interactive)prepare_input_bytes=size(input);
        const file=join(root,'input.json');writeFileSync(file,JSON.stringify(input));args.push('--input',file);
      }
      argument_bytes+=Buffer.byteLength(args.join(' ').replaceAll(root,'<root>'));
@@ -69,9 +76,12 @@ async function trial(regular,modern,interactive=false){
        const timer=setInterval(sample,2);
        child.stdout.setEncoding('utf8');child.stdout.on('data',data=>body+=data);
        child.stderr.on('data',data=>errors+=data);child.on('error',reject);
-       child.on('close',code=>{clearInterval(timer);code?reject(Error(errors+body)):resolve(body);});
+       child.on('close',code=>{
+         clearInterval(timer);cli_ms+=performance.now()-start;output_bytes+=Buffer.byteLength(body);
+         code?reject(Error(errors+body)):resolve(body);
+       });
      });
-     cli_ms+=performance.now()-start;output_bytes+=Buffer.byteLength(text);sample();
+     sample();
      return JSON.parse(text);
    };
    // In interactive mode the host writes a fresh prepare body after seeing
@@ -80,10 +90,16 @@ async function trial(regular,modern,interactive=false){
      const prompt=JSON.stringify({regular,modern,...context});
      if(!interactive)return;
      const reader=createInterface({input:process.stdin,output:process.stdout,terminal:false});
-     try{return JSON.parse(await reader.question(prompt+'\n'));}
+     phase='host_input';
+     host_prompt_bytes=Buffer.byteLength(prompt+'\n');
+     try{
+       const line=await reader.question(prompt+'\n');
+       prepare_input_bytes=Buffer.byteLength(line);
+       return JSON.parse(line);
+     }
      finally{reader.close();}
    };
-   const start=performance.now();
+   started=performance.now();
    await launch('ensure-ready',['--cr-statuses']);
    let input;
    if(modern){
@@ -111,10 +127,16 @@ async function trial(regular,modern,interactive=false){
      if(regular)assert.equal((await launch('overview',['--requirement-key','rib-0'])).revision,committed.revision);
      assert.equal((await launch('resume')).status,'ready');
    }
-   const elapsed_ms=performance.now()-start;
+   const measured=stats();
    // Outside the timing window compare exact emitted business records, independent of generated event metadata.
    const payload=JSON.parse(readFileSync(out)).events.map(({id,recorded_at,...event})=>event);
-   return {calls,input_bytes,argument_bytes,output_bytes,internal_bytes,cli_ms,elapsed_ms,peak_sampled_temp,added_bytes:tree(mem)-before,payload};
+   return {...measured,...(interactive?{host_prompt_bytes}:{}),added_bytes:tree(mem)-before,payload};
+ }catch(error){
+   // One line per failed attempt, including time and I/O before the failure.
+   // Do not retry implicitly or replace failed samples with a successful one.
+   console.error(JSON.stringify({scenario:regular?'R':'S',build:modern?'M1':'0.6.1',phase,failed:true,
+     ...stats(),host_prompt_bytes,reason:error.message.slice(0,500)}));
+   throw error;
  }finally{rmSync(root,{recursive:true,force:true});}
 }
 function quantile(a,p){const s=[...a].sort((a,b)=>a-b);return Math.round(s[Math.ceil(s.length*p)-1]*100)/100;}
@@ -128,8 +150,7 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
    const [scenario,build]=process.argv.slice(3);
    assert.ok(['S','R'].includes(scenario)&&['0.6.1','M1'].includes(build));
    const {payload,...stats}=await trial(scenario==='R',build==='M1',true);
-   const {createHash}=await import('node:crypto');
-   console.log(JSON.stringify({scenario,build,...stats,payload_sha256:createHash('sha256').update(JSON.stringify(payload)).digest('hex')}));
+   console.log(JSON.stringify({scenario,build,...stats,payload_sha256:payloadSha(payload)}));
  }else{
    const runs=Number(process.argv[2]??20);
    assert.ok(Number.isSafeInteger(runs)&&runs>0);
@@ -138,13 +159,14 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
      for(let i=0;i<runs;i++){
        for(const modern of i%2?[true,false]:[false,true])(modern?next:old).push(await trial(regular,modern));
        assert.deepEqual(old[i].payload,next[i].payload);
+       assert.deepEqual(next[i].payload,next[0].payload);
      }
      const a=summarize(old),b=summarize(next);
      const pct=k=>Math.round((1-b[k].p50/a[k].p50)*1000)/10;
      const reference_ms=regular?60000:20000;
      assert.equal(b.calls.max,4);
      const over=rows=>rows.filter(r=>r.elapsed_ms>reference_ms).length;
-     console.log(JSON.stringify({scenario:regular?'R':'S',runs,reference_ms,over:[over(old),over(next)],first_cli_ms:[old[0].cli_ms,next[0].cli_ms],baseline:a,m1:b,input_drop_pct:pct('input_bytes'),cli_drop_pct:pct('cli_ms')}));
+     console.log(JSON.stringify({scenario:regular?'R':'S',runs,payload_sha256:payloadSha(next[0].payload),reference_ms,over:[over(old),over(next)],first_cli_ms:[old[0].cli_ms,next[0].cli_ms],baseline:a,m1:b,input_drop_pct:pct('input_bytes'),prepare_input_drop_pct:pct('prepare_input_bytes'),cli_drop_pct:pct('cli_ms')}));
    }
  }
 }

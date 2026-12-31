@@ -42,11 +42,15 @@ export function route(project, alias) {
         throw new RelayError('UNTRUSTED_WORKSPACE', 'Register the evidence workspace before using this alias.');
     return entry;
 }
+// Transient only. Registry ownership is evaluated by Store for each view, and
+// must not be serialized into bindings, events or the context-token digest.
+export const nestedOwner = Symbol('nestedOwner');
 export function checkBaseline(workspace, baseline, project) {
     if (project) {
         const entry = baseline.workspace_alias === undefined ? route(project) : project.evidence_workspaces?.find(x => x.alias === baseline.workspace_alias);
         if (!entry || (baseline.workspace_id !== undefined ? baseline.workspace_id !== entry.id :
-            baseline.workspace_alias !== undefined || project.legacy_origin_unknown === true))
+            baseline.workspace_alias !== undefined || project.legacy_origin_unknown === true) ||
+            project[nestedOwner]?.(entry.workspace, baseline.path))
             return { ...baseline, status: 'origin_unknown', current_sha256: null };
         workspace = entry.workspace;
     }
