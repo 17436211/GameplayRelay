@@ -1,7 +1,12 @@
+import {policy} from './maintenance.ts';
+import {handoff,compiledView,binding,checkGuard,preconditions} from './handoff.ts';
+import type {Prepared,View,HandoffGuard} from './handoff.ts';
+import {expandDelta,checkBoundaries} from './prepare-delta.ts';
+import {layered,previewPlan} from './recovery-plan.ts';
 import { planSessionReview, prepareReviewChange, prepareReviewWithdrawal } from './session-review.ts';
 import {discover as discoverMemory, candidate} from './discovery.ts';
 import {resume as resumeMemory} from './resume.ts';
-import {fileHash} from './code-baseline.ts';
+import {fileHash,route,primaryId,checkBaseline} from './code-baseline.ts';
 import type {DiscoveryIndex, ContinuityIndex, CurrentRecord, CodeBaseline} from './continuity-model.ts';
 import {Continuity,atField,validateCodeReferences} from './continuity.ts';
 import {Questions,questionSummary,relevantQuestion} from './questions.ts';
@@ -210,6 +215,15 @@ function compile(value: unknown): Compilation {
       if (!crStatuses) fail('UPGRADE_REQUIRED', 'CR statuses require the current Memory projection.');
       atField(`events[${index}]`, () => crStatuses.handle(e, features));
       continue;
+    }
+    if(continuityStream && ['put_task','put_knowledge','put_scoped_decision'].includes(e.type as string)){
+      const data=(e.task??e.knowledge??e.decision) as {code_refs?:CodeBaseline[]}|undefined;
+      if(Array.isArray(data?.code_refs))for(const ref of data.code_refs){
+        if(ref?.workspace_alias!==undefined||ref?.workspace_id!==undefined){
+          if(compareVersions(minimumVersion,'1.0.0')<0)fail('GUARD_REQUIRED','Workspace identities require a preceding 1.0.0 compatibility guard.');
+          if(!ref.workspace_id)fail('INVALID_WORKSPACE','Workspace identity is required.');
+        }
+      }
     }
     if(continuityStream && atField('events['+index+']',()=>continuity.handle(e,features)))continue;
     if(questionStream && questions.handle(e,features))continue;
@@ -460,7 +474,17 @@ export class Store {
     if (p.display_name !== undefined) str(p.display_name, 'display_name', 500);
     if (p.binding_revision !== undefined && (typeof p.binding_revision !== 'string' || !ID.test(p.binding_revision))) fail('CORRUPT_STORE', 'Invalid binding revision.');
     if (p.registered === false && !allowUnregistered) fail('PROJECT_UNREGISTERED', 'Memory is retained; use project-plan with reregister to reactivate this ID.');
-    return { id, workspace: p.workspace as string, ...(p.display_name !== undefined ? { display_name: p.display_name as string } : {}), ...(p.registered !== undefined ? { registered: p.registered as boolean } : {}), ...(p.binding_revision !== undefined ? { binding_revision: p.binding_revision as string } : {}) };
+    const evidence = (p.evidence_workspaces===undefined?[]:arr(p.evidence_workspaces,'workspaces',32)).map(v=>{
+      const w=obj(v,'workspace'); const location=str(w.workspace,'workspace',4000);
+      if(!path.isAbsolute(location)||within(location,this.root)||within(this.root,location))fail('CORRUPT_STORE','Unsafe evidence workspace.');
+      return {workspace:location,id:validId(w.id,'workspace id'),alias:validId(w.alias,'alias')};
+    });
+    unique(evidence.map(w=>w.alias.toLowerCase()),'workspace alias');
+    unique(evidence.map(w=>w.id),'workspace identity');
+    return { id, workspace: p.workspace as string,
+      ...(evidence.length?{evidence_workspaces:evidence}:{}),
+      ...(p.primary_id!==undefined?{primary_id:validId(p.primary_id,'primary id')}:{}),
+      ...(p.legacy_origin_unknown===true||(!p.primary_id&&p.binding_revision)?{legacy_origin_unknown:true}:{}), ...(p.display_name !== undefined ? { display_name: p.display_name as string } : {}), ...(p.registered !== undefined ? { registered: p.registered as boolean } : {}), ...(p.binding_revision !== undefined ? { binding_revision: p.binding_revision as string } : {}) };
   }
   private sqliteStore(id: string, resolvedDir?: string): SqliteProjectStore {
     return new SqliteProjectStore(resolvedDir ?? this.projectDir(id), id, safePath, compile);
@@ -498,7 +522,9 @@ export class Store {
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') fail('REGISTRY_LOCKED', 'Project registry is locked by another operation. Existing locks are never stolen.'); throw error; }
     const temporary = path.join(dir, `.binding-${token}.json`);
     try {
-      const registered = this.list(true); const existing = registered.find(p => p.registered !== false && sameWorkspace(p.workspace, location));
+      const registered = this.list(true);
+      if(registered.some(p=>p.evidence_workspaces?.some(w=>within(w.workspace,location)||within(location,w.workspace))))fail('INVALID_WORKSPACE','Workspace overlaps an evidence root.');
+      const existing = registered.find(p => p.registered !== false && sameWorkspace(p.workspace, location));
       if (existing && existing.id !== id) fail('PROJECT_ALREADY_BOUND', `Workspace is already bound to ${existing.id}.`);
       if (registered.some(p => p.id !== id && p.id.toLowerCase() === id.toLowerCase())) fail('PROJECT_ALREADY_BOUND', 'Project identifiers may not differ only in case.');
       if (fs.existsSync(path.join(dir, 'binding.json'))) {
@@ -682,7 +708,7 @@ export class Store {
     if (Buffer.byteLength(canonical(request), 'utf8') > REQUEST_BYTES) fail('REQUEST_TOO_LARGE', `Append request exceeds ${REQUEST_BYTES} bytes; split the new event batch.`);
     return this.commit(projectId, request, true);
   }
-  private commit(projectId: string, request: unknown, incremental: boolean): { revision: string; changed: boolean; committed_revision?: string } {
+  private commit(projectId: string, request: unknown, incremental: boolean, onCompiled?:(c:Compilation)=>void): { revision: string; changed: boolean; committed_revision?: string } {
     const dir = this.projectDir(projectId);
     this.project(projectId, false, dir);
     const preflightState = this.storageState(projectId, dir);
@@ -696,7 +722,13 @@ export class Store {
     }
     const input = {...obj(request, incremental ? 'append request' : 'write request')};
     const allowed = incremental ? ['request_id', 'base_revision', 'authorization', 'events'] : ['base_revision', 'authorization', 'stream'];
-    fields(input, allowed, allowed, 'request');
+    fields(input, incremental?[...allowed,'handoff']:allowed, allowed, 'request');
+    const guard=incremental&&input.handoff!==undefined?obj(input.handoff,'handoff') as HandoffGuard:undefined;
+    if(guard){
+      const keys=['context_token','scope','binding','candidate_revision','baselines','preconditions'];
+      fields(guard,keys,keys,'handoff');
+    }
+    if(guard&&preflightState.mode!=='sqlite')fail('STALE_BINDING','Handoff project no longer has this store.');
     if (incremental) { validId(input.request_id, 'request_id'); if (!arr(input.events, 'events', 50000).length) fail('INVALID_DATA', 'Append needs at least one new event.'); }
     if (input.base_revision !== null && (typeof input.base_revision !== 'string' || !REVISION.test(input.base_revision))) fail('INVALID_REVISION', 'base_revision must be null or a revision SHA-256.');
     const auth=this.authorized(input.authorization,projectId,'write_memory');
@@ -721,7 +753,7 @@ export class Store {
         if (state.sqlite.hasPendingJournal()) {
           state.sqlite.recoverDatabaseIfNeeded();
         }
-        return state.sqlite.commit({
+        const receipt=state.sqlite.commit({
           incremental,
           requestId: incremental ? (input.request_id as string) : undefined,
           requestDigest,
@@ -741,6 +773,13 @@ export class Store {
               if (Buffer.byteLength(canonical(candidate), 'utf8') > STREAM_BYTES)
                 fail('STREAM_TOO_LARGE', `Cumulative canonical event stream exceeds ${STREAM_BYTES} bytes; existing Memory was retained.`);
             }
+            if(guard){
+              const view=this.handoffView(projectId);
+              if(view.revision!==current.revision)this.revisionConflict(view.revision);
+              const taskId=(input.events as Event[]).find(e=>e.type==='put_task')?.task.id??null;
+              checkGuard(view,guard,input.events as Event[],hash(candidate));
+              checkBoundaries(view,guard.scope,taskId,input.events as Record<string,unknown>[]);
+            }
             const compiled = compile(candidate);
             if (compiled.stream.schema_version !== '0.1' && !compiled.compiled.manifest.legacy_write_guard)
               fail('UPGRADE_REQUIRED', 'The v0.2 stream needs a compatibility guard; upgrade it before publishing.');
@@ -753,10 +792,14 @@ export class Store {
               if (compiled.stream.events.length < current.stream.events.length || current.stream.events.some((event, i) => canonical(event) !== canonical(compiled.stream.events[i])))
                 fail('STREAM_NOT_APPEND_ONLY', 'The new stream must retain the canonical-content-equal committed event prefix; JSON whitespace and object key order may differ.');
             }
+            validateNewBaselines(this.project(projectId),current.stream.events,compiled.stream.events.slice(current.stream.events.length),guard);
+            onCompiled?.(compiled);
             return compiled;
           },
           beforeCommit: this.beforeCommit,
         });
+        const maintenance=receipt.changed?this.daily(projectId,state.sqlite):undefined;
+        return maintenance?Object.assign(receipt,{maintenance}):receipt;
       }
       this.snapshot(projectId); // Recheck after acquiring the lock for file/empty stores, before publishing anything.
       let orphanSqliteAudits: AuditImportRow[] = [];
@@ -1428,10 +1471,39 @@ export class Store {
       return { revision:b.before_revision, changed:true, automatic_upgrade_paused:true };
     });
   }
+  maintenancePolicy(projectId:string,value?:unknown){
+    this.project(projectId);
+    const file=safePath(path.join(this.projectDir(projectId),'maintenance-policy.json'));
+    const load=()=>fs.existsSync(file)?obj(readEnvelope(file),'maintenance policy'):null;
+    if(value===undefined)return {policy:load()?.policy??null,memory_written:false};
+    const {authorization,...settings}=obj(value,'policy');
+    const auth=this.authorized(authorization,projectId,'manage_project');
+    return this.locked(projectId,false,()=>{
+      this.project(projectId);
+      const current=settings.state==='revoked'?null:load();
+      const next=policy({...current?.policy as object,...settings});
+      if(!Object.hasOwn(settings,'state'))fail('INVALID_DATA','Policy state is required.');
+      this.atomicJSON(file,envelope({policy:next,authorization:auth,recorded_at:new Date().toISOString()}));
+      return {policy:next,memory_written:false};
+    });
+  }
+  private daily(projectId:string,sqlite:SqliteProjectStore){
+    try{
+      const file=safePath(path.join(this.projectDir(projectId),'maintenance-policy.json'));
+      if(!fs.existsSync(file))return;
+      const input=obj(readEnvelope(file),'maintenance policy');
+      const settings=policy(input.policy);
+      if(settings.state!=='enabled')return;
+      this.authorized(input.authorization,projectId,'manage_project');
+      return sqlite.maintain(settings);
+    }catch(e){return {status:'failed',code:(e as RelayError).code??'MAINTENANCE_FAILED'};}
+  }
+
   planCompact(projectId: string, request: unknown = {}) {
     this.project(projectId);
     const input = obj(request, 'compact plan');
-    fields(input, ['prune_legacy_layout'], [], 'compact plan');
+    fields(input, ['prune_legacy_layout','no_vacuum'], [], 'compact plan');
+    if(input.no_vacuum!==undefined&&typeof input.no_vacuum!=='boolean')fail('INVALID_DATA','no_vacuum must be boolean.');
     if (input.prune_legacy_layout !== undefined && typeof input.prune_legacy_layout !== 'boolean') {
       fail('INVALID_DATA', 'prune_legacy_layout must be boolean.');
     }
@@ -1464,7 +1536,11 @@ export class Store {
       removable_legacy_revisions: info.removableLegacyRevisionDirs.length,
       removable_legacy_audits: info.removableLegacyAuditFiles.length,
       estimated_legacy_reclaim_bytes: info.estimatedLegacyBytes,
-      db_bytes_before: info.dbBytesBefore,
+      db_bytes_before: info.dbBytesBefore,no_vacuum:input.no_vacuum===true,
+      logical_reclaimable_bytes:info.logicalBytes,new_baseline_bytes:info.newBaselineBytes,
+      net_logical_reclaimable_bytes:info.logicalBytes-info.newBaselineBytes,actual_db_shrink_bytes:null,
+      freelist_bytes_before:info.freeBytes,prunable_projection_revisions:info.prunableProjectionRevisions.length,
+      protected_digest:hash([info.fullPinnedRevisions,info.streamOnlyPinnedRevisions,info.prunableProjectionRevisions]),
       consequences,
     };
     return { ...summary, plan_id: hash(summary), memory_written: false };
@@ -1472,7 +1548,7 @@ export class Store {
   compact(projectId: string, request: unknown) {
     this.project(projectId);
     const r = { ...obj(request, 'compact') };
-    fields(r, ['base_revision', 'plan_id', 'prune_legacy_layout', 'authorization'], ['base_revision', 'plan_id', 'authorization'], 'compact');
+    fields(r, ['base_revision', 'plan_id', 'prune_legacy_layout','no_vacuum', 'authorization'], ['base_revision', 'plan_id', 'authorization'], 'compact');
     if (r.prune_legacy_layout !== undefined && typeof r.prune_legacy_layout !== 'boolean') {
       fail('INVALID_DATA', 'prune_legacy_layout must be boolean.');
     }
@@ -1484,10 +1560,10 @@ export class Store {
     return this.locked(projectId, false, () => {
       this.project(projectId);
       this.recoverSqliteUnderLock(projectId);
-      const plan = this.planCompact(projectId, { prune_legacy_layout: pruneLegacy });
+      const plan = this.planCompact(projectId, { prune_legacy_layout: pruneLegacy,no_vacuum:r.no_vacuum });
       if (r.base_revision !== plan.base_revision) this.revisionConflict(plan.base_revision);
       if (r.plan_id !== plan.plan_id) fail('STALE_PLAN', 'Store state or compaction options changed since preview; run compact-plan again.');
-      const result = this.sqliteStore(projectId).executeCompaction(pruneLegacy, this.beforeCommit);
+      const result = this.sqliteStore(projectId).executeCompaction(pruneLegacy, this.beforeCommit,r.no_vacuum===true);
       return { project_id: projectId, ...result, lossless: true };
     });
   }
@@ -1727,17 +1803,120 @@ export class Store {
   resume(projectId:string,input:unknown){
     const {snapshot,index,continuity,read}=this.memoryReader(projectId,true);
     if(!continuity||continuity.project_id!==projectId||continuity.schema_version!=='0.1')fail('CORRUPT_STORE','Invalid continuity index.');
-    return resumeMemory(input,{project_id:projectId,revision:snapshot.revision!,workspace:snapshot.project.workspace,manifest:snapshot.manifest!,index,continuity,read,reads:snapshot.reads,...(snapshot.logical_reads ? {logical_reads:snapshot.logical_reads} : {})});
+    return resumeMemory(input,{project_id:projectId,revision:snapshot.revision!,workspace:snapshot.project.workspace,project:snapshot.project,manifest:snapshot.manifest!,index,continuity,read,reads:snapshot.reads,...(snapshot.logical_reads ? {logical_reads:snapshot.logical_reads} : {})});
   }
-  prepare(projectId:string,request:unknown):AppendRequest {
+  private handoffView(projectId:string):View {
+    const project=this.project(projectId),state=this.storageState(projectId);
+    if(state.mode!=='sqlite')fail(state.mode==='empty'?'NO_MEMORY':'UPGRADE_REQUIRED','Use handoff on a populated SQLite project.');
+    const p=state.sqlite.pinnedMemoryReader(true,true);
+    this.validateManifestCompatibility(projectId,p.manifest);
+    if(!p.statuses||!p.questions||!p.overview||!p.continuity||[p.index,p.statuses,p.overview,p.continuity].some(x=>x.project_id!==projectId))
+      fail('CORRUPT_STORE','Incomplete handoff projections.');
+    const dir=this.projectDir(projectId),cache=new Map<string,CurrentRecord>();
+    const rows=new Map(p.index.rows.map(r=>[r.id,r]));
+    const logical_reads=['manifest','index:continuity','index:discovery','index:questions','index:cr_statuses','index:overview'];
+    return {project,root:this.root,revision:p.revision,manifest:p.manifest,index:p.index,continuity:p.continuity,
+      statuses:p.statuses,questions:p.questions,overview:p.overview,logical_reads,
+      reads:[path.join(dir,'binding.json'),path.join(dir,'CURRENT'),state.sqlite.dbPath],
+      read(id){
+        const old=cache.get(id);if(old)return old;
+        const row=rows.get(id);if(!row)fail('RECORD_NOT_FOUND','No current record with this id.');
+        const r=p.readRecord(id);
+        if(r.id!==id||r.version!==row.version||r.kind!==row.kind||r.lifecycle!==row.lifecycle)fail('CORRUPT_STORE','Current record differs from index.');
+        cache.set(id,r);logical_reads.push('record:'+id);return r;
+      }};
+  }
+  private sameBinding(project:Project){
+    if(binding(project,this.root)!==binding(this.project(project.id),this.root))fail('STALE_BINDING','Workspace binding changed.');
+  }
+  handoff(projectId:string,input:unknown={}){
+    this.project(projectId);
+    if(this.storageState(projectId).mode==='empty')return {status:'missing_memory',base_revision:null,execution_authority:false};
+    const view=this.handoffView(projectId),result=handoff(view,input);
+    this.sameBinding(view.project);return result;
+  }
+  layered(projectId:string,input:unknown={}){
+    const v=this.handoffView(projectId),result=layered(v,input);
+    this.sameBinding(v.project);return result;
+  }
+  prepareHandoff(projectId:string,value:unknown,preview=true){
+    const input=obj(value,'prepare');
+    this.authorized(structuredClone(input.authorization),projectId,'write_memory');
+    const isDelta='context_token' in input;
+    const v=isDelta?this.handoffView(projectId):undefined;
+    const project=v?.project??this.project(projectId);
+    const current=this.exportStream(projectId);
+    if(v&&v.revision!==current.revision)this.revisionConflict(current.revision);
+    const delta=v?expandDelta(v,input,current.stream!.events):undefined;
+    const {preview:previewInput,...legacy}=input;
+    const pv=previewInput===undefined?{}:obj(previewInput,'preview');
+    fields(pv,['task_id','requested_action','max_bytes','as_of'],[],'preview');
+    if(delta&&pv.task_id!==undefined&&pv.task_id!==delta.taskId)fail('INVALID_TASK','Preview task differs from checkpoint.');
+    const opts={...pv,...(delta?{task_id:delta.taskId,scope:delta.scope,requested_action:pv.requested_action??delta.action}:{})};
+    if(delta&&!delta.request.changes.length){
+      this.sameBinding(project);
+      return {request:null,report:{status:'noop',request_id:delta.request.request_id,base_revision:v!.revision,candidate_revision:v!.revision,
+        noops:delta.noops,memory_written:false,...(preview?{preview:previewPlan(v!,opts,false)}:{})}};
+    }
+    let compiled!:Compilation;
+    const baselines:CodeBaseline[]=[];
+    let request:Prepared;
+    try{
+      request=this.prepare(projectId,delta?.request??legacy,{current,project,baselines,compiled:c=>{compiled=c;}});
+    }catch(error){
+      if(delta&&error instanceof RelayError&&typeof error.details?.field==='string'){
+        const field=error.details.field.replace(/^changes\[(\d+)\]/,(_,i)=>delta.indices[+i]===-1?'checkpoint':'changes['+delta.indices[+i]+']');
+        throw new RelayError(error.code,error.message.replace(error.details.field,field),{...error.details,field});
+      }
+      throw error;
+    }
+    const candidate_revision=hash(compiled.stream);
+    if(delta)request.handoff={context_token:input.context_token as string,scope:delta.scope,binding:binding(project,this.root),candidate_revision,baselines,preconditions:preconditions(v!,request.events)};
+    if(Buffer.byteLength(canonical(request)+'\n')>REQUEST_BYTES)fail('REQUEST_TOO_LARGE','Prepared append exceeds 8 MiB.');
+    let previewResult:unknown;
+    if(preview){
+      const view=compiledView(project,this.root,candidate_revision,compiled.compiled);
+      previewResult=previewPlan(view,opts);
+    }
+    this.sameBinding(project);
+    return {request,report:{status:'prepared',request_id:request.request_id,base_revision:request.base_revision,candidate_revision,
+      events:request.events.length,event_count:request.events.length,effects:request.events.map(e=>e.type),noops:delta?.noops??[],memory_written:false,...(preview?{preview:previewResult}:{})}};
+  }
+  beforeVerify?:()=>void;
+  appendVerified(projectId:string,value:unknown){
+    const input=obj(value,'append');
+    const auth=this.authorized(structuredClone(input.authorization),projectId,'write_memory');
+    const digest=hash({...input,authorization:auth});
+    const state=this.storageState(projectId);
+    if(state.mode==='file')fail('UPGRADE_REQUIRED','Verified append requires SQLite.');
+    if(state.mode==='empty'&&!(Array.isArray(input.events)&&input.events.some(e=>e?.recorded_at)))
+      fail('UPGRADE_REQUIRED','Verified append requires modern events.');
+    let expected:Compilation|undefined;
+    if(Buffer.byteLength(canonical(input),'utf8')>REQUEST_BYTES)fail('REQUEST_TOO_LARGE','Append request exceeds the single-request limit.');
+    const receipt=this.commit(projectId,value,true,c=>{expected=c;});
+    const committed_revision=receipt.committed_revision??receipt.revision;
+    const base={...receipt,committed_revision,request_id:input.request_id,replayed:!receipt.changed,commit_state:'committed'};
+    try{
+      this.beforeVerify?.();
+      const verification=this.sqliteStore(projectId).verifyReceipt(committed_revision,input.request_id as string,digest,input.events as Event[],expected);
+      return {...base,verification};
+    }catch(err){
+      throw new RelayError('COMMITTED_VERIFY_FAILED','The write committed. Check the original request, do not prepare another.',{
+        ...base,phase:'verify',verification:{status:'failed',code:(err as RelayError).code??'unavailable'},retry:'same_request_only'});
+    }
+  }
+  prepare(projectId:string,request:unknown,options?:{
+    current:{revision:string|null;stream:Stream|null};project:Project;baselines:CodeBaseline[];compiled:(c:Compilation)=>void
+  }):AppendRequest {
     const input=obj(request,'prepare');fields(input,['request_id','base_revision','authorization','changes','capture_code_baselines'],['request_id','base_revision','authorization','changes'],'prepare');validId(input.request_id,'request_id');
     if(input.capture_code_baselines!==undefined&&typeof input.capture_code_baselines!=='boolean')fail('INVALID_DATA','capture_code_baselines must be boolean.');
-    const project=this.project(projectId),current=this.exportStream(projectId);
+    const project=options?.project??this.project(projectId),current=options?.current??this.exportStream(projectId);
     if(current.revision!==input.base_revision)this.revisionConflict(current.revision);
     if(current.stream&&!supportsContinuityCommands(current.stream.projection_version))fail('UPGRADE_REQUIRED','Upgrade before preparing current Memory.');
     const auth=this.authorized(input.authorization,projectId,'write_memory');
     const at=new Date().toISOString(),changes=arr(input.changes,'changes',100);if(!changes.length)fail('INVALID_DATA','At least one change is required.');
     const checkedEvents=new Map<string, string>();
+    let requiresGuard=false;
     const events=changes.map((value,i)=>atField('changes['+i+']',()=>{
       const change=structuredClone(obj(value,'change'));if(['id','recorded_at','at'].some(k=>k in change))fail('INVALID_DATA','prepare generates event IDs and recorded_at; supply actual observed/effective dates inside records only.');
       if (!('type' in change) && 'operation' in change) {
@@ -1769,8 +1948,19 @@ export class Store {
         const record=obj(change[key],key);
         atField(key+'.code_refs',()=>{
           const refs=arr(record.code_refs,'code_refs',30);
+          const prior=options&&input.capture_code_baselines?previousBaselines(current.stream?.events??[],record.id):[];
+          const inherited=(b:unknown)=>prior.some(old=>canonical(old)===canonical(b));
           for(const [j,baseline] of refs.entries())atField('['+j+']',()=>{
             const b=obj(baseline,'baseline');
+            if(inherited(b))return;
+            if(b.workspace_alias!==undefined||b.workspace_id!==undefined||((options||project.legacy_origin_unknown)&&input.capture_code_baselines)){
+              const alias=b.workspace_alias===undefined?undefined:validId(b.workspace_alias,'workspace_alias');
+              if(b.workspace_id===undefined){
+                if(!input.capture_code_baselines)fail('INVALID_WORKSPACE','New evidence workspace refs require explicit baseline capture.');
+                b.workspace_id=route(project,alias).id;
+              }
+              requiresGuard=true;
+            }
             if(b.scope!==undefined){
               atField('scope',()=>{if(b.scope!=='file')fail('INVALID_DATA','Expected scope="file" for an explicit whole-file reference.');});
               atField('symbol',()=>{if(b.symbol!==undefined&&b.symbol!=='@file')fail('INVALID_DATA','For scope="file", omit symbol or use the @file marker.');});
@@ -1780,13 +1970,20 @@ export class Store {
           validateCodeReferences(refs,Date.parse(at));
           if(input.capture_code_baselines)for(const [j,baseline]of refs.entries())atField('['+j+']',()=>{
             const b=obj(baseline,'baseline');
+            if(inherited(b))return;
             atField('sha256',()=>{if(b.sha256!==null)fail('INVALID_DATA','Automatic baseline capture requires a null hash input.');});
             atField('observed_at',()=>{if(b.observed_at!==null)fail('INVALID_DATA','Automatic baseline capture requires a null date input.');});
             b.sha256=atField('path',()=>{
-              try{return fileHash(project.workspace,b.path as string);}
+              try{
+                const selected=route(project,b.workspace_alias as string|undefined);
+                if(b.workspace_id!==undefined&&selected.id!==b.workspace_id)fail('STALE_BINDING','Workspace identity differs.');
+                const location=path.resolve(selected.workspace,(b.path as string).replaceAll('\\','/'));
+                if(this.list().some(p=>p.id!==projectId&&within(selected.workspace,p.workspace)&&within(p.workspace,location)))fail('INVALID_WORKSPACE','A nested project owns that file.');
+                return fileHash(selected.workspace,b.path as string);
+              }
               catch(error){if(error instanceof RelayError)throw error;throw new RelayError('CODE_BASELINE_UNAVAILABLE','Cannot read a stable regular file for this baseline; check the path and workspace.');}
             });
-            b.observed_at=at;
+            b.observed_at=at;options?.baselines.push(b as CodeBaseline);
           });
         },{record_id:record.id});
       }
@@ -1794,9 +1991,17 @@ export class Store {
       if (isCrStatusEvent(change.type)) checkedEvents.set(`events[${(current.stream?.events.length ?? 0) + i}]`, `changes[${i}]`);
       return {...change,id,recorded_at:at} as unknown as Event;
     }));
+    if(requiresGuard&&!current.stream?.events.some(e=>e.type==='compatibility_guard'&&compareVersions(e.minimum_cli_version,'1.0.0')>=0)){
+      events.unshift({id:'workspace-guard-'+hash(input.request_id).slice(0,32),type:'compatibility_guard',minimum_cli_version:'1.0.0',source_ref:{uri:'relay:compatibility',anchor:'workspace-identity'}});
+    }
+    if(options){
+      checkedEvents.clear();
+      const shift=events.length-changes.length;
+      for(let i=0;i<changes.length;i++)checkedEvents.set('events['+((current.stream?.events.length??0)+shift+i)+']','changes['+i+']');
+    }
     const candidate={...(current.stream??{schema_version:'0.3',projection_version:PROJECTION_VERSION,project_id:projectId}),events:[...(current.stream?.events??[]),...events]};
     if (Buffer.byteLength(canonical(candidate), 'utf8') > STREAM_BYTES) fail('STREAM_TOO_LARGE', 'Prepared change exceeds cumulative event capacity.');
-    try { compile(candidate); }
+    try { const result=compile(candidate);options?.compiled(result); }
     catch (error) {
       if (error instanceof RelayError && typeof error.details?.field === 'string') {
         const prefix = error.details.field.split('.')[0];
@@ -1869,11 +2074,25 @@ export class Store {
   }
   planProject(projectId: string, request: unknown) {
     const before = this.project(projectId, true); const r = obj(request, 'project operation');
-    fields(r, ['operation','workspace','display_name','backup_id'], ['operation'], 'project operation');
-    member(r.operation, ['rename','rebind','unregister','reregister','rollback'], 'operation');
-    const expectedFields: Record<string,string[]> = { rename:['operation','display_name'], rebind:['operation','workspace'], unregister:['operation'], reregister:['operation'], rollback:['operation','backup_id'] };
+    fields(r, ['operation','workspace','display_name','backup_id','workspace_alias'], ['operation'], 'project operation');
+    member(r.operation, ['rename','rebind','unregister','reregister','rollback','trust_workspace','untrust_workspace'], 'operation');
+    const expectedFields: Record<string,string[]> = { trust_workspace:['operation','workspace_alias','workspace'],untrust_workspace:['operation','workspace_alias'],rename:['operation','display_name'], rebind:['operation','workspace'], unregister:['operation'], reregister:['operation'], rollback:['operation','backup_id'] };
     fields(r, expectedFields[r.operation as string], expectedFields[r.operation as string], 'project operation');
     let after: Project = { ...before };
+    if(r.operation==='trust_workspace'||r.operation==='untrust_workspace'){
+      const alias=validId(r.workspace_alias,'workspace_alias');
+      const entries=before.evidence_workspaces??[];
+      const old=entries.find(w=>w.alias.toLowerCase()===alias.toLowerCase());
+      if(r.operation==='trust_workspace'){
+        const workspace=safePath(str(r.workspace,'workspace',4000));
+        if(old||entries.length>=32||!fs.statSync(workspace).isDirectory()) fail('INVALID_WORKSPACE','Use a new alias and an existing directory.');
+        after.evidence_workspaces=[...entries,{alias,workspace,id:hash([before.id,before.binding_revision??null,alias,workspace])}];
+      }else{
+        if(!old||old.alias!==alias)fail('UNTRUSTED_WORKSPACE','Unknown alias.');
+        after.evidence_workspaces=entries.filter(w=>w.alias!==alias);
+        if(!after.evidence_workspaces.length)delete after.evidence_workspaces;
+      }
+    }
     if (r.operation === 'rename') after.display_name = str(r.display_name, 'display_name', 500);
     if (r.operation === 'rebind') after.workspace = safePath(str(r.workspace, 'workspace', 4000));
     if (r.operation === 'unregister') after.registered = false;
@@ -1887,6 +2106,12 @@ export class Store {
     if ((r.operation === 'rebind' || r.operation === 'reregister' || r.operation === 'rollback') && (!fs.existsSync(after.workspace) || !fs.statSync(safePath(after.workspace)).isDirectory())) fail('INVALID_WORKSPACE', 'Target workspace must be an existing directory.');
     if (within(after.workspace, this.root) || within(this.root, after.workspace)) fail('STORE_OVERLAPS_WORKSPACE', 'Workspace must remain separate from Memory storage.');
     const registry = this.list(true);
+    const otherRoots=registry.filter(p=>p.id!==projectId).flatMap(p=>[p.workspace,...(p.evidence_workspaces??[]).map(w=>w.workspace)]);
+    for(const w of after.evidence_workspaces??[]){
+      const roots=[this.root,after.workspace,...otherRoots,...(after.evidence_workspaces??[]).filter(v=>v!==w).map(v=>v.workspace)];
+      if(roots.some(r=>within(r,w.workspace)||within(w.workspace,r)))fail('INVALID_WORKSPACE','Evidence roots must not overlap projects, Memory or one another.');
+    }
+    if(registry.some(p=>p.id!==projectId&&p.evidence_workspaces?.some(w=>within(w.workspace,after.workspace)||within(after.workspace,w.workspace))))fail('INVALID_WORKSPACE','Workspace overlaps an evidence root.');
     if (after.registered !== false && registry.some(p => p.id !== projectId && p.registered !== false && sameWorkspace(p.workspace, after.workspace))) fail('PROJECT_ALREADY_BOUND', 'Target workspace is registered to another ID.');
     const revision = this.current(projectId); let checked = 0; const missing: string[] = [];
     if (revision && after.workspace !== before.workspace) {
@@ -1908,6 +2133,11 @@ export class Store {
       if (plan.plan_id !== r.plan_id) fail('STALE_PLAN', 'Registry, binding or Memory changed since preview; run project-plan again.');
       if (canonical(plan.before) === canonical(plan.after)) return {project:plan.before, changed:false, backup_id:null};
       const token = randomUUID(); const after = {...plan.after, binding_revision:token}; const backupId = `binding-${token}`;
+      if(plan.operation!=='rollback'){
+        const moved=plan.before.workspace!==after.workspace||plan.operation==='reregister';
+        after.primary_id=moved?token:primaryId(plan.before);
+        if(moved)after.legacy_origin_unknown=true;
+      }
       const dir = this.projectDir(projectId); const backupDir = safePath(path.join(dir, 'backups')); fs.mkdirSync(backupDir, {recursive:true});
       writeJSON(path.join(backupDir, `${backupId}.json`), envelope({kind:'binding', project_id:projectId, before:plan.before, after, authorization:r.authorization, memory_revision:plan.memory_revision})); flushDir(backupDir);
       this.beforeCommit?.(); this.atomicJSON(path.join(dir, 'binding.json'), after);
@@ -1992,3 +2222,33 @@ export class Store {
   }
 }
 
+
+function baselineOwner(e:Event){
+  return e.type==='put_task'?e.task:e.type==='put_knowledge'?e.knowledge:e.type==='put_scoped_decision'?e.decision:undefined;
+}
+function previousBaselines(history:Event[],id:unknown){
+  const event=history.findLast(e=>baselineOwner(e)?.id===id);
+  return event?baselineOwner(event)?.code_refs??[]:[];
+}
+
+// Check new observations, never reinterpret a carried-forward historical observation
+// as a fresh capture. This also covers older prepare/append requests without a token.
+function validateNewBaselines(project:Project,history:Event[],events:Event[],guard?:HandoffGuard){
+  const checked=new Set<string>();
+  for(const e of events){
+    const owner=baselineOwner(e);
+    if(!owner?.code_refs.length)continue;
+    const prior=new Set(previousBaselines(history,owner.id).map(b=>canonical(b)));
+    for(const b of owner.code_refs){
+      const key=canonical(b);
+      if(prior.has(key)||checked.has(key)||!b.workspace_id)continue;
+      if(route(project,b.workspace_alias).id!==b.workspace_id)fail('STALE_BINDING','Evidence workspace identity differs.');
+      if(checkBaseline(project.workspace,b,project).status!=='unchanged')fail('BASELINE_CHANGED','A captured file has changed.');
+      checked.add(key);
+    }
+  }
+  if(guard)for(const b of guard.baselines){
+    if(!checked.has(canonical(b))&&checkBaseline(project.workspace,b,project).status!=='unchanged')
+      fail('BASELINE_CHANGED','A captured file has changed.');
+  }
+}

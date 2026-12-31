@@ -1,6 +1,6 @@
 # GameplayRelay 便携版 · CLI + Skill
 
-本包是 **GameplayRelay 0.6.0 · Windows x64**（内置 Node.js 24 原生 `node:sqlite` 内容寻址单文件存储）。玩法级 CR 状态配置及筛选见 [CR 状态参考](references/cr-status.md)。
+本包是 **GameplayRelay 1.0.0 · Windows x64**（内置 Node.js 24 原生 `node:sqlite` 内容寻址单文件存储）。交接、预演、分层恢复及维护策略见 [交接命令](references/handoff.md)。玩法级 CR 状态配置及筛选见 [CR 状态参考](references/cr-status.md)。
 
 这个目录是完整的 **Windows x64** 产品包。已经包含 Node.js、编译后的 CLI、PowerShell/CMD 启动器和配套 Skill；目标电脑不需要安装 Node、npm、Python、TypeScript 或下载依赖。
 

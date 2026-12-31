@@ -1,0 +1,150 @@
+// Run with Node >=24 after build. Both executables must be local GameplayRelay builds.
+import {mkdtempSync,mkdirSync,rmSync,writeFileSync,statSync,readdirSync,readFileSync,existsSync} from 'node:fs';
+import {createInterface} from 'node:readline/promises';
+import {tmpdir} from 'node:os';
+import {resolve,join} from 'node:path';
+import {spawnSync,spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import assert from 'node:assert/strict';
+import {seed,id,source_ref,authorization,capture,scope} from '../tests/handoff-fixture.ts';
+const current=fileURLToPath(new URL('../dist/cli.js',import.meta.url));
+const baseline=process.env.RELAY_BASELINE_CLI;
+const size=x=>Buffer.byteLength(JSON.stringify(x));
+const tree=dir=>readdirSync(dir,{withFileTypes:true}).reduce((sum,f)=>sum+(f.isDirectory()?tree(join(dir,f.name)):statSync(join(dir,f.name)).size),0);
+const once=(cli,args)=>{
+ const p=spawnSync(process.execPath,[cli,...args],{encoding:'utf8'});
+ assert.equal(p.status,0,p.stdout+p.stderr);return JSON.parse(p.stdout);
+};
+export function setup(root,cli,regular){
+ const mem=join(root,'memory'),work=join(root,'work'),g=['--store',mem,'--project',id];
+ mkdirSync(work,{recursive:true});
+ once(cli,['register',...g,'--workspace',work]);
+ const file=join(root,'seed.json');
+ writeFileSync(file,JSON.stringify(seed(regular?128:0,0,regular)));
+ once(cli,['append',...g,'--input',file]);
+ rmSync(file);
+ return {g,mem};
+}
+export function handoffInput(regular,context,oldTask){
+ const state={id:'probe-b',requirement_id:'rib-0',fact:'Edge closed',observed_at:'2025-02-01T00:00:00Z',verification_status:'implemented_unverified',verification:[]};
+ const status={type:'set_cr_status',requirement_version_id:'rib-0',status_id:'implemented',reason:'Edge closed'};
+ const question={id:'check-dye',...scope,requirement_key:'rib-1',requirement_version_id:'rib-1',text:'Which pigment?',blocks_actions:[]};
+ const next_action='Measure the shade';
+ const review='TEST ONLY reviewed';
+ if(oldTask){
+   return {request_id:'batch-b',authorization,base_revision:context.revision,changes:[
+     {type:'record_state',source_ref,state:{...state,...scope,source_ref}},
+     ...(regular?[{...status,source_ref},{type:'record_question',source_ref,question:{...question,source_ref}}]:[]),
+     {type:'put_task',source_ref,expected_version:oldTask.version,task:{...oldTask.data,next_action,capture:capture(regular?['states','questions','cr_statuses']:['states'])}}
+   ]};
+ }
+ const {verification,...new_state}=state;
+ const {type,...set_status}=status;
+ const {feature_id,module_id,requirement_key,...new_question}=question;
+ return {authorization,context_token:context.context_token,source_ref:'same_message',review,new_state,
+   ...(regular?{set_status,new_question}:{}),checkpoint:{next_action}};
+}
+async function trial(regular,modern,interactive=false){
+ const root=mkdtempSync(join(tmpdir(),'m1-bench-')),cli=modern?current:baseline;
+ try{
+   const {g,mem}=setup(root,cli,regular),before=tree(mem),out=join(root,'append.json');
+   const dir=join(mem,'projects',id);
+   let calls=0,input_bytes=0,output_bytes=0,cli_ms=0,peak_sampled_temp=0,internal_bytes=0,argument_bytes=0;
+   const sample=()=>{
+     let sum=0;
+     for(const f of readdirSync(dir))if(!['CURRENT','binding.json','memory.db'].includes(f))sum+=statSync(join(dir,f),{throwIfNoEntry:false})?.size??0;
+     for(const f of ['append.json','input.json'])sum+=statSync(join(root,f),{throwIfNoEntry:false})?.size??0;
+     peak_sampled_temp=Math.max(sum,peak_sampled_temp);
+   };
+   const launch=async(cmd,options=[],input)=>{
+     const args=[cmd,...options,...g];
+     if(input!==undefined){
+       input_bytes+=size(input);
+       const file=join(root,'input.json');writeFileSync(file,JSON.stringify(input));args.push('--input',file);
+     }
+     argument_bytes+=Buffer.byteLength(args.join(' ').replaceAll(root,'<root>'));
+     const start=performance.now();calls++;
+     const text=await new Promise((resolve,reject)=>{
+       const child=spawn(process.execPath,[cli,...args]);let body='',errors='';
+       const timer=setInterval(sample,2);
+       child.stdout.setEncoding('utf8');child.stdout.on('data',data=>body+=data);
+       child.stderr.on('data',data=>errors+=data);child.on('error',reject);
+       child.on('close',code=>{clearInterval(timer);code?reject(Error(errors+body)):resolve(body);});
+     });
+     cli_ms+=performance.now()-start;output_bytes+=Buffer.byteLength(text);sample();
+     return JSON.parse(text);
+   };
+   // In interactive mode the host writes a fresh prepare body after seeing
+   // live context. Do not use the automated request generator in this path.
+   const receive=async context=>{
+     const prompt=JSON.stringify({regular,modern,...context});
+     if(!interactive)return;
+     const reader=createInterface({input:process.stdin,output:process.stdout,terminal:false});
+     try{return JSON.parse(await reader.question(prompt+'\n'));}
+     finally{reader.close();}
+   };
+   const start=performance.now();
+   await launch('ensure-ready',['--cr-statuses']);
+   let input;
+   if(modern){
+     const context=await launch('handoff',['context']);
+     input=interactive?await receive({context_token:context.context_token,task:context.task.id,
+        requirements:context.requirements.map(r=>r.version_id),status:context.status}):handoffInput(regular,context);
+   }else{
+     const context=await launch('resume');
+     const records=await launch('records',[],{ids:['lamp']});
+     await launch('overview',['--feature','shade','--status-mode','definitions']);
+     await launch('overview',['--feature','shade','--status-mode','all']);
+     await launch('questions',[],{...scope,status:'attention'});
+     input=interactive?await receive({revision:context.revision,task:records.items[0].data,version:records.items[0].version,
+        status:context.status}):handoffInput(regular,context,records.items[0]);
+   }
+   const pre=await launch('prepare',[...(modern?['--preview-resume']:[]),'--out',out],input);
+   internal_bytes=statSync(out).size;
+   const committed=await launch('append',[...(modern?['--verify']:[]),'--input',out]);
+   if(modern){
+     assert.equal(pre.preview.status,'ready');assert.equal(committed.verification.status,'passed');
+     assert.equal(committed.committed_revision,pre.candidate_revision);
+   }else{
+     const check=await launch('records',[],{ids:['lamp','probe-b',...(regular?['check-dye']:[])]});
+     assert.equal(check.revision,committed.revision);assert.deepEqual(check.missing,[]);
+     if(regular)assert.equal((await launch('overview',['--requirement-key','rib-0'])).revision,committed.revision);
+     assert.equal((await launch('resume')).status,'ready');
+   }
+   const elapsed_ms=performance.now()-start;
+   // Outside the timing window compare exact emitted business records, independent of generated event metadata.
+   const payload=JSON.parse(readFileSync(out)).events.map(({id,recorded_at,...event})=>event);
+   return {calls,input_bytes,argument_bytes,output_bytes,internal_bytes,cli_ms,elapsed_ms,peak_sampled_temp,added_bytes:tree(mem)-before,payload};
+ }finally{rmSync(root,{recursive:true,force:true});}
+}
+function quantile(a,p){const s=[...a].sort((a,b)=>a-b);return Math.round(s[Math.ceil(s.length*p)-1]*100)/100;}
+function summarize(rows){
+ return Object.fromEntries(Object.keys(rows[0]).filter(k=>k!=='payload').map(k=>[k,{p50:quantile(rows.map(r=>r[k]),.5),p95:quantile(rows.map(r=>r[k]),.95),max:quantile(rows.map(r=>r[k]),1)}]));
+}
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+ assert.ok(baseline&&existsSync(baseline),'Specify RELAY_BASELINE_CLI pointing to d5c405a/dist/cli.js.');
+ assert.equal(once(baseline,['--version']).version,'0.6.1');
+ if(process.argv[2]==='--host'){
+   const [scenario,build]=process.argv.slice(3);
+   assert.ok(['S','R'].includes(scenario)&&['0.6.1','M1'].includes(build));
+   const {payload,...stats}=await trial(scenario==='R',build==='M1',true);
+   const {createHash}=await import('node:crypto');
+   console.log(JSON.stringify({scenario,build,...stats,payload_sha256:createHash('sha256').update(JSON.stringify(payload)).digest('hex')}));
+ }else{
+   const runs=Number(process.argv[2]??20);
+   assert.ok(Number.isSafeInteger(runs)&&runs>0);
+   for(const regular of [false,true]){
+     const old=[],next=[];
+     for(let i=0;i<runs;i++){
+       for(const modern of i%2?[true,false]:[false,true])(modern?next:old).push(await trial(regular,modern));
+       assert.deepEqual(old[i].payload,next[i].payload);
+     }
+     const a=summarize(old),b=summarize(next);
+     const pct=k=>Math.round((1-b[k].p50/a[k].p50)*1000)/10;
+     const reference_ms=regular?60000:20000;
+     assert.equal(b.calls.max,4);
+     const over=rows=>rows.filter(r=>r.elapsed_ms>reference_ms).length;
+     console.log(JSON.stringify({scenario:regular?'R':'S',runs,reference_ms,over:[over(old),over(next)],first_cli_ms:[old[0].cli_ms,next[0].cli_ms],baseline:a,m1:b,input_drop_pct:pct('input_bytes'),cli_drop_pct:pct('cli_ms')}));
+   }
+ }
+}

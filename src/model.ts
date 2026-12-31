@@ -41,7 +41,7 @@ export type Stream = { schema_version: '0.1' | '0.2' | '0.3'; projection_version
 export type Authorization = { action: 'write_memory'; project_id: string; user_text: string; source_ref: SourceRef };
 export type WriteRequest = { base_revision: string | null; authorization: Authorization; stream: Stream };
 export type AppendRequest = { request_id: string; base_revision: string | null; authorization: Authorization; events: Event[] };
-export type Project = { id: string; workspace: string; display_name?: string; registered?: boolean; binding_revision?: string };
+export type Project = { id: string; workspace: string; display_name?: string; registered?: boolean; binding_revision?: string; primary_id?: string; legacy_origin_unknown?: boolean; evidence_workspaces?: {alias:string;id:string;workspace:string}[] };
 export type HistoryReference = { id: string; type: string; lifecycle: string; source_ref: SourceRef; replaced_by?: string };
 export type ModuleMemory = {
   lifecycle?: LifecycleView; questions?: QuestionSummary[];

@@ -114,38 +114,7 @@ export function resume(inputValue, ctx) {
     if (!taskRow || taskRow.kind !== 'task' || taskRow.lifecycle !== 'active' || taskRow.status === 'completed')
         throw new RelayError('INVALID_TASK', 'Choose an existing unfinished task.');
     const record = ctx.read(taskId), task = record.data;
-    const required = new Set([taskId, ...task.record_refs.map(r => r.id)]), gaps = [];
-    const gap = (code, message, blocking = true) => gaps.push({ code, message, blocking });
-    const current = new Map(ctx.manifest.active_requirements.map(r => [r.requirement_key ?? r.id, r]));
-    const keys = new Set(task.requirement_refs.map(r => r.key));
-    const applies = (r) => scopesOverlap(task.scopes, r.scopes) && (!r.requirement_refs.length || r.requirement_refs.some(ref => keys.has(ref.key)));
-    for (const ref of task.requirement_refs) {
-        const r = current.get(ref.key);
-        if (r)
-            required.add(r.id);
-        if (r?.id !== ref.version_id)
-            gap('requirement_changed', `${ref.key}: checkpoint ${ref.version_id}, current ${r?.id ?? 'missing'}; review before acting.`);
-    }
-    for (const row of ctx.index.rows) {
-        if (!applies(row))
-            continue;
-        if ((row.kind === 'decision' && row.lifecycle === 'active') || (row.kind === 'scoped_decision' && row.lifecycle === 'active' && row.status === 'accepted'))
-            required.add(row.id);
-        if (row.kind === 'state' && row.lifecycle === 'active' && row.requirement_refs.some(ref => current.get(ref.key)?.id === ref.version_id && keys.has(ref.key)))
-            required.add(row.id);
-        if (row.kind === 'question' && (row.lifecycle === 'open' || row.version_changed))
-            required.add(row.id);
-    }
-    for (const ref of task.record_refs) {
-        const row = ctx.index.rows.find(r => r.id === ref.id);
-        if (!row || row.version !== ref.version || !['active', 'open', 'resolved', 'dismissed'].includes(row.lifecycle))
-            gap('record_changed', `${ref.id}: checkpoint v${ref.version}, current ${row ? `v${row.version} ${row.lifecycle}` : 'missing'}; revalidate the association.`);
-        if (row?.replaced_by)
-            required.add(row.replaced_by);
-    }
-    for (const [category, review] of Object.entries(task.capture))
-        if (review.status === 'incomplete')
-            gap('capture_incomplete', `${category}: ${review.reason}`, category !== 'cr_statuses');
+    const { required, gaps, gap, current } = requiredForTask(ctx, taskId, task);
     const loaded = [];
     // Avoid unbounded body reads. Report incomplete explicitly instead of silently dropping dependencies.
     if (required.size > 100)
@@ -170,7 +139,7 @@ export function resume(inputValue, ctx) {
             const key = JSON.stringify(baseline);
             let checked = seenBaselines.get(key);
             if (!checked) {
-                checked = checkBaseline(ctx.workspace, baseline);
+                checked = checkBaseline(ctx.workspace, baseline, ctx.project);
                 seenBaselines.set(key, checked);
             }
             baselineResults.push({ record_id: r.id, baseline: checked });
@@ -253,5 +222,40 @@ export function resume(inputValue, ctx) {
     if (bytes(result) > budget)
         throw new RelayError('BUDGET_TOO_SMALL', 'Budget cannot fit final context metadata.');
     return result;
+}
+export function requiredForTask(ctx, taskId, task) {
+    const required = new Set([taskId, ...task.record_refs.map(r => r.id)]), gaps = [];
+    const gap = (code, message, blocking = true) => gaps.push({ code, message, blocking });
+    const current = new Map(ctx.manifest.active_requirements.map(r => [r.requirement_key ?? r.id, r]));
+    const keys = new Set(task.requirement_refs.map(r => r.key));
+    const applies = (r) => scopesOverlap(task.scopes, r.scopes) && (!r.requirement_refs.length || r.requirement_refs.some(ref => keys.has(ref.key)));
+    for (const ref of task.requirement_refs) {
+        const r = current.get(ref.key);
+        if (r)
+            required.add(r.id);
+        if (r?.id !== ref.version_id)
+            gap('requirement_changed', `${ref.key}: checkpoint ${ref.version_id}, current ${r?.id ?? 'missing'}; review before acting.`);
+    }
+    for (const row of ctx.index.rows) {
+        if (!applies(row))
+            continue;
+        if ((row.kind === 'decision' && row.lifecycle === 'active') || (row.kind === 'scoped_decision' && row.lifecycle === 'active' && row.status === 'accepted'))
+            required.add(row.id);
+        if (row.kind === 'state' && row.lifecycle === 'active' && row.requirement_refs.some(ref => current.get(ref.key)?.id === ref.version_id && keys.has(ref.key)))
+            required.add(row.id);
+        if (row.kind === 'question' && (row.lifecycle === 'open' || row.version_changed))
+            required.add(row.id);
+    }
+    for (const ref of task.record_refs) {
+        const row = ctx.index.rows.find(r => r.id === ref.id);
+        if (!row || row.version !== ref.version || !['active', 'open', 'resolved', 'dismissed'].includes(row.lifecycle))
+            gap('record_changed', `${ref.id}: checkpoint v${ref.version}, current ${row ? `v${row.version} ${row.lifecycle}` : 'missing'}; revalidate the association.`);
+        if (row?.replaced_by)
+            required.add(row.replaced_by);
+    }
+    for (const [category, review] of Object.entries(task.capture))
+        if (review.status === 'incomplete')
+            gap('capture_incomplete', `${category}: ${review.reason}`, category !== 'cr_statuses');
+    return { required, gaps, gap, current };
 }
 //# sourceMappingURL=resume.js.map

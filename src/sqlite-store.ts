@@ -1,3 +1,5 @@
+import {batch,resetMaintenance} from './maintenance.ts';
+import type {Policy} from './maintenance.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -1131,7 +1133,8 @@ export class SqliteProjectStore {
     });
   }
 
-  pinnedMemoryReader(includeContinuity = false): {
+  pinnedMemoryReader(includeContinuity = false, handoff = false): {
+    statuses?: Compiled['cr_statuses']; questions?: Compiled['questions']; overview?: Compiled['overview'];
     revision: string;
     manifest: Manifest;
     modulesMap: Record<string, string>;
@@ -1153,7 +1156,12 @@ export class SqliteProjectStore {
         continuity = this.readBlobInDb<ContinuityIndex>(db, derivedMap.continuity, 'continuity');
       }
       const recordsMap = this.readChecksumMapInDb(db, row.records_map_checksum, 'records_map');
-      return { revision, manifest, modulesMap, index, continuity, recordsMap };
+      const extra = handoff ? {
+        statuses:this.readBlobInDb<Compiled['cr_statuses']>(db,derivedMap.cr_statuses,'cr_statuses'),
+        questions:this.readBlobInDb<Compiled['questions']>(db,derivedMap.questions,'questions'),
+        overview:this.readBlobInDb<Compiled['overview']>(db,derivedMap.overview,'overview')
+      } : {};
+      return { revision, manifest, modulesMap, index, continuity, recordsMap,...extra };
     });
 
     const readRecord = (id: string): CurrentRecord => {
@@ -1167,7 +1175,7 @@ export class SqliteProjectStore {
       revision: pinned.revision,
       manifest: pinned.manifest,
       modulesMap: pinned.modulesMap,
-      index: pinned.index,
+      index: pinned.index, statuses:pinned.statuses, questions:pinned.questions, overview:pinned.overview,
       ...(pinned.continuity !== undefined ? { continuity: pinned.continuity } : {}),
       readRecord,
     };
@@ -1228,6 +1236,64 @@ export class SqliteProjectStore {
         fail('CORRUPT_STORE', 'Snapshot checksum mismatch in SQLite backup.');
       }
       return parsed as Record<string, unknown>;
+    });
+  }
+
+  verifyReceipt(revision:string,requestId:string,digest:string,events:Event[],candidate?:CompiledSnapshot){
+    return this.withReadDb(db=>{
+      const receipt=db.prepare('SELECT * FROM audit_log WHERE request_id=? AND committed=1 AND revision=? AND request_digest=?').get(requestId,revision,digest) as AuditRow|undefined;
+      if(!receipt)fail('CORRUPT_STORE','Committed audit receipt missing.');
+      const row=this.getRevisionRowInDb(db,revision);
+      const full=this.hasProjections(row);
+      const delta=this.readBlobInDb<Event[]>(db,row.delta_events_checksum,'delta');
+      if(canonical(delta.slice(-events.length))!==canonical(events)){
+        const {stream}=this.reconstructStreamInDb(db,revision);
+        if(canonical(stream.events.slice(-events.length))!==canonical(events))fail('CORRUPT_STORE','Receipt events differ.');
+      }
+      const ids=new Set<string>(), eventIds=new Set(events.map(e=>e.id));
+      for(const e of events){
+        for(const [key,value] of Object.entries(e)){
+          if(['requirement','state','knowledge','question','pointer','decision','task','relation'].includes(key)&&value?.id)ids.add(value.id);
+          if(['requirement_version_id','question_id','supersedes','replaces','pointer_id','record_id','task_id','requirement_id'].includes(key)&&typeof value==='string')ids.add(value);
+        }
+      }
+      if(!full){
+        const {stream}=this.reconstructStreamInDb(db,revision);
+        this.compileFn(stream);
+        return {status:'passed',mode:'reconstructed',events:events.length,targets:ids.size};
+      }
+      const records=this.readChecksumMapInDb(db,row.records_map_checksum,'records_map');
+      const history=this.readChecksumMapInDb(db,row.history_map_checksum,'history_map');
+      const indexes=this.parseChecksumMap(row.derived_map_json,'derived indexes');
+      const statuses=this.readBlobInDb<NonNullable<Compiled['cr_statuses']>>(db,indexes.cr_statuses,'cr_statuses');
+      const continuity=this.readBlobInDb<ContinuityIndex>(db,indexes.continuity,'continuity');
+      const expected=candidate??this.compileFn(this.reconstructStreamInDb(db,revision).stream);
+      if(canonical(continuity)!==canonical(expected.compiled.continuity)||canonical(statuses)!==canonical(expected.compiled.cr_statuses))
+        fail('CORRUPT_STORE','Task or status projection differs from submitted events.');
+      const current=new Map(expected.compiled.current_records?.map(record=>[record.id,record]));
+      const touched=new Set<string>();
+      for(const id of ids){
+        if(!!history[id]!==expected.history.has(id)||!!records[id]!==current.has(id))
+          fail('CORRUPT_STORE','Target index entry differs from submitted events.');
+        if(history[id]){
+          const versions=this.readBlobInDb<SqliteHistoryVersion[]>(db,history[id],'history');
+          if(canonical(versions)!==canonical(expected.history.get(id)))fail('CORRUPT_STORE','History readback differs.');
+          for(const h of versions)if(eventIds.has(h.event_id))touched.add(h.event_id);
+        }
+        if(records[id]){
+          const record=this.readBlobInDb<CurrentRecord>(db,records[id],'record');
+          if(record.id!==id||canonical(record)!==canonical(current.get(id)))fail('CORRUPT_STORE','Readback content differs.');
+        }
+      }
+      for(const e of events){
+        if(['put_task','put_knowledge','put_scoped_decision','record_state','record_question','transition_question','set_cr_status'].includes(e.type)&&!touched.has(e.id))
+          fail('CORRUPT_STORE','Expected history entry missing.');
+      }
+      const selected=events.findLast(e=>e.type==='select_task');
+      if(selected?.type==='select_task'&&selected===events.at(-1)&&continuity.active_task_id!==selected.task_id)
+        fail('CORRUPT_STORE','Task selection differs.');
+      if(statuses.project_id!==this.projectId||continuity.project_id!==this.projectId)fail('CORRUPT_STORE','Projection project differs.');
+      return {status:'passed',mode:'pinned',events:events.length,targets:ids.size};
     });
   }
 
@@ -1329,7 +1395,15 @@ export class SqliteProjectStore {
         db.prepare('INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)').run('current_revision', newRevision);
 
         params.beforeCommit?.();
-        db.exec('COMMIT;');
+        try{db.exec('COMMIT;');}
+        catch(error){
+          // A transaction still open can be rolled back. Otherwise a lost
+          // response must be resolved using the original idempotency receipt.
+          if(!params.incremental||db.isTransaction)throw error;
+          fail('COMMIT_UNKNOWN','Retry only the original request.',{
+            phase:'commit',commit_state:'unknown',request_id:params.requestId,retry:'same_request_only'
+          });
+        }
         committedTx = true;
         return { revision: newRevision, changed: true };
       } finally {
@@ -1404,6 +1478,26 @@ export class SqliteProjectStore {
     });
   }
 
+  maintain(p:Policy){
+    const start=performance.now();
+    return this.withWriteDb(db=>batch(db,p,start,(id,indexing)=>{
+      const row=this.getRevisionRowInDb(db,id),refs=new Set<string>();
+      // A checksum used both as stream and view must survive view retirement.
+      const stream=new Set([row.delta_events_checksum,...(row.base_events_checksum?[row.base_events_checksum]:[])]);
+      if(this.hasProjections(row)){
+        for(const key of [row.manifest_checksum,row.records_map_checksum,row.history_map_checksum,
+          ...Object.values(this.parseChecksumMap(row.derived_map_json,'derived')),
+          ...Object.values(this.parseChecksumMap(row.modules_map_json,'modules')),
+          ...Object.values(this.readChecksumMapInDb(db,row.records_map_checksum,'records_map')),
+          ...Object.values(this.readChecksumMapInDb(db,row.history_map_checksum,'history_map'))]){
+          if(!stream.has(key))refs.add(key);
+        }
+      }
+      if(indexing)for(const key of stream)refs.add(key);
+      return refs;
+    },id=>{this.reconstructStreamRawInDb(db,id);}));
+  }
+
   inspectCompaction(pruneLegacyLayout: boolean): {
     currentRevision: string;
     pinnedRevisions: string[];
@@ -1417,7 +1511,7 @@ export class SqliteProjectStore {
     removableLegacyRevisionDirs: string[];
     removableLegacyAuditFiles: string[];
     estimatedLegacyBytes: number;
-    dbBytesBefore: number;
+    dbBytesBefore: number; logicalBytes:number; newBaselineBytes:number; freeBytes:number;
   } {
     const dbFile = this.dbPath;
     const dbBytesBefore = fs.statSync(dbFile).size;
@@ -1459,6 +1553,9 @@ export class SqliteProjectStore {
         }
       }
 
+      for(const x of db.prepare('SELECT DISTINCT base_revision AS id FROM audit_log WHERE base_revision IS NOT NULL').all()){
+        if(revSet.has(String(x.id))&&!fullPinned.has(String(x.id)))streamPinned.add(String(x.id));
+      }
       const allPinned = new Set<string>([...fullPinned, ...streamPinned]);
       const prunableProjectionRevisions = allRevisions
         .filter(r => streamPinned.has(r.revision) && r.manifest_checksum !== '')
@@ -1469,12 +1566,14 @@ export class SqliteProjectStore {
       // - fullPinned retain full projections + stream blobs
       // - streamPinned retain stream blobs only (reconstructible on demand)
       const referencedBlobs = new Set<string>();
+      const newBases=new Map<string,number>();
       const inspectMemo = new Map<string, string>();
       for (const rev of allPinned) {
         const { row, eventsInnerJson } = this.reconstructStreamRawInDb(db, rev, inspectMemo);
         if (row.parent_revision !== null && !allPinned.has(row.parent_revision)) {
           const fullEventsJson = `[${eventsInnerJson}]`;
-          referencedBlobs.add(createHash('sha256').update(fullEventsJson, 'utf8').digest('hex'));
+          const base=createHash('sha256').update(fullEventsJson,'utf8').digest('hex');
+          referencedBlobs.add(base);newBases.set(base,Buffer.byteLength(fullEventsJson));
           referencedBlobs.add(row.delta_events_checksum);
         } else {
           if (row.base_events_checksum) referencedBlobs.add(row.base_events_checksum);
@@ -1496,8 +1595,14 @@ export class SqliteProjectStore {
         }
       }
 
-      const allBlobs = db.prepare('SELECT checksum FROM blobs').all() as { checksum: string }[];
-      const unreferencedBlobCount = allBlobs.filter(b => !referencedBlobs.has(b.checksum)).length;
+      const allBlobs = db.prepare('SELECT checksum,length(CAST(payload_json AS BLOB)) AS size FROM blobs').all() as { checksum: string;size:number }[];
+      let logicalBytes=0,unreferencedBlobCount=0;
+      for(const b of allBlobs){
+        newBases.delete(b.checksum);
+        if(!referencedBlobs.has(b.checksum)){logicalBytes+=b.size;unreferencedBlobCount++;}
+      }
+      const newBaselineBytes=[...newBases.values()].reduce((a,b)=>a+b,0);
+      const freeBytes=Number(db.prepare('PRAGMA page_size').get()!.page_size)*Number(db.prepare('PRAGMA freelist_count').get()!.freelist_count);
       const removableDbRevisions = allRevisions.map(r => r.revision).filter(r => !allPinned.has(r)).sort();
 
       return {
@@ -1507,7 +1612,7 @@ export class SqliteProjectStore {
         streamOnlyPinnedRevisions: [...streamPinned].sort(),
         prunableProjectionRevisions,
         removableDbRevisions,
-        unreferencedBlobCount,
+        unreferencedBlobCount,logicalBytes,newBaselineBytes,freeBytes,
         legacyRollbackWindowOpen,
         protectedLegacyRevision,
       };
@@ -1563,7 +1668,9 @@ export class SqliteProjectStore {
     };
   }
 
-  executeCompaction(pruneLegacyLayout: boolean, beforeCommit?: () => void): {
+  executeCompaction(pruneLegacyLayout: boolean, beforeCommit?: () => void,noVacuum=false): {
+    logical_reclaimable_bytes:number;new_baseline_bytes:number;net_logical_reclaimable_bytes:number;
+    actual_db_shrink_bytes:number; db_bytes_after:number;vacuumed:boolean;freelist_bytes_after:number;removed_projection_count:number;
     revision: string;
     removed_db_revisions: number;
     removed_blobs: number;
@@ -1586,11 +1693,12 @@ export class SqliteProjectStore {
       }
     });
 
-    let removedBlobs = 0;
+    let removedBlobs = 0,vacuumed=false,freeAfter=0;
     this.withWriteDb(db => {
       db.exec('BEGIN IMMEDIATE;');
       let committedTx = false;
       try {
+        db.exec(resetMaintenance);
         const pinnedSet = new Set(info.pinnedRevisions);
         const detachMemo = new Map<string, string>();
         const insBlob = db.prepare('INSERT OR IGNORE INTO blobs (checksum, payload_json) VALUES (?, ?)');
@@ -1661,9 +1769,11 @@ export class SqliteProjectStore {
           try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
         }
       }
-      if (removedBlobs > 0 || info.removableDbRevisions.length > 0 || info.prunableProjectionRevisions.length > 0) {
-        db.exec('VACUUM;');
+      if (!noVacuum&&(info.freeBytes||removedBlobs || info.removableDbRevisions.length || info.prunableProjectionRevisions.length)) {
+        try{db.exec('VACUUM;');vacuumed=true;}
+        catch{fail('VACUUM_FAILED','Logical compact committed. Replan before retrying VACUUM.',{phase:'vacuum',commit_state:'committed'});}
       }
+      freeAfter=Number(db.prepare('PRAGMA page_size').get()!.page_size)*Number(db.prepare('PRAGMA freelist_count').get()!.freelist_count);
     });
 
     // Post-verify every pinned revision (full views for active/backups + exact canonical stream hashes for all historical revisions)
@@ -1702,6 +1812,10 @@ export class SqliteProjectStore {
 
     return {
       revision: info.currentRevision,
+      logical_reclaimable_bytes:info.logicalBytes,new_baseline_bytes:info.newBaselineBytes,
+      net_logical_reclaimable_bytes:info.logicalBytes-info.newBaselineBytes,
+      actual_db_shrink_bytes:info.dbBytesBefore-dbBytesAfter,db_bytes_after:dbBytesAfter,vacuumed,freelist_bytes_after:freeAfter,
+      removed_projection_count:info.prunableProjectionRevisions.length,
       removed_db_revisions: info.removableDbRevisions.length,
       removed_blobs: removedBlobs,
       removed_legacy_revisions: info.removableLegacyRevisionDirs.length,

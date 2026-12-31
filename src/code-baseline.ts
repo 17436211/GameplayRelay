@@ -1,6 +1,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {createHash} from 'node:crypto';
+import type {Project} from './model.ts';
+import {RelayError} from './model.ts';
+import {hash} from './data.ts';
 import {validatePath} from './continuity.ts';
 import type {CodeBaseline} from './continuity-model.ts';
 
@@ -20,7 +23,23 @@ export function fileHash(workspace:string,relative:string):string {
     return createHash('sha256').update(data).digest('hex');
   }finally{fs.closeSync(fd);}
 }
-export function checkBaseline(workspace:string,baseline:CodeBaseline){
+export function primaryId(project:Project) {
+  return project.primary_id ?? hash([project.id,project.workspace]);
+}
+export function route(project:Project, alias?:string) {
+  if(alias===undefined)return {workspace:project.workspace,id:primaryId(project)};
+  const entry=project.evidence_workspaces?.find(w=>w.alias===alias);
+  if(!entry)throw new RelayError('UNTRUSTED_WORKSPACE','Register the evidence workspace before using this alias.');
+  return entry;
+}
+export function checkBaseline(workspace:string,baseline:CodeBaseline,project?:Project){
+  if(project){
+    const entry=baseline.workspace_alias===undefined?route(project):project.evidence_workspaces?.find(x=>x.alias===baseline.workspace_alias);
+    if(!entry || (baseline.workspace_id!==undefined ? baseline.workspace_id!==entry.id :
+       baseline.workspace_alias!==undefined||project.legacy_origin_unknown===true))
+      return {...baseline,status:'origin_unknown',current_sha256:null};
+    workspace=entry.workspace;
+  }
   if(baseline.sha256===null)return {...baseline,status:'unknown',current_sha256:null};
   try{const current=fileHash(workspace,baseline.path);return {...baseline,status:current===baseline.sha256?'unchanged':'changed',current_sha256:current};}
   catch{return {...baseline,status:'unavailable',current_sha256:null};}

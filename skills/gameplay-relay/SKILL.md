@@ -22,7 +22,15 @@ description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前任�
 
 命令与 JSON 输入见 [references/cli.md](references/cli.md)。仅在需要输入格式或写入/历史流程时读取该参考。
 
-## 跨会话接续与完整更新（v0.4）
+## 1.0 交接与恢复
+
+已初始化的 SQLite 项目常规更新优先按 [交接参考](references/handoff.md) 使用 `ensure-ready --cr-statuses` → `handoff context` → `prepare --preview-resume --out` → `append --verify`。仅预演时省略 --out。当前任务、相关版本、状态集和问题齐全时直接填写差异。依据实际核对结果选择 review 或 capture_groups，不能假定未查事项已核实。新来源、观察、验证与缺口必须保留。即使只有一个候选也不能自动替换 State。
+
+scope 可省略。context_token 只校验前置条件，必须另有明确写入授权。过期后重取上下文并审阅。只在获准登记的辅助目录使用 workspace_alias 采集证据。发现 code_origin_unknown 需重新核实归属。切勿以最近目录替补。已提交但回读失败或结果未知时，保留原文件并原样重试。维护失败单列，禁止因维护失败重写业务。
+
+恢复大任务优先用 `resume --layered`，按 continuation 连续读取。末页 ready_for_requested_action 为真后仍须核对用户授权。若未就绪，先报告阻塞和缺口。完成交接和通过业务验收分别说明。
+
+## 兼容流程与完整更新
 
 先执行 ensure-ready。用户说“继续”“上次做到哪”或交接后恢复时，先 `resume`，不要从 overview 猜当前任务。恢复包包含任务目标、上一步、下一步、已确认决定及理由、关联知识正文、未决问题和代码基线变化。无当前任务时先说明无进行中任务；`resume.recent_completed` 是最近已完成交接，按其 detail_query 用 records 补正文，不能自动重开或选中它。另有未完成任务时用 `tasks` 给出短选项；明确指向已有任务时可用 resume.task_id 只读恢复。切换持久当前任务用 select_task，不能让普通 State 或另一个任务的更新覆盖它。
 
@@ -32,13 +40,13 @@ description: 使用本地 GameplayRelay CLI 为 Gameplay 开发恢复当前任�
 
 用户说「更新 Relay」「记录 Relay 记忆」且已有本项目授权时，对当前会话完成一次完整交接。检查需求、State 中的实现事实与验证、CR 状态、决定及否定方向、问题/反馈、项目知识和代码入口。保存影响下一步的变化，更新任务位置、下一步、前置条件和 record_refs。每类 capture 标明 changed / unchanged / not_applicable / incomplete 及原因。未解决反馈存成 question。record_refs 关联交接必须保留的记录。
 
-每次更新都检查本轮涉及的 CR 状态。用 `overview --feature ID --status-mode definitions` 读取玩法当前状态集，用 `overview --requirement-key KEY` 核对当前版本和已存状态。根据用户指定或本轮有依据的进展提交 `set_cr_status`，写状态 ID、原因及具体未完成项。有新缺口时即使状态 ID 相同也要更新。需求调整配置后核对新版本再写。无法确认时使用玩法定义中的待核对状态或保留未设置，在 capture.cr_statuses 标记 incomplete 并说明缺口。无需逐条检查未涉及的 CR。
+每次更新都检查本轮涉及的 CR 状态。仅在 handoff context 缺少相关定义或需要另查时，用 `overview --feature ID --status-mode definitions` 读取玩法当前状态集，用 `overview --requirement-key KEY` 核对当前版本和已存状态。根据用户指定或本轮有依据的进展提交 `set_cr_status`，写状态 ID、原因及具体未完成项。有新缺口时即使状态 ID 相同也要更新。需求调整配置后核对新版本再写。无法确认时使用玩法定义中的待核对状态或保留未设置，在 capture.cr_statuses 标记 incomplete 并说明缺口。无需逐条检查未涉及的 CR。
 
 将 `set_cr_status` 和本轮其他记忆一起 prepare / append。回执分别说明 CR 状态变化、仍缺的实现和验证结果。首次接入或从旧版文件快照库（`<= memory-0.5.0`）升级到单文件 SQLite 投影（`memory-0.6.0`）时，用 `ensure-ready`（配合有效自动策略）或 `upgrade-plan` / `upgrade`。升级完成后若需回收历史散落修订目录的磁盘空间，先用 `compact-plan` 预览无损回收范围与回滚窗口影响，经 `manage_project` 授权后执行 `compact`。状态配置和完整写入格式见 [references/cr-status.md](references/cr-status.md)。
 
 所有授权入口均可省略 authorization.user_text，由工具按当前 source_ref.quote 逐字补齐（含直接 write/append、升级与项目管理）；action、project_id 和真实来源仍必填。promote 顶层 review.user_text 是独立的候选批准，仍须填写。不得改写授权原话，若显式填写两处仍须一致。字段校验错误先读 details.field / record_id 定位，不反复猜测整批输入。文件级 code_refs 在 prepare 中用 scope=file 且不填 symbol，工具保存为明确的 @file 标记，不冒充函数名。替代旧 record_decision 可用 put_scoped_decision.supersedes 指向旧 ID，一次提交退役旧决定并记录新决定。
 
-优先用通用 `prepare --out` 生成一次完整 append 请求，再 append 原文件；prepare 自动填写事件 ID 和 recorded_at，可读取指定代码文件生成真实基线，不填造业务生效/观察/验证时间。注意输入字段差异：`prepare` 的 `changes[]` 统一用顶层 `"type"`（不用 `change-plan` 的 `"operation"`）；`record_state` 规范字段为 `state.fact`（`resume` 输出为省字节将相同的 `fact` 折叠到外层 `summary`，`prepare` 现已兼容把 `state.summary` 自动转为 `state.fact`）；新增待确认问题用 `type: "record_question"`（`question.project_id` 可省略自动补齐，但**必须使用全新问题 ID**）；**关闭（`resolved`）、撤回（`dismissed`）或重开（`open`）已有问题必须用 `type: "transition_question"`**（不能对已有 ID 再次调 `record_question`，若问题措辞改变应先 `transition_question` 置为 `dismissed` 再新建 ID）。一批内先保存被引用记录再存 task，第一次选择任务单独附 select_task。更新任务与知识要带从 records 得到的 expected_version。用户不需要手写事件。写入回执汇报各类新增/更新、未完整项与当前任务；不把“已写入”表述成“所有未来问法都能命中”。仅在明确授权范围内写真实 Memory。
+没有令牌或使用旧 CLI 时，用通用 `prepare --out` 生成一次完整 append 请求，再 append 原文件；prepare 自动填写事件 ID 和 recorded_at，可读取指定代码文件生成真实基线，不填造业务生效/观察/验证时间。注意输入字段差异：`prepare` 的 `changes[]` 统一用顶层 `"type"`（不用 `change-plan` 的 `"operation"`）；`record_state` 规范字段为 `state.fact`（`resume` 输出为省字节将相同的 `fact` 折叠到外层 `summary`，`prepare` 现已兼容把 `state.summary` 自动转为 `state.fact`）；新增待确认问题用 `type: "record_question"`（`question.project_id` 可省略自动补齐，但**必须使用全新问题 ID**）；**关闭（`resolved`）、撤回（`dismissed`）或重开（`open`）已有问题必须用 `type: "transition_question"`**（不能对已有 ID 再次调 `record_question`，若问题措辞改变应先 `transition_question` 置为 `dismissed` 再新建 ID）。一批内先保存被引用记录再存 task，第一次选择任务单独附 select_task。完整写法的任务与知识带从 records 得到的 expected_version。令牌差异写入由 CLI 补齐。用户不需要手写事件。写入回执汇报各类新增/更新、未完整项与当前任务；不把“已写入”表述成“所有未来问法都能命中”。仅在明确授权范围内写真实 Memory。
 
 恢复、完整更新、新类型的准确字段与例子见 [references/continuity.md](references/continuity.md)。旧命令与迁移仍见 [references/cli.md](references/cli.md)。
 

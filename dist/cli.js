@@ -9,7 +9,7 @@ import { REQUEST_BYTES, FULL_REQUEST_BYTES } from "./limits.js";
 import { build } from "./builder.js";
 import { readClaudeSession } from "./session-source.js";
 import { candidateDigest, prepareWrite, reviewMarkdown, validateCandidates } from "./importer.js";
-const BOOLEAN_FLAGS = ['context-only', 'include-unregistered', 'cr-statuses'];
+const BOOLEAN_FLAGS = ['preview-resume', 'layered', 'verify', 'no-vacuum', 'context-only', 'include-unregistered', 'cr-statuses'];
 const HELP = `GameplayRelay ${CLI_VERSION} — CLI + Skill (Node.js 24+)
 Usage: node dist/cli.js <command> [options]
   register      --store DIR --project ID --workspace DIR [--input FILE]
@@ -20,26 +20,28 @@ Usage: node dist/cli.js <command> [options]
   upgrade       --store DIR --project ID --input FILE
   upgrade-policy --store DIR --project ID --input FILE
   rollback-upgrade --store DIR --project ID --input FILE
-  compact-plan  --store DIR --project ID [--input FILE]
-  compact       --store DIR --project ID --input FILE
+  maintenance-policy --store DIR --project ID [--input FILE]
+  compact-plan  --store DIR --project ID [--input FILE] [--no-vacuum]
+  compact       --store DIR --project ID --input FILE [--no-vacuum]
   change-plan   --store DIR --project ID --input FILE
   change-prepare --store DIR --project ID --input FILE --out FILE
   reviews       --store DIR --project ID --input FILE
   questions     --store DIR --project ID [--input FILE]
   overview      --store DIR --project ID [--input FILE | [--feature ID] [--module ID] [--cursor CURSOR] [--max-bytes N]]
                 Evidence: [--as-of UTC]. CR status: [--status ID | --status-mode all|unfinished|unset|definitions] [--requirement-key KEY]
+  handoff context --store DIR --project ID [--input FILE]
   discover      --store DIR --project ID --input FILE
   records       --store DIR --project ID --input FILE
   tasks         --store DIR --project ID [--input FILE]
-  resume        --store DIR --project ID [--input FILE]
-  prepare       --store DIR --project ID --input FILE --out FILE
+  resume        --store DIR --project ID [--input FILE] [--layered]
+  prepare       --store DIR --project ID --input FILE [--preview-resume] [--out FILE]
   time-plan     --store DIR --project ID --input FILE
   time-prepare  --store DIR --project ID --input FILE --out FILE
   project-plan  --store DIR --project ID --input FILE
   project-apply --store DIR --project ID --input FILE
   build         --store DIR [--project ID | --workspace DIR] --query FILE [--budget-bytes N] [--context-only]
   write         --store DIR --project ID --input FILE
-  append        --store DIR --project ID --input FILE
+  append        --store DIR --project ID --input FILE [--verify]
   inspect       --store DIR --project ID [--input FILE]
   export        --store DIR --project ID --out FILE
   get-history   --store DIR --project ID --input FILE
@@ -79,15 +81,15 @@ export function run(argv) {
         register: ['store', 'project', 'workspace', 'input'], list: ['store', 'include-unregistered'],
         compatibility: ['store', 'project'], 'ensure-ready': ['store', 'project', 'cr-statuses'], 'upgrade-plan': ['store', 'project'],
         upgrade: ['store', 'project', 'input'], 'upgrade-policy': ['store', 'project', 'input'], 'rollback-upgrade': ['store', 'project', 'input'],
-        'compact-plan': ['store', 'project', 'input'], compact: ['store', 'project', 'input'],
-        discover: ['store', 'project', 'input'], records: ['store', 'project', 'input'], tasks: ['store', 'project', 'input'], resume: ['store', 'project', 'input'], prepare: ['store', 'project', 'input', 'out'],
+        'maintenance-policy': ['store', 'project', 'input'], 'compact-plan': ['store', 'project', 'input', 'no-vacuum'], compact: ['store', 'project', 'input', 'no-vacuum'],
+        handoff: ['store', 'project', 'input'], discover: ['store', 'project', 'input'], records: ['store', 'project', 'input'], tasks: ['store', 'project', 'input'], resume: ['store', 'project', 'input', 'layered'], prepare: ['store', 'project', 'input', 'out', 'preview-resume'],
         questions: ['store', 'project', 'input'], overview: ['store', 'project', 'input', 'feature', 'module', 'as-of', 'cursor', 'max-bytes', 'status', 'status-mode', 'requirement-key'],
         'change-plan': ['store', 'project', 'input'], 'change-prepare': ['store', 'project', 'input', 'out'], reviews: ['store', 'project', 'input'],
         'time-plan': ['store', 'project', 'input'], 'time-prepare': ['store', 'project', 'input', 'out'],
         'project-plan': ['store', 'project', 'input'], 'project-apply': ['store', 'project', 'input'],
         build: ['store', 'project', 'workspace', 'query', 'budget-bytes', 'context-only'],
         write: ['store', 'project', 'input'], 'get-history': ['store', 'project', 'input'],
-        append: ['store', 'project', 'input'], inspect: ['store', 'project', 'input'], export: ['store', 'project', 'out'],
+        append: ['store', 'project', 'input', 'verify'], inspect: ['store', 'project', 'input'], export: ['store', 'project', 'out'],
         'review-import': ['input', 'out'], 'session-source': ['store', 'project', 'input'], 'session-review': ['store', 'project', 'input'],
         'session-review-prepare': ['store', 'project', 'input', 'out'], 'session-review-withdraw': ['store', 'project', 'input', 'out'], promote: ['store', 'project', 'input', 'review', 'out', 'base-revision']
     };
@@ -107,6 +109,8 @@ export function run(argv) {
         throw new RelayError('invalid_command', 'Unknown command. Use --help.');
     const command = argv[commandIndex];
     const args = argv.filter((_, i) => i !== commandIndex);
+    if (command === 'handoff' && args.splice(commandIndex, 1)[0] !== 'context')
+        throw new RelayError('invalid_command', 'Expected handoff context.');
     const flags = {};
     for (let i = 0; i < args.length; i++) {
         const key = args[i].replace(/^--/, '');
@@ -178,20 +182,40 @@ export function run(argv) {
         return store.configureUpgrade(projectId, readJSON(required('input')));
     if (command === 'rollback-upgrade')
         return store.rollbackUpgrade(projectId, readJSON(required('input')));
-    if (command === 'compact-plan')
-        return store.planCompact(projectId, flags.input ? readJSON(flags.input) : {});
-    if (command === 'compact')
-        return store.compact(projectId, readJSON(required('input')));
+    if (command === 'maintenance-policy')
+        return store.maintenancePolicy(projectId, flags.input ? readJSON(flags.input) : undefined);
+    if (command === 'compact-plan' || command === 'compact') {
+        const data = command === 'compact' || flags.input ? readJSON(required('input')) : {};
+        if (!data || typeof data !== 'object' || Array.isArray(data))
+            throw new RelayError('INVALID_DATA', 'Expected compact options.');
+        const input = flags['no-vacuum'] ? { ...data, no_vacuum: true } : data;
+        return command === 'compact' ? store.compact(projectId, input) : store.planCompact(projectId, input);
+    }
     if (command === 'discover')
         return store.discover(projectId, readJSON(required('input')));
     if (command === 'records')
         return store.records(projectId, readJSON(required('input')));
     if (command === 'tasks')
         return store.tasks(projectId, flags.input ? readJSON(flags.input) : {});
+    if (command === 'handoff')
+        return store.handoff(projectId, flags.input ? readJSON(flags.input) : {});
+    if (command === 'resume' && flags.layered)
+        return store.layered(projectId, flags.input ? readJSON(flags.input) : {});
     if (command === 'resume')
         return store.resume(projectId, flags.input ? readJSON(flags.input) : {});
     if (command === 'prepare') {
-        const request = store.prepare(projectId, readJSON(required('input'))), out = resolve(required('out'));
+        const input = readJSON(required('input'));
+        if (flags['preview-resume'] || (input && typeof input === 'object' && 'context_token' in input)) {
+            if (!flags['preview-resume'])
+                required('out');
+            const { request, report } = store.prepareHandoff(projectId, input, !!flags['preview-resume']);
+            if (!flags.out || !request)
+                return { ...report, file: null };
+            const out = resolve(flags.out);
+            writeFileSync(out, canonical(request) + '\n', { flag: 'wx' });
+            return { ...report, file: out };
+        }
+        const request = store.prepare(projectId, input), out = resolve(required('out'));
         writeFileSync(out, canonical(request) + '\n', { flag: 'wx' });
         const counts = {};
         for (const event of request.events)
@@ -235,6 +259,8 @@ export function run(argv) {
         return store.manageProject(projectId, readJSON(required('input')));
     if (command === 'write')
         return store.write(projectId, readJSON(required('input'), FULL_REQUEST_BYTES));
+    if (command === 'append' && flags.verify)
+        return store.appendVerified(projectId, readJSON(required('input')));
     if (command === 'append')
         return store.append(projectId, readJSON(required('input')));
     if (command === 'inspect')

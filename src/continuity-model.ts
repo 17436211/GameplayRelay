@@ -3,7 +3,7 @@ import type {SourceRef} from './model.ts';
 export type Scope = {feature_id: string; module_id: string | null};
 export type RequirementRef = {key: string; version_id: string};
 export type RecordRef = {id: string; version: number};
-export type CodeBaseline = {path: string; symbol: string; sha256: string | null; observed_at: string | null};
+export type CodeBaseline = {workspace_alias?: string; workspace_id?: string; path: string; symbol: string; sha256: string | null; observed_at: string | null};
 export type CaptureCategory = 'requirements' | 'states' | 'decisions' | 'questions' | 'knowledge' | 'pointers';
 type CaptureEntry = {status: 'changed' | 'unchanged' | 'not_applicable' | 'incomplete'; reason: string};
 export type CaptureReview = Record<CaptureCategory, CaptureEntry> & {cr_statuses?: CaptureEntry};

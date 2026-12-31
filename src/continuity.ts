@@ -47,8 +47,11 @@ export function validatePath(value: unknown): asserts value is string {
 export function validateCodeReferences(value: unknown, at: number): void {
   const paths = new Set<string>();
   for (const [index, item] of list(value, 30).entries()) atField(`[${index}]`, () => {
-    const ref=object(item);fields(ref,[],['path','symbol','sha256','observed_at']);
-    atField('path',()=>{validatePath(ref.path);if(paths.has(ref.path))invalid('DUPLICATE_ID','Repeated code baseline.');paths.add(ref.path);});
+    const ref=object(item);fields(ref,[],['path','symbol','sha256','observed_at','workspace_alias','workspace_id']);
+    if(ref.workspace_alias!==undefined)atField('workspace_alias',()=>identifier(ref.workspace_alias));
+    if(ref.workspace_id!==undefined)atField('workspace_id',()=>identifier(ref.workspace_id));
+    const key=JSON.stringify([ref.workspace_id??ref.workspace_alias??null,typeof ref.path==='string'?ref.path.replaceAll('\\','/'):null]);
+    atField('path',()=>{validatePath(ref.path);if(paths.has(key))invalid('DUPLICATE_ID','Repeated code baseline.');paths.add(key);});
     atField('symbol',()=>{
       if(typeof ref.symbol!=='string'||!ref.symbol.trim()||ref.symbol.length>1000||ref.symbol.includes('\0'))
         invalid('INVALID_DATA','Expected a nonempty symbol (at most 1000 characters); for a whole file, use scope="file" and omit symbol in prepare.');
