@@ -792,8 +792,8 @@ export class Store {
               const view=this.handoffView(projectId);
               if(view.revision!==current.revision)this.revisionConflict(view.revision);
               const taskId=(input.events as Event[]).find(e=>e.type==='put_task')?.task.id??null;
-              checkGuard(view,guard,input.events as Event[],hash(candidate));
-              checkBoundaries(view,guard.scope,taskId,input.events as Record<string,unknown>[]);
+              checkGuard(view,guard,input.events as Event[],hash(candidate),scope=>
+                checkBoundaries(view,scope,taskId,input.events as Record<string,unknown>[]));
             }
             const compiled = compile(candidate);
             if (compiled.stream.schema_version !== '0.1' && !compiled.compiled.manifest.legacy_write_guard)

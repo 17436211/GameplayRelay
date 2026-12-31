@@ -1,7 +1,7 @@
 import { bytes } from "./model.js";
 import { atField, fields, identifier, object, invalid, text } from "./continuity.js";
 import { hash } from "./data.js";
-import { requiredForTask } from "./resume.js";
+import { questionsForRequirements, requiredForTask } from "./resume.js";
 import { rank, candidate } from "./discovery.js";
 import { crStatusDefinitions } from "./cr-status.js";
 export function compiledView(project, root, revision, data) {
@@ -97,7 +97,39 @@ function pagePosition(cursor, key, length) {
         invalid('CONTEXT_EXPIRED', 'Request a new context and review changes.');
     return { position, offset, until, encode };
 }
+// Validate both projections before scope filtering or task selection. A stale
+// discovery pointer can omit a blocker entirely, even with a valid checksum.
+export function checkedIndexes(v) {
+    const questions = new Map(v.questions.map(q => [q.id, q]));
+    const rows = new Map(v.index.rows.map(r => [r.id, r]));
+    if (questions.size !== v.questions.length || rows.size !== v.index.rows.length)
+        invalid('CORRUPT_STORE', 'Duplicate discovery or question index entry.');
+    let count = 0;
+    for (const row of rows.values()) {
+        if (row.kind !== 'question')
+            continue;
+        count++;
+        const q = questions.get(row.id);
+        if (!q || q.status !== row.lifecycle || q.status !== row.status || q.version_changed !== (row.version_changed ?? false) ||
+            !Array.isArray(q.blocks_actions))
+            invalid('CORRUPT_STORE', 'Question and discovery indexes disagree.');
+        // Routing is determined from discovery, using the original CR association.
+        const scopes = row.scopes, refs = row.requirement_refs;
+        const sameScope = Array.isArray(scopes) && (q.feature_id === null ? scopes.length === 0 :
+            scopes.length === 1 && scopes[0]?.feature_id === q.feature_id && scopes[0].module_id === q.module_id);
+        const sameRef = Array.isArray(refs) && (q.requirement_key === null ? refs.length === 0 :
+            refs.length === 1 && refs[0]?.key === q.requirement_key && refs[0].version_id === q.requirement_version_id);
+        if (!sameScope || !sameRef)
+            invalid('CORRUPT_STORE', 'Question routing differs from discovery.');
+    }
+    // Every discovery question matched a unique index entry. Equal counts
+    // establish the reverse direction without fetching any record bodies.
+    if (count !== questions.size)
+        invalid('CORRUPT_STORE', 'Question missing from discovery.');
+    return { rows, questions };
+}
 export function handoff(v, value) {
+    const { rows: all } = checkedIndexes(v);
     const o = object(value);
     fields(o, [], ['task_id', 'scope', 'requested_action', 'query', 'requirement_keys', 'max_bytes', 'cursor']);
     const scope = readScope(o.scope), task = selectedTask(v, o.task_id, scope), action = actionOf(o.requested_action);
@@ -105,7 +137,7 @@ export function handoff(v, value) {
     if (o.query !== undefined)
         text(o.query);
     const rows = v.index.rows.filter(r => covers(scope, r.scopes));
-    const visible = new Set(rows.map(r => r.id)), all = new Map(v.index.rows.map(r => [r.id, r]));
+    const visible = new Set(rows.map(r => r.id));
     const dependencies = t ? requiredForTask(v, t.id, t) : undefined;
     const required = dependencies?.required ?? new Set();
     const gaps = [];
@@ -117,15 +149,12 @@ export function handoff(v, value) {
         else
             gaps.push({ code, blocking, count: 1 });
     }
-    const indexedQuestions = new Set(v.questions.map(q => q.id));
     for (const id of required) {
         const row = all.get(id);
         if (!row)
             addGap('record_missing');
         else if (!visible.has(id))
             addGap('scope_blocked');
-        else if (row.kind === 'question' && !indexedQuestions.has(id))
-            addGap('question_index_missing');
     }
     for (const g of dependencies?.gaps ?? [])
         if (g.code !== 'requirement_changed')
@@ -156,12 +185,13 @@ export function handoff(v, value) {
     if (scope)
         features.add(scope.feature_id);
     const sets = v.statuses.features.filter(f => features.has(f.id)).map(f => ({ feature_id: f.id, definitions: crStatusDefinitions(f) }));
+    const related = questionsForRequirements(crs);
     const questions = v.questions.filter(q => {
         if (q.status !== 'open' && !q.version_changed)
             return false;
         if (q.feature_id && !covers(scope, [{ feature_id: q.feature_id, module_id: q.module_id }]))
             return false;
-        return !task || required.has(q.id) || (q.requirement_key !== null && available.has(q.requirement_key));
+        return required.has(q.id) || (explicit.length ? related(q) : !task);
     }).map(q => ({ id: q.id, status: q.status, text: q.text, blocks_actions: q.blocks_actions, current_version_id: q.current_version_id, version_changed: q.version_changed }));
     for (const q of questions)
         if (q.version_changed)
@@ -272,10 +302,12 @@ export function preconditions(v, events) {
     return { active_task_id: v.continuity.active_task_id, records: hash(records), questions: hash(questions),
         cr_statuses: hash([statuses, v.statuses.features.filter(f => features.has(f.id))]) };
 }
-export function checkGuard(v, g, events, candidate) {
+export function checkGuard(v, g, events, candidate, validateBoundaries) {
     if (g.binding !== binding(v.project, v.root))
         invalid('STALE_BINDING', 'The workspace binding changed.');
-    const { task } = validateToken(v, g.context_token, readScope(g.scope));
+    const scope = readScope(g.scope), { task } = validateToken(v, g.context_token, scope);
+    // Report a forbidden reference change before the resulting digest mismatch.
+    validateBoundaries(scope);
     if (g.candidate_revision !== candidate)
         invalid('CANDIDATE_MISMATCH', 'Prepared revision differs from candidate.');
     if (!g.preconditions || hash(g.preconditions) !== hash(preconditions(v, events)))

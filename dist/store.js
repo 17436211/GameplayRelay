@@ -1155,8 +1155,7 @@ export class Store {
                             if (view.revision !== current.revision)
                                 this.revisionConflict(view.revision);
                             const taskId = input.events.find(e => e.type === 'put_task')?.task.id ?? null;
-                            checkGuard(view, guard, input.events, hash(candidate));
-                            checkBoundaries(view, guard.scope, taskId, input.events);
+                            checkGuard(view, guard, input.events, hash(candidate), scope => checkBoundaries(view, scope, taskId, input.events));
                         }
                         const compiled = compile(candidate);
                         if (compiled.stream.schema_version !== '0.1' && !compiled.compiled.manifest.legacy_write_guard)

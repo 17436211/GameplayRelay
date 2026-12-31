@@ -6,6 +6,10 @@
 
 `handoff context` 将 requirement_keys 与任务 CR 引用按键合并，保留 task.record_refs 中可见的紧凑版本引用。超长元素由 segment 和 next_cursor 续读。`resume --layered` 的 shared 仅在单页有效，实时链每页统一取时，历史链固定首批 as_of。问题换版后 `transition_question` 必须显式确认 current_version_id。`append --verify` 同时核对五类派生索引，已提交后读回不一致返回 COMMITTED_VERIFY_FAILED。
 
+限定 `scope` 时，任务的 `record_refs` 与 `requirement_refs` 都按完整数组替换。`prepare` 与写锁内的 `append` 从同一 `base_revision` 取得原任务，按标识和版本比较范围外引用集合。允许原样保留或重排，新增、遗漏、解绑和改版均返回 `INVALID_SCOPE`，不推进修订。需要调整外部关联时先去掉 `scope` 重新获取完整上下文，再按授权准备新请求。已成功请求的原样重试仍优先返回原回执。
+
+临时和持久 CR 都按各自的 Feature、Module 和稳定键核对直接问题与上级问题。临时键只影响本次查询。持久任务的预演和两种恢复共用必读选择。`handoff context` 与 `resume --layered` 在筛选前双向核对 discovery 与 questions 的问题集合、状态、换版标记和归属。任一方向不一致即返回 `CORRUPT_STORE`。受限任务正文和分段仅输出可见引用，隐藏依赖仍阻止就绪。
+
 CodeBaseline 的可选 workspace_alias 由调用方显式指定。新身份由 CLI 生成 workspace_id，按身份与相对路径去重。失去可信来源标为 origin_unknown。任务 capture 持久化 requirements、states、decisions、questions、knowledge、pointers、cr_statuses 七类。`review` 仅适合完成全部核对且可共用原因的情况。不同原因、未完成项和不适用项使用 capture_groups。重复证据完整比对，独立 State ID 不推断为同一观察。
 
 源码仓库的运行时类型定义见 `src/model.ts`；便携包的自包含字段参考见 `references/cli.md`，不要求源码文件存在。所有 JSON 以 UTF-8 编码。未知事实保留为未知，空字符串不能充当来源。

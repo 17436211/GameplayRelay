@@ -1,6 +1,6 @@
 import { hash, canonical } from "./data.js";
 import { bytes } from "./model.js";
-import { actionOf, binding, budgetOf, covers, readScope, selectedTask } from "./handoff.js";
+import { actionOf, binding, budgetOf, checkedIndexes, covers, readScope, selectedTask } from "./handoff.js";
 import { fields, invalid, object, text } from "./continuity.js";
 import { requiredForTask } from "./resume.js";
 import { checkBaseline } from "./code-baseline.js";
@@ -120,6 +120,7 @@ export function layered(v, input) {
     // Explicit historical reads remain frozen. Live pages re-evaluate every
     // criterion and expiry against one clock sample, including the final page.
     const time = mode === 'F' ? origin : now;
+    const { rows, questions } = checkedIndexes(v);
     const t = selectedTask(v, o.task_id, scope);
     if (!t) {
         if (o.continuation)
@@ -129,10 +130,15 @@ export function layered(v, input) {
     }
     const task = t.data;
     const { required, gaps, gap, current } = requiredForTask(v, t.id, task);
-    const rows = new Map(v.index.rows.map(r => [r.id, r]));
-    const questions = new Map(v.questions.map(q => [q.id, q]));
-    if (questions.size !== v.questions.length)
-        invalid('CORRUPT_STORE', 'Duplicate question index entry.');
+    // Filter the serialized view only. All original dependencies still gate
+    // readiness, even when the requested scope hides their identity.
+    let taskView = t;
+    if (scope) {
+        const visible = (id) => { const row = rows.get(id); return !!row && covers(scope, row.scopes); };
+        const requirement_refs = task.requirement_refs.filter(ref => visible(current.get(ref.key)?.id ?? ref.version_id));
+        const record_refs = task.record_refs.filter(ref => visible(ref.id));
+        taskView = { ...t, requirement_refs, data: { ...task, record_refs, requirement_refs } };
+    }
     const blockers = [], origins = new Map();
     const evidence = new Map(v.overview.requirements.map(r => [r.id, r]));
     const ids = [];
@@ -140,7 +146,7 @@ export function layered(v, input) {
     for (const id of required) {
         const r = rows.get(id);
         if (!r) {
-            gap('record_missing', id);
+            gap('record_missing', scope ? 'Required record unavailable.' : id);
             continue;
         }
         if (!covers(scope, r.scopes)) {
@@ -149,8 +155,6 @@ export function layered(v, input) {
         }
         ids.push(id);
         const q = questions.get(id);
-        if (r.kind === 'question' && (!q || q.status !== r.lifecycle || q.version_changed !== !!r.version_changed || !Array.isArray(q.blocks_actions)))
-            invalid('CORRUPT_STORE', 'Required question missing or inconsistent in the question index.');
         if (q?.version_changed)
             gap('question_version_changed', id);
         if (q?.status === 'open' && q.blocks_actions.some(a => a === action)) {
@@ -194,7 +198,8 @@ export function layered(v, input) {
     };
     checkFiles();
     const core = { verification, goal: task.goal.slice(0, 200), next_action: task.next_action.slice(0, 200), preconditions: task.preconditions.slice(0, 3).map(x => x.slice(0, 160)),
-        blockers: blockers.slice(0, 4), gaps: gaps.slice(0, 6).map(x => ({ code: x.code, blocking: x.blocking, message: x.message.slice(0, 140) })) };
+        blockers: blockers.slice(0, 4), gaps: gaps.slice(0, 6).map(x => ({ code: x.code, blocking: x.blocking, message: scope && ['record_changed', 'requirement_changed'].includes(x.code)
+                ? 'Review changed associations using a full context without scope.' : x.message.slice(0, 140) })) };
     const page = [];
     const encoder = pageEncoder();
     const emptyShared = { quotes: [], sources: [], scopes: [], requirements: [] };
@@ -272,7 +277,7 @@ export function layered(v, input) {
     }
     // Budget checks operate on at most one page. A large body is split on Unicode code points.
     while (pos < ids.length && page.length < 100) {
-        const record = ids[pos] === t.id ? t : v.read(ids[pos]);
+        const record = ids[pos] === t.id ? taskView : v.read(ids[pos]);
         if (record.kind === 'question' && canonical(record.data) !== canonical(questions.get(record.id)))
             invalid('CORRUPT_STORE', 'Required question body differs from its question index entry.');
         const prior = chain, at = pos, from = offset;

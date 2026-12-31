@@ -1,4 +1,5 @@
 import { bytes, RelayError } from "./model.js";
+import { relevantQuestion } from "./questions.js";
 import { fields, object, identifier, scopesOverlap } from "./continuity.js";
 import { candidate, rank } from "./discovery.js";
 import { assessCriterion, dateValue, stateEligibility } from "./evidence.js";
@@ -223,27 +224,39 @@ export function resume(inputValue, ctx) {
         throw new RelayError('BUDGET_TOO_SMALL', 'Budget cannot fit final context metadata.');
     return result;
 }
+export function questionsForRequirements(crs) {
+    return (q) => crs.some(cr => relevantQuestion(q, cr.feature_id, cr.module_id, cr.key));
+}
 export function requiredForTask(ctx, taskId, task) {
     const required = new Set([taskId, ...task.record_refs.map(r => r.id)]), gaps = [];
     const gap = (code, message, blocking = true) => gaps.push({ code, message, blocking });
     const current = new Map(ctx.manifest.active_requirements.map(r => [r.requirement_key ?? r.id, r]));
     const keys = new Set(task.requirement_refs.map(r => r.key));
-    const applies = (r) => scopesOverlap(task.scopes, r.scopes) && (!r.requirement_refs.length || r.requirement_refs.some(ref => keys.has(ref.key)));
+    const crs = [];
     for (const ref of task.requirement_refs) {
         const r = current.get(ref.key);
-        if (r)
+        if (r) {
             required.add(r.id);
+            crs.push({ key: ref.key, feature_id: r.feature_id, module_id: r.module_id });
+        }
         if (r?.id !== ref.version_id)
             gap('requirement_changed', `${ref.key}: checkpoint ${ref.version_id}, current ${r?.id ?? 'missing'}; review before acting.`);
     }
+    const related = questionsForRequirements(crs);
     for (const row of ctx.index.rows) {
-        if (!applies(row))
-            continue;
-        if ((row.kind === 'decision' && row.lifecycle === 'active') || (row.kind === 'scoped_decision' && row.lifecycle === 'active' && row.status === 'accepted'))
-            required.add(row.id);
+        // A CR can belong to another module. Include its ancestors and direct
+        // dependencies without widening the task's own scopes to that whole module.
+        if (row.kind === 'question' && (row.lifecycle === 'open' || row.version_changed)) {
+            const q = { feature_id: row.scopes[0]?.feature_id ?? null, module_id: row.scopes[0]?.module_id ?? null,
+                requirement_key: row.requirement_refs[0]?.key ?? null };
+            if ((q.requirement_key === null && scopesOverlap(task.scopes, row.scopes)) || related(q))
+                required.add(row.id);
+        }
+        if (row.lifecycle === 'active' && (row.kind === 'decision' || (row.kind === 'scoped_decision' && row.status === 'accepted'))) {
+            if (row.requirement_refs.length ? row.requirement_refs.some(ref => keys.has(ref.key)) : scopesOverlap(task.scopes, row.scopes))
+                required.add(row.id);
+        }
         if (row.kind === 'state' && row.lifecycle === 'active' && row.requirement_refs.some(ref => current.get(ref.key)?.id === ref.version_id && keys.has(ref.key)))
-            required.add(row.id);
-        if (row.kind === 'question' && (row.lifecycle === 'open' || row.version_changed))
             required.add(row.id);
     }
     for (const ref of task.record_refs) {

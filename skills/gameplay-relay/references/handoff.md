@@ -13,7 +13,9 @@ append --input prepared.json --verify
 
 对已初始化的 SQLite 项目，`handoff context [--input F]` 默认读取项目内选中的任务。可提供 `requirement_keys`、`task_id`、`scope:{feature_id,module_id?}`、`query`、`requested_action`（analyze / propose / edit / verify）、`max_bytes` 和 `cursor`。显式范围过滤记录，写入还要核对目标和被引用记录。限定范围时后续准备也传相同 scope。数据属于 --project。项目工作区和取证目录都不能授予写权限。
 
-当任务尚未关联本轮 CR 时，传入 `{"requirement_keys":["rib-0","rib-1"],"requested_action":"edit"}`。以任务关联顺序为先，随后按请求顺序合并去重。requirements 给出各键的当前 version_id 与 assignment，status_sets 包含所属玩法的状态集。查询不会把临时选中的 CR 写回任务。即使不匹配任务的 CR 范围，明确记入 task.record_refs 的未结问题也要检查。scope_blocked、record_missing 或 requirement_unavailable 等 gaps 表示无法展示或核实，禁止将空列表当作已查清。
+当任务尚未关联本轮 CR 时，传入 `{"requirement_keys":["rib-0","rib-1"],"requested_action":"edit"}`。以任务关联顺序为先，随后按请求顺序合并去重。requirements 给出各键的当前 version_id 与 assignment，status_sets 包含所属玩法的状态集。查询不会把临时选中的 CR 写回任务。对每个跨模块 CR，检查直接关联、该模块、所属 Feature 和项目级开放或待复核问题。其他 CR 专属问题不因同处一个模块自动成为依赖。持久化到任务后，预演和两种恢复沿用同一判定。即使不匹配任务的 CR 范围，明确记入 task.record_refs 的未结问题也要检查。scope_blocked、record_missing 或 requirement_unavailable 等 gaps 表示无法展示或核实，禁止将空列表当作已查清。
+
+限定 `scope` 时，任务的 `record_refs` 和 `requirement_refs` 可能未完整展示。只改任务进度时省略两个数组。显式传入会替换整个数组，切勿用可见子集覆盖原值。准备和追加都要求范围外引用集合的标识与版本保持不变。需要解绑或改版时，先不带 `scope` 重取完整上下文，核对关联和写入授权。
 
 `task.record_refs` 只含可见的 id 与 version。更新被引用的知识后，显式核对任务引用并在本次 checkpoint.record_refs 中填入更新后的版本，保留其余有效引用。若 task.details_paged 为 true，任务身份、引用、阻塞摘要及令牌留在首屏，详细字段由后续分段交付。按顺序将 next_cursor 作为下次 cursor，保持查询、动作、范围和 max_bytes 一致，续读沿用原令牌与到期时间。普通页的 segment 为空。遇到 `segment:{group,index,offset,total,part}` 时按 Unicode 码点连续拼接同一组和位置的 part，到 total 后 JSON.parse。group 为 task 时将详情合入任务头，其他组按 index 放回原数组。令牌有效不代表读取完成。
 
@@ -60,9 +62,9 @@ append --input prepared.json --verify
 
 `resume --layered [--input F]` 接受 task_id、requested_action、scope、max_bytes、as_of 和 continuation。默认 65,536 B，按紧凑 JSON 计 UTF-8 字节，不含行尾。budget.by_section 分列核心、记录、证据、共享来源和封装开销。分段文本计入 records。预演的 first_page_bytes 是实际恢复页大小，full_required_bytes 是未分段必读数组大小，无法完整计量时为 null。预演不返回正文和未提交修订的游标。
 
-首批指定 as_of 时全程固定该时间，后页可省略或重复相同值。首批省略 as_of 时按实时模式读，续读仍省略该参数，每页以同一个当页时刻复核统计和过期缺口。必读问题的正文与索引不一致会返回 CORRUPT_STORE，索引在翻页间变化会使旧游标失效。
+首批指定 as_of 时全程固定该时间，后页可省略或重复相同值。首批省略 as_of 时按实时模式读，续读仍省略该参数，每页以同一个当页时刻复核统计和过期缺口。交接查询和分层恢复都会双向核对 discovery 与 questions。问题缺失、状态、换版标记或归属不一致，以及分层恢复时必读问题正文与索引不一致，均返回 CORRUPT_STORE。翻页间索引变化可能使旧游标失效。
 
-完整记录只引用本页 shared。source_ref_id、scope_ref、requirement_refs_ref 分别指向 shared.sources、shared.scopes、shared.requirements，来源内 quote_ref 指向 shared.quotes。内层来源如 effective_source_ref_id 也查 shared.sources。summary_ref 与 data.body_ref 指向本页前一条完整记录的数组下标。data 与外层相同的 id、summary、source_ref、scopes、requirement_refs 只保留一份。按类型还原与摘要相同的 statement、fact 或 text。所有下标从 0 开始，禁止跨页使用。分段 part 是原始记录 JSON，不依赖 shared。
+完整记录只引用本页 shared。source_ref_id、scope_ref、requirement_refs_ref 分别指向 shared.sources、shared.scopes、shared.requirements，来源内 quote_ref 指向 shared.quotes。内层来源如 effective_source_ref_id 也查 shared.sources。summary_ref 与 data.body_ref 指向本页前一条完整记录的数组下标。data 与外层相同的 id、summary、source_ref、scopes、requirement_refs 只保留一份。按类型还原与摘要相同的 statement、fact 或 text。所有下标从 0 开始，禁止跨页使用。分段 part 是独立的记录 JSON，不依赖 shared。限定范围时，完整页和分段中的任务均只列出可见引用，隐藏依赖仍计入阻塞。
 
 先看 core 的约束、阻塞、证据统计。按顺序消费 page，每批至多 100 项。遇到 part 时按 id、record_digest 和 Unicode 码点 offset 连续拼到 total，再解析 JSON。保持任务、动作、时间与范围，传回上一页的 continuation。未齐为 incomplete，禁止跳页。末页复核证据、阻塞与代码基线后直接给 ready 或 needs_review。无需另发确认。ready 不能证明测试通过，也不授权执行。旧 resume 保留原预算和上限。
 
@@ -73,7 +75,9 @@ append --input prepared.json --verify
 | CONTEXT_EXPIRED、STALE_CONTEXT、STALE_REVISION、STALE_BINDING、BASELINE_CHANGED | 停止新写入，重取上下文并核实变更，不能仅替换令牌或修订 |
 | STALE_CURSOR、INVALID_CURSOR | 丢弃旧链，重新读取第一页 |
 | BUDGET_TOO_SMALL | 预算无法容纳最小元数据和内容，在上限内增加预算 |
-| CAPTURE_MISMATCH、INVALID_SCOPE、INVALID_REFERENCE | 检查核对类别、写入范围和精确目标 |
+| INVALID_SCOPE | 检查写入范围。若覆盖了范围外引用，去掉 scope，重取完整上下文核对后再准备 |
+| CORRUPT_STORE | 停止交接，保留当前库，核查索引与正文一致性 |
+| CAPTURE_MISMATCH、INVALID_REFERENCE | 检查核对类别和精确目标 |
 | REQUEST_ID_REUSED | 同 ID 已绑定其他内容，查明原提交状态 |
 | COMMIT_UNKNOWN、响应丢失 | 使用原请求文件原样重试，不能重做 prepare |
 | COMMITTED_VERIFY_FAILED | 已提交，保留 committed_revision，仍只用原文件重试验证 |

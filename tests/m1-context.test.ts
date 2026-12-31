@@ -85,6 +85,33 @@ test('explicit question references override task association filters and never r
   assert.doesNotMatch(JSON.stringify(restricted),/seal-rib-12|TEST ONLY seal rib-12/);
 });
 
+test('scoped layered task records and chunks omit out-of-scope references without dropping their gates',t=>{
+  const {s}=fixture(t,1,1,true);
+  const local={id:'paper-0',version:1},hidden={id:'seal-rib-12',version:1};
+  const record_refs=[local,hidden];
+  const requirement_refs=['rib-0','rib-12'].map(key=>({key,version_id:key}));
+  checkpoint(s,{record_refs,requirement_refs,goal:'TEST ONLY '+ 'fold '.repeat(600)},[question('rib-12','wax')],['questions']);
+  const full=s.layered(id,{}) as any;
+  assert.deepEqual(full.page[0].data.record_refs,record_refs);
+  const scoped=s.layered(id,{scope}) as any;
+  assert.deepEqual(scoped.page[0].data.record_refs,[local]);
+  assert.deepEqual(scoped.shared.requirements[scoped.page[0].requirement_refs_ref],[requirement_refs[0]]);
+  assert.doesNotMatch(JSON.stringify(scoped),/seal-rib-12|rib-12/);
+  assert.ok(scoped.core.gaps.some((g:any)=>g.code==='scope_blocked'));
+  assert.equal(scoped.ready_for_requested_action,false);
+  let continuation:string|null=null,body='';
+  do{
+    const page=s.layered(id,{scope,max_bytes:2048,...(continuation?{continuation}:{})}) as any;
+    assert.doesNotMatch(JSON.stringify(page),/seal-rib-12|rib-12/);
+    assert.equal(page.ready_for_requested_action,false);
+    for(const item of page.page)if(item.id==='lamp')body+=item.part;
+    continuation=page.continuation;
+  }while(continuation);
+  assert.deepEqual(JSON.parse(body).data.record_refs,[local]);
+  assert.deepEqual(JSON.parse(body).data.requirement_refs,[requirement_refs[0]]);
+  assert.deepEqual(s.records(id,{ids:['lamp']}).items[0].data.record_refs,record_refs);
+});
+
 test('compact record_refs expose checkpoint versions needed to update linked knowledge explicitly',t=>{
   const {s}=fixture(t,1,1);
   const page=context(s);

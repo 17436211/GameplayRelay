@@ -19,6 +19,7 @@ const patchFields:Record<string,string[]>={
 };
 export function checkBoundaries(v:View,scope:Scope|null,taskId:string|null,changes:Record<string,unknown>[]){
  const rows=new Map(v.index.rows.map(r=>[r.id,r]));
+ const created=new Set<string>();
  for(const [i,c] of changes.entries())atField('changes['+i+']',()=>{
    const type=String(c.type);
    if(type==='compatibility_guard')return;
@@ -33,10 +34,34 @@ export function checkBoundaries(v:View,scope:Scope|null,taskId:string|null,chang
    const check=(items:Scope[])=>{if(!covers(scope,items,true))invalid('INVALID_SCOPE','Write is outside the selected scope.');};
    if(Array.isArray(r.scopes))check(r.scopes);
    else if('feature_id' in r)check([r as Scope]);
+   if(type==='put_task'){
+     // Compare the complete checkpoint at base_revision, never its filtered
+     // context. A CR's old version may already have left discovery.
+     const previous=taskId&&rows.has(taskId)?v.read(taskId).data:undefined;
+     for(const field of ['record_refs','requirement_refs'] as const)atField('task.'+field,()=>{
+       const external=(values:unknown)=>{
+         const refs:string[]=[];
+         for(const item of Array.isArray(values)?values:[]){
+           const ref=object(item);
+           const id=(field==='record_refs'?ref.id:ref.version_id) as string;
+           const row=rows.get(id);
+           const cr=field==='requirement_refs'&&typeof ref.key==='string'&&Object.hasOwn(v.statuses.rows,ref.key)
+             ?v.statuses.rows[ref.key]:undefined;
+           if((row&&!covers(scope,row.scopes,true))||(cr&&!covers(scope,[cr],true))||(!row&&!cr&&!created.has(id)))
+             refs.push(canonical(ref));
+         }
+         return canonical(refs.sort());
+       };
+       if(external(previous?.[field])!==external(r[field]))
+         invalid('INVALID_SCOPE','Keep all out-of-scope references and versions unchanged. Review the full context without scope before editing them.');
+     });
+   }else if(r!==c&&typeof r.id==='string'&&!rows.has(r.id)&&(Array.isArray(r.scopes)||'feature_id' in r)){
+     // Earlier in-scope creations can be linked by the same batch.
+     created.add(r.id);
+   }
    const ids=[r.id,c.replaces,c.supersedes,c.requirement_version_id,c.question_id,c.pointer_id,r.requirement_id,r.requirement_version_id,
      ...(Array.isArray(r.requirement_ids)?r.requirement_ids:[]),
-     ...(Array.isArray(r.requirement_refs)?r.requirement_refs.map(x=>object(x).version_id):[]),
-     ...(Array.isArray(r.record_refs)?r.record_refs.map(x=>object(x).id):[])];
+     ...(type!=='put_task'&&Array.isArray(r.requirement_refs)?r.requirement_refs.map(x=>object(x).version_id):[])];
    for(const key of ids){const row=rows.get(key as string);if(row)check(row.scopes);}
  });
 }

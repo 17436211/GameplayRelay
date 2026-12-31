@@ -5,6 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {canonical,hash} from '../src/data.ts';
 import {bytes} from '../src/model.ts';
 import type {QuestionRecord} from '../src/model.ts';
+import type {DiscoveryIndex} from '../src/continuity-model.ts';
 import type {Store} from '../src/store.ts';
 import {authorization,fixture,id,scope,source_ref} from './handoff-fixture.ts';
 
@@ -25,17 +26,20 @@ function append(s:Store,change:object){
 
 // Keep a valid checksum. Merely damaging a blob would only exercise the
 // storage layer and would not catch a stale, correctly encoded projection.
-function changeQuestionIndex(file:string,rev:string,change:(items:QuestionRecord[])=>QuestionRecord[]){
+function changeIndex<T>(file:string,rev:string,key:'questions'|'discovery',change:(items:T)=>T){
   const db=new DatabaseSync(file);
   try{
     const {derived_map_json}=db.prepare('SELECT derived_map_json FROM revisions WHERE revision=?').get(rev)!;
     const map=JSON.parse(String(derived_map_json));
-    const {payload_json}=db.prepare('SELECT payload_json FROM blobs WHERE checksum=?').get(map.questions)!;
+    const {payload_json}=db.prepare('SELECT payload_json FROM blobs WHERE checksum=?').get(map[key])!;
     const items=change(JSON.parse(String(payload_json)));
-    map.questions=hash(items);
-    db.prepare('INSERT OR IGNORE INTO blobs(checksum,payload_json) VALUES (?,?)').run(map.questions,canonical(items));
+    map[key]=hash(items);
+    db.prepare('INSERT OR IGNORE INTO blobs(checksum,payload_json) VALUES (?,?)').run(map[key],canonical(items));
     db.prepare('UPDATE revisions SET derived_map_json=? WHERE revision=?').run(canonical(map),rev);
   }finally{db.close();}
+}
+function changeQuestionIndex(file:string,rev:string,change:(items:QuestionRecord[])=>QuestionRecord[]){
+  changeIndex(file,rev,'questions',change);
 }
 const q={type:'record_question',question:{...scope,id:'check-dry',requirement_key:null,requirement_version_id:null,
   source_ref,text:'TEST ONLY is the sheet dry?',blocks_actions:['edit']}};
@@ -50,6 +54,53 @@ test('required question body and index must agree even if the stale index has a 
   changeQuestionIndex(db,rev,items=>items.map(item=>({...item,blocks_actions:[]})));
   assert.throws(()=>read(s,edit),{code:'CORRUPT_STORE'});
   changeQuestionIndex(db,rev,()=>[]);
+  assert.throws(()=>read(s,edit),{code:'CORRUPT_STORE'});
+});
+
+test('rolling back only the discovery pointer cannot hide a new blocker from either view',t=>{
+  const {s,db,rev:parent}=fixture(t,32,32);
+  assert.equal(read(s,edit).ready_for_requested_action,true);
+  const rev=append(s,q);
+  const first=read(s,{...edit,max_bytes:5400});
+  assert.ok(first.continuation);
+  assert.deepEqual(first.core.blockers,['check-dry']);
+  const d=new DatabaseSync(db);
+  try{
+    const map=(key:string)=>JSON.parse(String(d.prepare('SELECT derived_map_json FROM revisions WHERE revision=?').get(key)!.derived_map_json));
+    const fresh=map(rev),older=map(parent);
+    assert.notEqual(older.discovery,fresh.discovery);
+    const set=d.prepare('UPDATE revisions SET derived_map_json=? WHERE revision=?');
+    set.run(canonical({...fresh,discovery:older.discovery}),rev);
+    assert.throws(()=>read(s,edit),{code:'CORRUPT_STORE'});
+    assert.throws(()=>read(s,{...edit,max_bytes:5400,continuation:first.continuation}),{code:'CORRUPT_STORE'});
+    assert.throws(()=>s.handoff(id,edit),{code:'CORRUPT_STORE'});
+    assert.equal(s.snapshot(id).revision,rev);
+    set.run(canonical(fresh),rev);
+  }finally{d.close();}
+  assert.equal(read(s,edit).status,'needs_review');
+  assert.equal((s.handoff(id,edit) as any).blocking_count,1);
+});
+
+test('question indexes must agree on identity, status, review flag and routing before filtering',t=>{
+  const {s,db}=fixture(t);
+  const rev=append(s,q);
+  for(const patch of [{status:'dismissed'},{lifecycle:'resolved'},{version_changed:true},{kind:'knowledge'},
+      {scopes:[]},{requirement_refs:[{key:'rib-0',version_id:'rib-0'}]}]){
+    let before!:DiscoveryIndex;
+    changeIndex<DiscoveryIndex>(db,rev,'discovery',index=>{
+      before=structuredClone(index);
+      Object.assign(index.rows.find(r=>r.id==='check-dry')!,patch);
+      return index;
+    });
+    assert.throws(()=>read(s,{...edit,scope}),{code:'CORRUPT_STORE'});
+    assert.throws(()=>s.handoff(id,{...edit,scope}),{code:'CORRUPT_STORE'});
+    changeIndex(db,rev,'discovery',()=>before);
+    assert.deepEqual(read(s,edit).core.blockers,['check-dry']);
+  }
+  changeIndex<DiscoveryIndex>(db,rev,'discovery',index=>{
+    index.rows.push(index.rows.find(r=>r.id==='check-dry')!);
+    return index;
+  });
   assert.throws(()=>read(s,edit),{code:'CORRUPT_STORE'});
 });
 
