@@ -37,4 +37,8 @@ maintain --run --input approval.json
 - `unset` 需要对本次计划取得明确的 `manage_project` 授权。把计划返回的 `base_revision`、`plan_id` 和与项目匹配的 `authorization` 写入输入文件，使用 `maintain --run --input approval.json`。一次授权不启用日常维护。遇到 `STALE_PLAN` 或 `STALE_REVISION`，先重新核对计划。
 - `paused` 或 `revoked` 时停止。一次授权不能绕过暂停或撤销。查看策略用 `maintenance-policy`，经授权修改用 `maintenance-policy --input policy.json`。
 
-执行只处理可重建的历史投影及孤立 blob，保留当前修订、业务事件、备份和回执，使用空闲页，不运行 `VACUUM`。核对 `business_written=false`、`space_after` 和 `maintenance`。其中 `units` 为处理单元数，`pruned` 为移除投影数，`inspected` 和 `removed` 为检查与移除的 blob 数。首个不可分割的单元允许完成，`elapsed_ms` 可能超过软时间预算。`completed` 表示本批完成，`budget_exhausted` 时可在此安全停止。需要继续时先查看新计划和有效授权。维护不会合并候选、修改 CR 或替用户解决冲突。
+执行只处理可重建的历史投影及孤立 blob，保留当前修订、业务事件、备份和回执，使用空闲页，不运行 `VACUUM`。核对 `business_written=false`、`space_after` 和 `maintenance`。其中 `units` 为修订单元数，`pruned` 为移除投影数，`inspected` 和 `removed` 为检查与移除的 blob 数。首个不可分割的单元允许完成，`elapsed_ms` 可能超过软时间预算。`completed` 表示本批完成，`budget_exhausted` 时可在此安全停止。需要继续时先查看新计划和有效授权。维护不会合并候选、修改 CR 或替用户解决冲突。
+
+连续写入期间，维护会在建立索引和清扫之间轮换。清扫批次可以出现 `units=0` 且 `inspected>0`。扫描长队列时可能需要多批才能确认同一组对象可删除。检查 `removed`、索引位置和最终状态，不能把零删除量当成完成。
+
+如遇 `STALE_MAINTENANCE`，停止清扫。先查看 `compact-plan --no-vacuum`，经单独授权后用匹配的 `compact --no-vacuum --input FILE` 重置维护缓存。若计划本身报 `CORRUPT_STORE`，保留原库与备份，停止写入并复核。自动维护失败时先核对业务回执，不要换请求 ID 重交。

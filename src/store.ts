@@ -1896,6 +1896,9 @@ export class Store {
     const action=()=>{
       const project=this.project(projectId),state=this.storageState(projectId);
       if(state.mode!=='sqlite')fail(state.mode==='empty'?'NO_MEMORY':'UPGRADE_REQUIRED','Maintenance requires populated SQLite Memory.');
+      // Only --run owns writer.lock. Recover before opening any read-only
+      // snapshot so our own lock cannot mask a crashed writer's hot journal.
+      if(run)this.recoverSqliteUnderLock(projectId);
       // A corrupt stored authorization must not produce an executable plan.
       const active=this.activeMaintenancePolicy(projectId);
       const raw=active??this.maintenancePolicy(projectId).policy;
@@ -1923,7 +1926,6 @@ export class Store {
         if(r.base_revision!==space.revision)fail('STALE_REVISION','Memory changed. Review the current maintenance plan.');
         if(r.plan_id!==plan_id)fail('STALE_PLAN','Review the current maintenance plan before executing a batch.');
       }
-      this.recoverSqliteUnderLock(projectId);
       const maintenance=state.sqlite.maintain(settings,true);
       return {...summary,plan_id,status:maintenance.status,maintenance,space_after:spaceReport(state.sqlite.maintenanceSnapshot())};
     };

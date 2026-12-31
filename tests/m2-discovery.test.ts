@@ -1,12 +1,14 @@
 // TEST ONLY. Independent synthetic tiles and lanterns. No existing Memory is opened.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
-import { fixture, delta, id, manage } from './handoff-fixture.ts';
+import { DatabaseSync, StatementSync, type SQLInputValue } from 'node:sqlite';
+import { fixture, delta, id, manage, authorization, seed } from './handoff-fixture.ts';
+import { readFileSync } from 'node:fs';
+import { compileStream } from '../src/store.ts';
 import { createHash } from 'node:crypto';
 import { canonical, hash } from '../src/data.ts';
 import { REQUEST_BYTES } from '../src/limits.ts';
-import { discoveryChildren, encodeDiscovery, readDiscovery } from '../src/discovery-storage.ts';
+import { discoveryChildren, encodeDiscovery, readDiscovery, type DiscoveryReader } from '../src/discovery-storage.ts';
 import type { DiscoveryIndex, DiscoveryRow } from '../src/continuity-model.ts';
 
 function sample(count = 80): DiscoveryIndex {
@@ -296,4 +298,190 @@ test('a rehashed foreign SQLite discovery root blocks reads, compaction and a pr
   assert.equal(s.snapshot(id).revision,rev);
   database(db,d=>d.prepare('UPDATE revisions SET derived_map_json=? WHERE revision=?').run(original,rev));
   assert.equal(s.appendVerified(id,request).verification.status,'passed');
+});
+
+// These writes deliberately use no context token. Transactional reuse checks
+// must stand on their own even if no discovery query ran before publication.
+function unguarded(t:Parameters<typeof fixture>[0], count=32) {
+  const f=fixture(t,count);
+  const {s,rev}=f;
+  const prior=s.exportStream(id).stream!;
+  const event=seed(1).events.find(e=>e.type==='put_knowledge');
+  const addition={...event,id:'new-clay-observation',knowledge:{...event.knowledge,id:'porcelain',
+    summary:'TEST ONLY a second material'}};
+  const req={authorization,base_revision:rev,request_id:'add-porcelain',events:[addition]};
+  const stream={...prior,events:[...prior.events,addition]};
+  const full={authorization,base_revision:rev,stream};
+  function rejectAll(){
+    const counters=()=>database(f.db,d=>d.prepare(`SELECT r.revision, r.event_count,
+      (SELECT count(*) FROM revisions) AS snapshots, (SELECT count(*) FROM audit_log) AS receipts,
+      (SELECT count(*) FROM blobs) AS blobs FROM revisions r
+      WHERE revision=(SELECT value FROM store_meta WHERE key='current_revision')`).get());
+    const before=readFileSync(f.db), state=counters();
+    for(const publish of [()=>s.append(id,req),()=>s.appendVerified(id,req),()=>s.write(id,full)]){
+      assert.throws(publish,corrupt);
+      assert.deepEqual(counters(),state);
+      assert.deepEqual(readFileSync(f.db),before);
+      assert.equal(s.exportStream(id).revision,rev);
+    }
+  }
+  return {...f,req,full,rejectAll};
+}
+
+for(const fault of ['deleted','altered']){
+  test(`unguarded append, verified append and write reject ${fault} discovery objects before commit`,t=>{
+    const {s,db,rev,req,rejectAll}=unguarded(t);
+    const {key,index}=snapshot(db,rev);
+    const leaf=hash(index.rows.find(r=>r.id==='paper-9')!);
+    const bucket=database(db,d=>{
+      const select=d.prepare('SELECT payload_json FROM blobs WHERE checksum=?');
+      const get=(k:string)=>JSON.parse(String(select.get(k)!.payload_json));
+      return get(key).buckets.find((k:string)=>get(k).includes(leaf));
+    });
+    assert.ok(bucket);
+    for(const target of [leaf,bucket,key]){
+      const json=database(db,d=>{
+        const saved=d.prepare('SELECT payload_json FROM blobs WHERE checksum=?').get(target)!.payload_json;
+        if(fault==='deleted')d.prepare('DELETE FROM blobs WHERE checksum=?').run(target);
+        else d.prepare('UPDATE blobs SET payload_json=? WHERE checksum=?').run(saved+' ',target);
+        return saved;
+      });
+      rejectAll();
+      database(db,d=>d.prepare('INSERT OR REPLACE INTO blobs VALUES(?,?)').run(target,json));
+    }
+    assert.equal(s.appendVerified(id,req).verification.status,'passed');
+  });
+}
+
+test('non-parent discovery deduplication also verifies existing payloads on key collision',t=>{
+  const {s,db,rev,full,rejectAll}=unguarded(t);
+  const parent=snapshot(db,rev);
+  const fresh=pool();
+  const root=encodeDiscovery(compileStream(full.stream).discovery!,fresh.put);
+  const added=[...fresh.blobs.keys()].filter(k=>!parent.objects.has(k));
+  assert.equal(added.length,3);
+  for(const key of added){
+    database(db,d=>d.prepare('INSERT INTO blobs VALUES(?,?)').run(key,fresh.read(key)+' '));
+    rejectAll();
+    database(db,d=>d.prepare('UPDATE blobs SET payload_json=? WHERE checksum=?').run(fresh.read(key),key));
+  }
+  // Restored candidate objects can be reused without duplicating the rows.
+  const next=s.write(id,full);
+  assert.equal(snapshot(db,next.revision).key,root);
+  assert.equal(s.layered(id).ready_for_requested_action,true);
+});
+
+test('catalog A to B to A checks historical discovery pool hits even when B is fully readable',t=>{
+  const {s,db,rev}=fixture(t,2);
+  const a=snapshot(db,rev);
+  const original=seed(2).events[0];
+  const switchToB={...structuredClone(original),id:'catalog-indigo'};
+  switchToB.features[0].terms.push('TEST ONLY indigo');
+  const current=s.appendVerified(id,{authorization,base_revision:rev,request_id:'map-indigo',events:[switchToB]}).committed_revision;
+  const b=snapshot(db,current);
+  const prior=s.exportStream(id).stream!;
+  const back={authorization,base_revision:current,request_id:'restore-catalog',events:[{...original,id:'catalog-restored'}]};
+  const full={authorization,base_revision:current,stream:{...prior,events:[...prior.events,...back.events]}};
+  const row=hash(a.index.rows.find(r=>r.id==='paper-0')!);
+  const bucket=database(db,d=>{
+    const get=d.prepare('SELECT payload_json FROM blobs WHERE checksum=?');
+    const json=(key:string)=>JSON.parse(String(get.get(key)!.payload_json));
+    return json(a.key).buckets.find((k:string)=>json(k).includes(row));
+  });
+  assert.ok(bucket);
+  assert.deepEqual(compileStream(full.stream).discovery,a.index);
+  for(const key of [row,bucket,a.key]){
+    assert.ok(a.objects.has(key)&&!b.objects.has(key));
+    const saved=database(db,d=>{
+      const raw=String(d.prepare('SELECT payload_json FROM blobs WHERE checksum=?').get(key)!.payload_json);
+      // Valid JSON, wrong physical digest. Only the historical A object is affected.
+      d.prepare('UPDATE blobs SET payload_json=? WHERE checksum=?').run(raw+' ',key);
+      return raw;
+    });
+    for(const fault of ['changed','missing']){
+      if(fault==='missing')database(db,d=>d.prepare('DELETE FROM blobs WHERE checksum=?').run(key));
+      assert.deepEqual(snapshot(db,current).index,b.index);
+      assert.equal(s.layered(id).ready_for_requested_action,true);
+      const before=readFileSync(db);
+      for(const restore of [()=>s.append(id,back),()=>s.appendVerified(id,back),()=>s.write(id,full)]){
+        assert.throws(restore,corrupt);
+        assert.deepEqual(readFileSync(db),before);
+        assert.equal(s.exportStream(id).revision,current);
+      }
+    }
+    database(db,d=>d.prepare('INSERT INTO blobs VALUES(?,?)').run(key,saved));
+  }
+  const receipt=s.appendVerified(id,back);
+  assert.equal(receipt.verification.status,'passed');
+  assert.equal(snapshot(db,receipt.committed_revision).key,a.key);
+  assert.equal(s.appendVerified(id,back).changed,false);
+});
+
+test('a partially reclaimed orphan discovery graph can be created again after compact',t=>{
+  const {s,db,rev}=fixture(t,2);
+  const a=snapshot(db,rev);
+  const saved=database(db,d=>d.prepare('SELECT payload_json FROM blobs WHERE checksum=?').get(a.key)!.payload_json);
+  const original=seed(2).events[0];
+  const other={...structuredClone(original),id:'second-catalog'};
+  other.features[0].terms.push('TEST ONLY vermilion');
+  const current=s.append(id,{authorization,base_revision:rev,request_id:'new-color',events:[other]}).revision;
+  const plan=s.planCompact(id,{no_vacuum:true});
+  s.compact(id,{authorization:manage,base_revision:current,plan_id:plan.plan_id,no_vacuum:true});
+  // Model a batch that has retired A and removed the leaves but not the root.
+  database(db,d=>d.prepare('INSERT INTO blobs VALUES(?,?)').run(a.key,saved));
+  const receipt=s.appendVerified(id,{authorization,base_revision:current,request_id:'old-color',
+    events:[{...original,id:'returning-catalog'}]});
+  assert.equal(receipt.verification.status,'passed');
+  assert.deepEqual(snapshot(db,receipt.committed_revision).index,a.index);
+});
+
+test('batched reads reconstruct unordered rows and reject partial or duplicate responses before reuse',()=>{
+  const p=pool(), index=sample(530), root=encodeDiscovery(index,p.put);
+  const read: DiscoveryReader = p.read;
+  const leaf=hash(index.rows.at(-1)!);
+  for (const mode of ['healthy','missing','duplicate']) {
+    let batches=0;
+    read.batch=(keys,accept)=>{
+      batches++;
+      assert.ok(keys.length>0 && keys.length<=128);
+      for(const key of keys.toReversed()){
+        if(key===leaf && mode==='missing')continue;
+        accept(key,read(key));
+        if(key===leaf && mode==='duplicate')accept(key,read(key));
+      }
+    };
+    const reuse=()=>encodeDiscovery(index,p.put,{root,read});
+    p.writes.length=0;
+    if(mode==='healthy'){
+      assert.deepEqual(readDiscovery(root,read),index);
+      assert.equal(batches,6);
+      assert.equal(reuse(),root);
+      assert.equal(batches,12);
+    }else{
+      // Maintenance walks need only routing data. Writers must check leaves.
+      assert.ok(discoveryChildren(root,read).has(leaf));
+      assert.equal(batches,1);
+      assert.throws(()=>readDiscovery(root,read),corrupt);
+      assert.throws(reuse,corrupt);
+    }
+    assert.deepEqual(p.writes,[]);
+  }
+});
+
+test('SQLite reads 512 knowledge rows in bounded SQL batches for both recovery and unguarded publication',t=>{
+  const {s,req}=unguarded(t,512);
+  const iterate=StatementSync.prototype.iterate;
+  const batches:number[]=[];
+  t.mock.method(StatementSync.prototype,'iterate',function(this:StatementSync,...args:SQLInputValue[]){
+    if(this.sourceSQL.includes('WITH wanted(digest)'))batches.push(args.length);
+    return Reflect.apply(iterate,this,args);
+  });
+  const checkBatches=()=>{
+    assert.deepEqual(batches,[16,128,128,128,128,3]);
+    batches.length=0;
+  };
+  assert.equal(s.layered(id).ready_for_requested_action,true);
+  checkBatches();
+  assert.equal(s.append(id,req).changed,true);
+  checkBatches();
 });

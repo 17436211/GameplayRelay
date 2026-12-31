@@ -1,6 +1,6 @@
-import {encodeDiscovery, readDiscovery, discoveryChildren} from './discovery-storage.ts';
+import {encodeDiscovery, readDiscovery, discoveryChildren, type DiscoveryReader} from './discovery-storage.ts';
 import {PROJECTION_VERSION, PRE_INCREMENTAL_PROJECTION, READABLE_PROJECTIONS} from './version.ts';
-import {batch,maintenanceSchema,maintenanceState,resetMaintenance} from './maintenance.ts';
+import {batch,maintenanceSchema,maintenanceState,resetMaintenance,upgradeMaintenanceSchema} from './maintenance.ts';
 import type {Policy} from './maintenance.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
@@ -35,6 +35,17 @@ export type SqliteHistoryVersion = {
     reason: string;
   };
 };
+
+// Legacy snapshots and single-version entries point at one array. Multi-version
+// v2 entries point at ordered singleton arrays so old bodies remain immutable.
+type HistoryRef = string | string[];
+type HistoryMap = Record<string, HistoryRef>;
+
+// Joining [a] and [b] replaces the adjacent brackets with one comma.
+// Use the exact legacy array size for both writing and bounded reads.
+function historyBytes(total: number, bytes: number) {
+  return total ? total + bytes - 1 : bytes;
+}
 
 export type CompiledSnapshot = {
   stream: Stream;
@@ -380,13 +391,34 @@ export class SqliteProjectStore {
     return row.payload_json;
   }
 
-  private discoveryReader(db: DatabaseSync) {
+  private discoveryReader(db: DatabaseSync): DiscoveryReader {
     const get = db.prepare('SELECT payload_json FROM blobs WHERE checksum = ?');
-    return (key: string): string => {
+    const read: DiscoveryReader = (key: string): string => {
       const json = get.get(key)?.payload_json;
       if (typeof json !== 'string') fail('CORRUPT_STORE', 'Missing discovery object.');
       return json;
     };
+    const queries = new Map<number, ReturnType<DatabaseSync['prepare']>>();
+    read.batch = (keys, accept) => {
+      let query = queries.get(keys.length);
+      if (!query) {
+        // Keep the bounded list as the outer loop and use blobs' primary key
+        // for each lookup. No sorting or table scan is required.
+        const slots = keys.map(() => '(?)').join(',');
+        query = db.prepare(`WITH wanted(digest) AS (VALUES ${slots})
+          SELECT checksum, payload_json FROM wanted CROSS JOIN blobs WHERE checksum = wanted.digest`);
+        query.setReturnArrays(true);
+        queries.set(keys.length, query);
+      }
+      // Stream results through the codec's size and checksum guards rather
+      // than allocating a full batch of potentially large untrusted payloads.
+      for (const row of query.iterate(...keys)) {
+        if (typeof row[0] !== 'string' || typeof row[1] !== 'string')
+          fail('CORRUPT_STORE', 'Invalid discovery object.');
+        accept(row[0], row[1]);
+      }
+    };
+    return read;
   }
 
   private verifyDerivedInDb(db: DatabaseSync, key: string, name: DerivedIndexName, expected: Compiled) {
@@ -416,7 +448,7 @@ export class SqliteProjectStore {
     const refs = new Set([row.manifest_checksum, row.records_map_checksum, row.history_map_checksum,
       ...Object.values(derived), ...Object.values(this.parseChecksumMap(row.modules_map_json, 'modules')),
       ...Object.values(this.readChecksumMapInDb(db, row.records_map_checksum, 'records_map')),
-      ...Object.values(this.readChecksumMapInDb(db, row.history_map_checksum, 'history_map'))]);
+      ...Object.values(this.historyMapInDb(db, row.history_map_checksum)).flat()]);
     if (derived.discovery) {
       for (const key of discoveryChildren(derived.discovery, this.discoveryReader(db), this.projectId)) refs.add(key);
     }
@@ -454,6 +486,39 @@ export class SqliteProjectStore {
 
   private readChecksumMapInDb(db: DatabaseSync, checksum: string, label: string): Record<string, string> {
     return this.parseChecksumMap(this.readRawBlobInDb(db, checksum, label), label);
+  }
+
+  private historyMapInDb(db: DatabaseSync, checksum: string): HistoryMap {
+    const map = this.readBlobInDb<HistoryMap>(db, checksum, 'history_map');
+    if (!map || Array.isArray(map) || typeof map !== 'object') fail('CORRUPT_STORE', 'Invalid history map.');
+    Object.setPrototypeOf(map, null);
+    const valid = (key: unknown) => typeof key === 'string' && REVISION.test(key);
+    for (const ref of Object.values(map)) {
+      if (Array.isArray(ref) ? ref.length < 2 || ref.length > 100000 || !ref.every(valid) || new Set(ref).size !== ref.length : !valid(ref))
+        fail('CORRUPT_STORE', 'Invalid history version reference.');
+    }
+    return map;
+  }
+
+  private historyVersions(db: DatabaseSync, ref: HistoryRef, id: string): SqliteHistoryVersion[] {
+    const entries: SqliteHistoryVersion[] = [];
+    const get = db.prepare('SELECT payload_json FROM blobs WHERE checksum=?');
+    let total = 0;
+    for (const key of Array.isArray(ref) ? ref : [ref]) {
+      const raw = get.get(key)?.payload_json;
+      if (typeof raw !== 'string' || (total = historyBytes(total, Buffer.byteLength(raw))) > FILE_BYTES ||
+          createHash('sha256').update(raw).digest('hex') !== key)
+        fail('CORRUPT_STORE', `Missing or invalid history for ${id}.`);
+      let versions: unknown;
+      try { versions = JSON.parse(raw); } catch { fail('CORRUPT_STORE', 'Invalid history payload.'); }
+      if (!Array.isArray(versions) || !versions.length || (Array.isArray(ref) && versions.length !== 1))
+        fail('CORRUPT_STORE', 'Invalid history version list.');
+      for (const v of versions) {
+        if (!v || typeof v.event_id !== 'string' || typeof v.type !== 'string') fail('CORRUPT_STORE', 'Invalid history version.');
+        entries.push(v);
+      }
+    }
+    return entries;
   }
 
   private formatCanonicalStreamJson(schemaVersion: string, projectionVersion: string | null, eventsInnerJson: string): string {
@@ -649,7 +714,7 @@ export class SqliteProjectStore {
     let resolvedParent: RevisionRow | null = null;
     let parentInnerJson = '';
     let parentRecordsMap: Record<string, string> = Object.create(null);
-    let parentHistoryMap: Record<string, string> = Object.create(null);
+    let parentHistoryMap: HistoryMap = Object.create(null);
     let hasParentMaps = false;
 
     if (options?.verifiedParent && options.verifiedParent.row.event_count <= compiled.stream.events.length) {
@@ -657,7 +722,7 @@ export class SqliteProjectStore {
       parentInnerJson = options.verifiedParent.eventsInnerJson;
       if (this.hasProjections(resolvedParent)) {
         parentRecordsMap = this.readChecksumMapInDb(db, resolvedParent.records_map_checksum, 'records_map');
-        parentHistoryMap = this.readChecksumMapInDb(db, resolvedParent.history_map_checksum, 'history_map');
+        parentHistoryMap = this.historyMapInDb(db, resolvedParent.history_map_checksum);
         hasParentMaps = true;
       }
     } else if (parentRevision !== null) {
@@ -679,7 +744,7 @@ export class SqliteProjectStore {
         }
         if (resolvedParent && this.hasProjections(resolvedParent)) {
           parentRecordsMap = this.readChecksumMapInDb(db, resolvedParent.records_map_checksum, 'records_map');
-          parentHistoryMap = this.readChecksumMapInDb(db, resolvedParent.history_map_checksum, 'history_map');
+          parentHistoryMap = this.historyMapInDb(db, resolvedParent.history_map_checksum);
           hasParentMaps = true;
         }
       }
@@ -728,10 +793,36 @@ export class SqliteProjectStore {
     for (const name of DERIVED_INDEXES) {
       if (compiled.compiled[name] !== undefined) {
         if (name === 'discovery' && compiled.stream.projection_version === PROJECTION_VERSION) {
-          const root = hasParentMaps && resolvedParent?.projection_version === PROJECTION_VERSION
-            ? this.parseChecksumMap(resolvedParent.derived_map_json, 'derived').discovery : undefined;
-          derivedMap[name] = encodeDiscovery(compiled.compiled.discovery!, (key, raw) => { insBlob.run(key, raw); },
-            root ? { root, read: this.discoveryReader(db) } : undefined);
+          const read = this.discoveryReader(db);
+          let root: string | undefined;
+          if (hasParentMaps && resolvedParent?.projection_version === PROJECTION_VERSION) {
+            root = this.parseChecksumMap(resolvedParent.derived_map_json, 'derived').discovery;
+            if (!root) fail('CORRUPT_STORE', 'Missing parent discovery root.');
+          }
+          let inserted = 0, lastInserted: string | undefined, reused = false;
+          const candidate = encodeDiscovery(compiled.compiled.discovery!, (key, raw) => {
+            // A new key relative to the parent may already be in another
+            // revision. Verify the exact canonical bytes on a pool hit.
+            if (insBlob.run(key, raw).changes) {
+              inserted++;
+              lastInserted = key;
+            } else {
+              if (read(key) !== raw)
+                fail('CORRUPT_STORE', 'Conflicting discovery object in the blob pool.');
+              reused = true;
+            }
+          }, root ? { root, read } : undefined);
+          // A returning catalog can reuse an older root whose leaf vanished,
+          // or all of its children after losing just the root. Never silently
+          // rebuild a still-referenced graph. Partial *orphan* graphs after
+          // incremental collection may legitimately be populated again.
+          const rootCreated = lastInserted === candidate;
+          const childrenCreated = inserted > Number(rootCreated);
+          if (reused && rootCreated !== childrenCreated && db.prepare(
+            "SELECT 1 FROM revisions WHERE json_extract(derived_map_json, '$.discovery')=? LIMIT 1"
+          ).get(candidate))
+            fail('CORRUPT_STORE', 'Incomplete historical discovery graph.');
+          derivedMap[name] = candidate;
           continue;
         }
         const enc = encodeCanonical(compiled.compiled[name]);
@@ -760,7 +851,8 @@ export class SqliteProjectStore {
       }
     }
 
-    const historyMap: Record<string, string> = Object.create(null);
+    const historyMap: HistoryMap = Object.create(null);
+    const getHistory = db.prepare('SELECT payload_json FROM blobs WHERE checksum=?');
     const changedHistoryIds = new Set<string>();
     for (const [id, versions] of compiled.history) {
       const parentCsum = parentHistoryMap[id];
@@ -772,16 +864,31 @@ export class SqliteProjectStore {
       if (!mayHaveChanged) {
         historyMap[id] = parentCsum;
       } else {
-        const enc = encodeCanonical(versions);
-        if (parentCsum !== enc.checksum) {
-          insBlob.run(enc.checksum, enc.json);
-          changedHistoryIds.add(id);
-        }
-        historyMap[id] = enc.checksum;
+        // Recompute identities from the compiled facts. A replacement can
+        // change a past lifecycle or reorder entries, even at equal length.
+        const previous = new Set(Array.isArray(parentCsum) ? parentCsum : parentCsum ? [parentCsum] : []);
+        let total = 0;
+        const save = (part: SqliteHistoryVersion[]) => {
+          const enc = encodeCanonical(part);
+          total = historyBytes(total, enc.bytes);
+          if (total > FILE_BYTES)
+            fail('STORAGE_TOO_LARGE', `History for ${id} exceeds ${FILE_BYTES} bytes. CURRENT was not switched.`);
+          if (previous.has(enc.checksum) || !insBlob.run(enc.checksum, enc.json).changes) {
+            if (getHistory.get(enc.checksum)?.payload_json !== enc.json)
+              fail('CORRUPT_STORE', `Cannot reuse a missing or damaged history version for ${id}.`);
+          }
+          return enc.checksum;
+        };
+        const ref = compiled.stream.projection_version === PROJECTION_VERSION && versions.length > 1
+          ? versions.map(version => save([version])) : save(versions);
+        if (parentCsum === undefined || canonical(ref) !== canonical(parentCsum)) changedHistoryIds.add(id);
+        historyMap[id] = ref;
       }
     }
     const historyMapEncoded = encodeCanonical(historyMap);
-    insBlob.run(historyMapEncoded.checksum, historyMapEncoded.json);
+    if (!insBlob.run(historyMapEncoded.checksum, historyMapEncoded.json).changes &&
+        getHistory.get(historyMapEncoded.checksum)?.payload_json !== historyMapEncoded.json)
+      fail('CORRUPT_STORE', 'Cannot reuse a damaged history map.');
 
     const recordsMap: Record<string, string> = Object.create(null);
     // A review changes the projected pointer, not its history. Include earlier reviews
@@ -915,14 +1022,14 @@ export class SqliteProjectStore {
         fail('CORRUPT_STORE', 'Current record differs from events.');
       }
     }
-    const historyMap = this.readChecksumMapInDb(db, row.history_map_checksum, 'history_map');
+    const historyMap = this.historyMapInDb(db, row.history_map_checksum);
     if (Object.keys(historyMap).length !== expected.history.size) {
       fail('CORRUPT_STORE', 'Stored history entry count differs from events.');
     }
     for (const [id, versions] of expected.history) {
       const csum = historyMap[id];
       if (!csum) fail('CORRUPT_STORE', `Missing history record ${id} in SQLite revision.`);
-      const stored = this.readBlobInDb(db, csum, `history:${id}`);
+      const stored = this.historyVersions(db, csum, id);
       if (canonical(stored) !== canonical(versions)) {
         fail('CORRUPT_STORE', 'Stored history differs from the event-derived view.');
       }
@@ -1246,11 +1353,11 @@ export class SqliteProjectStore {
       const revision = this.requireCurrentRevisionInDb(db);
       const row = this.getRevisionRowInDb(db, revision);
       const manifest = this.readBlobInDb<Manifest>(db, row.manifest_checksum, 'manifest');
-      const historyMap = this.readChecksumMapInDb(db, row.history_map_checksum, 'history_map');
+      const historyMap = this.historyMapInDb(db, row.history_map_checksum);
       const entries = new Map<string, SqliteHistoryVersion[]>();
       for (const id of ids) {
         if (Object.hasOwn(historyMap, id)) {
-          entries.set(id, this.readBlobInDb<SqliteHistoryVersion[]>(db, historyMap[id], `history:${id}`));
+          entries.set(id, this.historyVersions(db, historyMap[id], id));
         }
       }
       return { revision, manifest, entries };
@@ -1323,7 +1430,7 @@ export class SqliteProjectStore {
         return {status:'passed',mode:'reconstructed',events:events.length,targets:ids.size};
       }
       const records=this.readChecksumMapInDb(db,row.records_map_checksum,'records_map');
-      const history=this.readChecksumMapInDb(db,row.history_map_checksum,'history_map');
+      const history=this.historyMapInDb(db,row.history_map_checksum);
       const indexes=this.parseChecksumMap(row.derived_map_json,'derived indexes');
       const expected=candidate??this.compileFn(this.reconstructStreamInDb(db,revision).stream);
       // Check both the physical blob and its association with this revision.
@@ -1337,7 +1444,7 @@ export class SqliteProjectStore {
         if(!!history[id]!==expected.history.has(id)||!!records[id]!==current.has(id))
           fail('CORRUPT_STORE','Target index entry differs from submitted events.');
         if(history[id]){
-          const versions=this.readBlobInDb<SqliteHistoryVersion[]>(db,history[id],'history');
+          const versions=this.historyVersions(db,history[id],id);
           if(canonical(versions)!==canonical(expected.history.get(id)))fail('CORRUPT_STORE','History readback differs.');
           for(const h of versions)if(eventIds.has(h.event_id))touched.add(h.event_id);
         }
@@ -1436,6 +1543,11 @@ export class SqliteProjectStore {
           params.onStaleRevision(currentRevision);
         }
 
+        // A previous v2 build did not understand per-version history edges.
+        // Fence its collector before publishing those roots, even when the
+        // policy is off. A lost maintenance cache never blocks the write.
+        if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='relay_gc'").get())
+          upgradeMaintenanceSchema(db);
         this.persistCompiledRevisionInDb(db, compiled, currentRevision, {
           preencodedStream: { json: nextStreamJson, checksum: newRevision, bytes: nextStreamBytes },
           verifiedParent: { row: currentRow, eventsInnerJson: currentInnerJson },

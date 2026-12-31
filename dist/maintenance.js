@@ -1,5 +1,6 @@
 import { object, fields, invalid } from "./continuity.js";
 import { RelayError } from "./model.js";
+import { hash } from "./data.js";
 export function policy(value) {
     const input = object(value);
     fields(input, ['state'], ['threshold_revisions', 'max_revisions', 'max_blobs', 'max_ms', 'retain_recent']);
@@ -18,12 +19,14 @@ export function policy(value) {
     return { state, threshold_revisions: amount('threshold_revisions', 8, 10000), max_revisions,
         max_blobs: amount('max_blobs', 128, 4096), max_ms: amount('max_ms', 40, 2000), retain_recent: amount('retain_recent', 2, 500) };
 }
-// Refcounts are a rebuildable cache. A watermark prevents sweeping before *every*
-// revision through the current high water mark has been indexed. No business
-// transaction depends on this cache. Manual rewrite/compaction invalidates it.
+// The cache is only a source of candidates. Every deletion has to pass
+// independent event and live-view checks inside the same write transaction.
 export const resetMaintenance = `
  DROP TRIGGER IF EXISTS relay_dirty_update;
  DROP TRIGGER IF EXISTS relay_dirty_delete;
+ DROP TRIGGER IF EXISTS relay_dirty_live;
+ DROP TRIGGER IF EXISTS relay_dirty_count;
+ DROP TABLE IF EXISTS relay_probe;
  DROP TABLE IF EXISTS relay_gc;
  DROP TABLE IF EXISTS relay_live;
 `;
@@ -32,16 +35,24 @@ export const resetMaintenance = `
 export const maintenanceSchema = `
  CREATE TABLE IF NOT EXISTS relay_gc(
    id INTEGER PRIMARY KEY, indexed INTEGER, retired INTEGER, swept INTEGER, last_run INTEGER, dirty INTEGER,
-   layout INTEGER NOT NULL CHECK(layout=2)
+   layout INTEGER NOT NULL CHECK(layout=2), sweep_debt INTEGER NOT NULL DEFAULT 0,
+   rescan INTEGER NOT NULL DEFAULT 0
  );
 `;
 const init = `
  ${maintenanceSchema}
- INSERT OR IGNORE INTO relay_gc VALUES(1,0,0,0,0,0,2);
+ INSERT OR IGNORE INTO relay_gc VALUES(1,0,0,0,0,0,2,0,0);
+ CREATE INDEX IF NOT EXISTS relay_delta ON revisions(delta_events_checksum);
+ CREATE INDEX IF NOT EXISTS relay_base ON revisions(base_events_checksum) WHERE base_events_checksum IS NOT NULL;
+ CREATE TABLE IF NOT EXISTS relay_probe(
+   id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL, through INTEGER NOT NULL, blocked INTEGER NOT NULL
+ ) STRICT;
  CREATE TABLE IF NOT EXISTS relay_live(checksum TEXT PRIMARY KEY,n INTEGER NOT NULL CHECK(n>=0)) WITHOUT ROWID;
  CREATE INDEX IF NOT EXISTS relay_unused ON relay_live(n) WHERE n=0;
  CREATE TRIGGER IF NOT EXISTS relay_dirty_live AFTER DELETE ON relay_live WHEN OLD.n>0
    BEGIN UPDATE relay_gc SET dirty=1; END;
+ CREATE TRIGGER IF NOT EXISTS relay_dirty_count AFTER UPDATE OF n ON relay_live WHEN OLD.n<>NEW.n
+   BEGIN UPDATE relay_gc SET dirty=1 WHERE dirty=0; END;
  CREATE TRIGGER IF NOT EXISTS relay_dirty_update AFTER UPDATE ON revisions BEGIN UPDATE relay_gc SET dirty=1; END;
  CREATE TRIGGER IF NOT EXISTS relay_dirty_delete AFTER DELETE ON revisions BEGIN UPDATE relay_gc SET dirty=1; END;
  CREATE INDEX IF NOT EXISTS relay_backup_before ON backups(before_revision);
@@ -58,15 +69,26 @@ export function maintenanceState(db, incremental = true) {
     const incompatible = incremental && (!hasWatermark || (gc !== undefined && gc.layout !== 2));
     return { gc, dirty: missing || incompatible || !!gc?.dirty };
 }
+// Also guards existing v2 databases against the earlier seven-column
+// positional INSERT. Altering the progress table never rewrites event data.
+export function upgradeMaintenanceSchema(db) {
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('relay_gc') WHERE name='rescan'").get()) {
+        db.exec('ALTER TABLE relay_gc ADD COLUMN sweep_debt INTEGER NOT NULL DEFAULT 0;');
+        db.exec('ALTER TABLE relay_gc ADD COLUMN rescan INTEGER NOT NULL DEFAULT 0;');
+    }
+}
 export function batch(db, p, start, roots, verify, catchUp = false) {
     const expired = () => performance.now() - start >= p.max_ms;
     db.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE;');
     let units = 0, pruned = 0, removed = 0, inspected = 0, committed = false;
+    const conflict = {};
     const report = (status) => ({ status, units, pruned, removed, inspected, elapsed_ms: Math.ceil(performance.now() - start) });
     try {
         if (maintenanceState(db).dirty)
             throw new RelayError('STALE_MAINTENANCE', 'Reference cache missing. Refresh with manual compact.');
+        upgradeMaintenanceSchema(db);
         db.exec(init);
+        db.exec('SAVEPOINT work');
         const state = db.prepare('SELECT * FROM relay_gc WHERE id=1').get();
         const high = Number(db.prepare('SELECT max(rowid) AS id FROM revisions').get().id);
         // rowid is an ordered cursor, not a count. Manual compaction can leave
@@ -79,7 +101,7 @@ export function batch(db, p, start, roots, verify, catchUp = false) {
         const thresholdReached = high - state.last_run >= p.threshold_revisions &&
             !!db.prepare('SELECT 1 FROM revisions WHERE rowid>? ORDER BY rowid LIMIT 1 OFFSET ?')
                 .get(state.last_run, p.threshold_revisions - 1);
-        if (!catchUp && !thresholdReached && state.indexed >= state.last_run && !pendingBefore(keepFrom(state.last_run))) {
+        if (!catchUp && !thresholdReached && !state.sweep_debt && !state.swept && !db.prepare('SELECT 1 FROM relay_probe').get() && state.indexed >= state.last_run && !pendingBefore(keepFrom(state.last_run))) {
             db.exec('COMMIT');
             committed = true;
             return report('below_threshold');
@@ -96,7 +118,7 @@ export function batch(db, p, start, roots, verify, catchUp = false) {
         const stop = {};
         // A slow first unit must finish or the same revision could starve on
         // every restart. Subsequent units can be rolled back at the deadline.
-        const timedOut = () => units > 0 && expired();
+        const timedOut = () => (units > 0 || inspected > 0) && expired();
         function unit(action) {
             db.exec('SAVEPOINT one');
             try {
@@ -113,6 +135,126 @@ export function batch(db, p, start, roots, verify, catchUp = false) {
                 throw e;
             }
         }
+        // A count can only veto a deletion. Independently check both event
+        // indexes and the materialized projections, including the unindexed tail.
+        const delta = db.prepare('SELECT rowid FROM revisions WHERE delta_events_checksum=? ORDER BY rowid LIMIT 1');
+        const base = db.prepare('SELECT rowid FROM revisions WHERE base_events_checksum=? ORDER BY rowid LIMIT 1');
+        const forget = db.prepare('DELETE FROM relay_live WHERE checksum=? AND n=0');
+        const del = db.prepare('DELETE FROM blobs WHERE checksum=?');
+        const unused = db.prepare('SELECT checksum FROM relay_live WHERE n=0 ORDER BY checksum LIMIT ?');
+        const scan = db.prepare(`SELECT b.rowid,b.checksum,l.n FROM blobs b
+     LEFT JOIN relay_live l ON l.checksum=b.checksum WHERE b.rowid>? ORDER BY b.rowid LIMIT ?`);
+        const tail = db.prepare('SELECT rowid,revision,manifest_checksum FROM revisions WHERE rowid>? ORDER BY rowid LIMIT 16');
+        const pinnedViews = db.prepare(`SELECT rowid,revision,manifest_checksum FROM revisions WHERE revision IN (
+     SELECT ? UNION SELECT before_revision FROM backups UNION SELECT after_revision FROM backups)`);
+        const probe = db.prepare('SELECT * FROM relay_probe WHERE id=1');
+        const saveProbe = db.prepare('INSERT OR REPLACE INTO relay_probe VALUES(1,?,?,?)');
+        let held;
+        let finished = false, deferred = false;
+        function addView(map, row) {
+            if (!row.manifest_checksum)
+                return;
+            for (const key of roots(row.revision, false)) {
+                if ((map.get(key) ?? Infinity) > row.rowid)
+                    map.set(key, row.rowid);
+            }
+        }
+        // Large backlogs must not turn a sweep into a full revision scan. Resume
+        // a packet against the immutable tail, binding the cursor to the exact
+        // keys and retaining vetoes only. Updates/deletes invalidate the cache.
+        // Always recheck CURRENT and *both* ends of every backup at deletion time.
+        function checkViews(keys) {
+            const prior = probe.get();
+            const resume = prior && Number(prior.through) <= high && prior.token === hash([keys, prior.through, prior.blocked]);
+            const from = resume ? Math.max(state.retired, Number(prior.through)) : state.retired;
+            let blocked = resume ? Number(prior.blocked) : 0;
+            const views = new Map();
+            const rows = tail.all(from);
+            for (const row of rows)
+                addView(views, row);
+            const through = rows.at(-1)?.rowid ?? high;
+            if (through < high) {
+                for (const [n, k] of keys.entries()) {
+                    const seq = views.get(k);
+                    if (seq === undefined)
+                        continue;
+                    if (seq <= state.indexed)
+                        throw conflict;
+                    blocked |= 1 << n;
+                }
+                saveProbe.run(hash([keys, through, blocked]), through, blocked);
+                return undefined;
+            }
+            if (prior)
+                db.exec('DELETE FROM relay_probe');
+            for (const row of pinnedViews.all(String(active))) {
+                if (row.rowid <= from)
+                    addView(views, row);
+            }
+            for (const [n, k] of keys.entries())
+                if ((blocked & (1 << n)) && !views.has(k))
+                    views.set(k, Infinity);
+            if (!resume)
+                held = views;
+            return views;
+        }
+        // After three turns spent entirely on indexing, allow one small sweep
+        // packet to go first. It consumes the same clock and blob budget, and
+        // preempts further retirement when the soft deadline is already reached.
+        function sweep() {
+            while (!finished && !deferred && inspected < p.max_blobs && !timedOut()) {
+                const size = Math.min(16, p.max_blobs - inspected);
+                const zeros = unused.all(size);
+                const rows = zeros.length ? zeros : scan.all(state.swept, size);
+                if (!rows.length) {
+                    state.swept = 0;
+                    db.exec('DELETE FROM relay_probe');
+                    // A previously unindexed view can be retired without ever adding
+                    // counts. Revisit its skipped blobs once before declaring completion.
+                    if (state.rescan) {
+                        state.rescan = 0;
+                        deferred = true;
+                    }
+                    else
+                        finished = true;
+                    break;
+                }
+                inspected += rows.length;
+                const candidates = rows.filter(row => !row.n).map(row => String(row.checksum));
+                const victims = [];
+                for (const key of candidates) {
+                    const event = Math.min(Number(delta.get(key)?.rowid ?? Infinity), Number(base.get(key)?.rowid ?? Infinity));
+                    if (event <= state.indexed)
+                        throw conflict;
+                    if (event === Infinity)
+                        victims.push(key);
+                }
+                if (victims.length) {
+                    const views = held ?? checkViews(victims);
+                    if (!views) {
+                        deferred = true;
+                        break;
+                    }
+                    for (const key of victims) {
+                        const seq = views.get(key);
+                        if (seq !== undefined && seq <= state.indexed)
+                            throw conflict;
+                        if (seq === undefined)
+                            removed += Number(del.run(key).changes);
+                        else
+                            state.rescan = 1;
+                    }
+                }
+                // Reuse by unindexed rows is legitimate. Their own indexing pass
+                // will recreate a positive count, so discard any stale zero hint.
+                for (const key of candidates)
+                    forget.run(key);
+                if (!zeros.length)
+                    state.swept = Number(rows.at(-1).rowid);
+            }
+        }
+        if (state.sweep_debt >= 3)
+            sweep();
         while (units < p.max_revisions && !timedOut()) {
             // Finish an already indexed, eligible prefix before chasing newer writes.
             const oldest = next.get(state.retired);
@@ -141,7 +283,7 @@ export function batch(db, p, start, roots, verify, catchUp = false) {
                         if (indexing)
                             add.run(key);
                         else if (!dec.run(key).changes)
-                            invalid('CORRUPT_STORE', 'Inconsistent reference count.');
+                            throw conflict;
                     }
                 }
                 if (prune && !indexing)
@@ -157,32 +299,28 @@ export function batch(db, p, start, roots, verify, catchUp = false) {
             }
             units++;
         }
-        if (state.indexed === high) {
-            const unused = db.prepare('SELECT checksum FROM relay_live WHERE n=0 LIMIT 1');
-            const sweep = db.prepare('SELECT rowid,checksum FROM blobs WHERE rowid>? ORDER BY rowid LIMIT 1');
-            const referenced = db.prepare('SELECT 1 FROM relay_live WHERE checksum=? AND n>0');
-            const forget = db.prepare('DELETE FROM relay_live WHERE checksum=? AND n=0');
-            const del = db.prepare('DELETE FROM blobs WHERE checksum=?');
-            while (inspected < p.max_blobs && ((!units && !inspected) || !expired())) {
-                const victim = unused.get() ?? sweep.get(state.swept);
-                if (!victim) {
-                    state.swept = 0;
-                    break;
-                }
-                if (victim.rowid !== undefined)
-                    state.swept = Number(victim.rowid);
-                inspected++;
-                if (!referenced.get(victim.checksum)) {
-                    removed += Number(del.run(victim.checksum).changes);
-                    forget.run(victim.checksum);
-                }
-            }
-        }
-        db.prepare('UPDATE relay_gc SET indexed=?, retired=?, swept=?, last_run=?,dirty=0 WHERE id=1').run(state.indexed, state.retired, state.swept, high);
-        const pending = state.indexed < high || pendingBefore(keep) || inspected === p.max_blobs;
+        // The preemption pass may have seen projections since cleared. Never
+        // reuse those facts across retirement or after advancing the watermark.
+        held = undefined;
+        if (pruned)
+            finished = false;
+        if (!deferred)
+            sweep();
+        const pending = state.indexed < high || pendingBefore(keep) || !finished;
+        const debt = finished ? 0 : deferred && !state.swept ? 1 : inspected ? 0 : Math.min(3, state.sweep_debt + 1);
+        db.prepare('UPDATE relay_gc SET indexed=?, retired=?, swept=?, last_run=?,dirty=0,sweep_debt=?,rescan=? WHERE id=1').run(state.indexed, state.retired, state.swept, high, debt, state.rescan);
         db.exec('COMMIT');
         committed = true;
-        return report(expired() || pending ? 'budget_exhausted' : 'completed');
+        return report(pending ? 'budget_exhausted' : 'completed');
+    }
+    catch (error) {
+        if (error !== conflict)
+            throw error;
+        // Preserve only the diagnostic. An earlier victim in the same batch
+        // must not disappear if a later candidate contradicts the cache.
+        db.exec('ROLLBACK TO work; RELEASE work; UPDATE relay_gc SET dirty=1 WHERE id=1; COMMIT');
+        committed = true;
+        throw new RelayError('STALE_MAINTENANCE', 'Reference counts disagree with retained data. Review compact-plan.');
     }
     finally {
         if (!committed)

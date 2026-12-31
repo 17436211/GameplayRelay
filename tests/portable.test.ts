@@ -46,6 +46,35 @@ function successJSON(child: Child): any {
   return JSON.parse(child.stdout.replace(/^\uFEFF/u, ''));
 }
 
+function executionPolicyBlocked(probe: Child): boolean {
+  if (probe.status === null || probe.status === 0) return false;
+  // PowerShell 5.1 can wrap even the help topic or exception name. Require
+  // both the security error and a policy-specific hint in the same stream.
+  return [probe.stderr, probe.stdout].some(stream => {
+    const compact = stream.replace(/\s+/gu, '');
+    return /PSSecurityException|FullyQualifiedErrorId:UnauthorizedAccess(?!\w)/iu.test(compact) &&
+      /runningscriptsisdisabled|about_Execution_Policies|LinkID=135170(?!\d)|执行策略|禁止运行脚本/iu.test(compact);
+  });
+}
+
+test('PowerShell probe distinguishes wrapped execution-policy refusals from launcher errors', () => {
+  // TEST ONLY. Simulate GBK bytes decoded as UTF-8 and line wraps inside ASCII identifiers.
+  const garbled = Buffer.from('d6d0cec4', 'hex').toString('utf8');
+  const probe = (stderr: string, status = 1) => executionPolicyBlocked({ status, stdout: '', stderr });
+  assert.equal(probe(garbled + ' relay.ps1 ' + garbled + ' about_Execution_Poli\r\n  cies\r\n' +
+    '+ CategoryInfo : ' + garbled + ' PSSe\r\ncurityException'), true);
+  assert.equal(probe(garbled + ' https://go.microsoft.com/fwlink/?LinkI\nD=135170\n' +
+    '+ FullyQualifiedErrorId : Unautho\r\nrizedAccess'), true);
+  assert.equal(probe('relay.ps1 禁止运行脚本\n+ CategoryInfo : SecurityError: (:) [], PSSecurityException'), true);
+  assert.equal(probe('running scripts is disabled\n+ FullyQualifiedErrorId : UnauthorizedAccess'), true);
+  assert.equal(probe('about_Execution_Policies\n+ FullyQualifiedErrorId : UnauthorizedAccess', 0), false);
+  assert.equal(probe('relay.ps1: Access denied\n+ FullyQualifiedErrorId : UnauthorizedAccess'), false);
+  assert.equal(probe('relay.ps1: about_Execution_Policies\n+ CategoryInfo : RuntimeException'), false);
+  assert.equal(probe('relay.ps1: LinkID=135170\n+ CategoryInfo : UnauthorizedAccessException'), false);
+  assert.equal(probe('about_Execution_Policies\n+ FullyQualifiedErrorId : UnauthorizedAccessException'), false);
+  assert.equal(probe('relay.ps1: The portable Node runtime is missing.'), false);
+});
+
 test('Windows portable product survives relocation without installed Node, npm or Python', { skip: skipReason }, async t => {
   // Extract the actual deliverable only once; no mutation or cleanup of release artifacts.
   const temporary = mkdtempSync(join(tmpdir(), 'gameplay-relay-portable-'));
@@ -123,10 +152,7 @@ test('Windows portable product survives relocation without installed Node, npm o
 
   for (const launcher of launchers) {
     const powerShellProbe = launcher.name === 'powershell-5.1' ? launcher.invoke(['--version']) : undefined;
-    const powerShellOutput = powerShellProbe ? `${powerShellProbe.stdout}\n${powerShellProbe.stderr}` : '';
-    const policyBlocked = powerShellProbe?.status !== 0 &&
-      /PSSecurityException|UnauthorizedAccess/iu.test(powerShellOutput) &&
-      /running scripts is disabled|about_Execution_Policies|执行策略|禁止运行脚本/iu.test(powerShellOutput);
+    const policyBlocked = powerShellProbe && executionPolicyBlocked(powerShellProbe);
     const launcherSkip = policyBlocked
       ? 'Windows PowerShell 5.1 blocked relay.ps1 under the existing execution policy; script behavior is unverified, and no policy change or bypass was attempted.'
       : false;

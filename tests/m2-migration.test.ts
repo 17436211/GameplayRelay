@@ -90,6 +90,21 @@ for (const [name,cli] of oldBuilds) {
       assert.equal(replay.committed_revision,previous.revision);
     };
     checkOld();
+    // Pin the unique pre-upgrade discovery root independently of relay_live.
+    // Rebuild through compact below, then confirm the original rollback works.
+    if (name==='v1 fixture') {
+      s.maintenancePolicy(id,{state:'enabled',authorization:manage,retain_recent:1});
+      s.runMaintenance(id);
+      const d=new DatabaseSync(db);
+      try {
+        const root=JSON.parse(String(d.prepare('SELECT derived_map_json FROM revisions WHERE revision=?').get(previous.revision)!.derived_map_json)).discovery;
+        assert.equal(d.prepare('UPDATE relay_live SET n=0 WHERE checksum=? AND n>0').run(root).changes,1);
+        d.exec('UPDATE relay_gc SET dirty=0');
+        assert.throws(()=>s.maintain(id,{},true),{code:'STALE_MAINTENANCE'});
+        assert.equal(d.prepare('SELECT dirty FROM relay_gc').get()!.dirty,1);
+        assert.ok(d.prepare('SELECT 1 FROM blobs WHERE checksum=?').get(root));
+      }finally{d.close();}
+    }
     const plan=s.planCompact(id,{no_vacuum:true});
     s.compact(id,{no_vacuum:true,plan_id:plan.plan_id,base_revision:plan.base_revision,authorization:manage});
     checkOld();

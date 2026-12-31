@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { canonical, hash } from './data.ts';
+import { hash } from 'node:crypto';
+import { canonical } from './data.ts';
 import { validateCodeReferences } from './continuity.ts';
 import { RelayError } from './model.ts';
 import { FILE_BYTES, REQUEST_BYTES } from './limits.ts';
@@ -9,14 +9,18 @@ import type { DiscoveryIndex, DiscoveryRow } from './continuity-model.ts';
 // never requires replaying a chain of changes to other discovery snapshots.
 const LAYOUT = 'discovery-v1';
 const BUCKETS = 16;
+const BATCH_SIZE = 128;
 const CHECKSUM = /^[0-9a-f]{64}$/;
 const MAX_ROWS = 200_000;
 const MAX_TOTAL_ROW_BYTES = 256 * 1024 * 1024;
 const kinds = new Set(['requirement', 'state', 'question', 'decision', 'code_pointer', 'scoped_decision', 'knowledge', 'task']);
-type Read = (checksum: string) => string;
+export type DiscoveryReader = {
+  (checksum: string): string;
+  batch?: (keys: string[], accept: (key: string, raw: string) => void) => void;
+};
 type Put = (checksum: string, json: string) => void;
 type Root = Omit<DiscoveryIndex, 'rows'> & { layout: typeof LAYOUT; count: number; buckets: string[] };
-type Parent = { root: string; read: Read };
+type Parent = { root: string; read: DiscoveryReader };
 
 function corrupt(reason: string): never {
   throw new RelayError('CORRUPT_STORE', 'Invalid discovery ' + reason + '.');
@@ -26,8 +30,8 @@ function capacity(): never {
   throw new RelayError('CONTINUITY_CAPACITY', 'Discovery object or reconstruction budget exceeded.');
 }
 
-const bucketOf = (id: string) => parseInt(hash(id)[0], 16);
-const checksum = (raw: string) => createHash('sha256').update(raw, 'utf8').digest('hex');
+const checksum = (raw: string) => hash('sha256', raw, 'hex');
+const bucketOf = (id: string) => parseInt(checksum(canonical(id))[0], 16);
 const validKey = (x: unknown): x is string => typeof x === 'string' && CHECKSUM.test(x);
 const isObject = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const text = (x: unknown): x is string => typeof x === 'string' && x.length > 0;
@@ -37,12 +41,30 @@ function parse(raw: string): unknown {
   try { return JSON.parse(raw); } catch { return corrupt('JSON'); }
 }
 
-function load(key: string, read: Read, limit = REQUEST_BYTES): string {
-  if (!validKey(key)) corrupt('digest');
-  const raw = read(key);
+function checked(key: string, raw: string, limit = REQUEST_BYTES): string {
   if (typeof raw !== 'string' || Buffer.byteLength(raw) > limit || checksum(raw) !== key)
     corrupt('object or checksum');
   return raw;
+}
+
+// SQL batches have no result order. Restore the digest list's order and reject
+// missing, duplicate or unexpected rows even when a batch is partly readable.
+function loadMany(keys: string[], read: DiscoveryReader, accept: (raw: string, index: number) => void) {
+  if (!read.batch) {
+    keys.forEach((key, i) => accept(checked(key, read(key)), i));
+    return;
+  }
+  for (let offset = 0; offset < keys.length; offset += BATCH_SIZE) {
+    const chunk = keys.slice(offset, offset + BATCH_SIZE);
+    const pending = new Map(chunk.map((key, i) => [key, offset + i]));
+    read.batch(chunk, (key, raw) => {
+      const index = pending.get(key);
+      if (index === undefined) corrupt('unexpected object');
+      pending.delete(key);
+      accept(checked(key, raw), index);
+    });
+    if (pending.size) corrupt('missing object');
+  }
 }
 
 // Validate the fields dereferenced by query, recovery and scope checks. Do
@@ -68,8 +90,9 @@ function checkRow(x: unknown, prior?: string): asserts x is DiscoveryRow {
   }
 }
 
-function readRoot(key: string, read: Read, expectedProjectId?: string): DiscoveryIndex | Root {
-  const x = parse(load(key, read, FILE_BYTES));
+function readRoot(key: string, read: DiscoveryReader, expectedProjectId?: string): DiscoveryIndex | Root {
+  if (!validKey(key)) corrupt('digest');
+  const x = parse(checked(key, read(key), FILE_BYTES));
   if (!isObject(x) || x.schema_version !== '0.1' || !text(x.project_id)) corrupt('root');
   if (expectedProjectId !== undefined && x.project_id !== expectedProjectId) corrupt('project identity');
   if (x.layout === undefined) {
@@ -87,49 +110,61 @@ function readRoot(key: string, read: Read, expectedProjectId?: string): Discover
 
 // A maintenance walk reads only the root and up to 16 distinct lists. Empty
 // buckets share a list object and must be counted once per revision.
-function walk(root: Root, read: Read, visit?: (key: string, bucket: number, ordinal: number) => void) {
+function walk(root: Root, read: DiscoveryReader) {
   const children = new Set(root.buckets);
+  const keys = [...children];
   const lists = new Map<string, string[]>();
+  loadMany(keys, read, (json, i) => {
+    const list = parse(json);
+    if (!Array.isArray(list) || list.length > root.count || !list.every(validKey)) corrupt('bucket');
+    lists.set(keys[i], list);
+  });
+  const groups = root.buckets.map(key => lists.get(key)!);
   let count = 0;
-  for (const [bucket, key] of root.buckets.entries()) {
-    let list = lists.get(key);
-    if (!list) {
-      const raw = parse(load(key, read));
-      if (!Array.isArray(raw) || raw.length > root.count || !raw.every(validKey)) corrupt('bucket');
-      list = raw;
-      lists.set(key, list);
-    }
+  for (const list of groups) {
     count += list.length;
     if (count > root.count) corrupt('row count');
-    for (const [ordinal, rowKey] of list.entries()) {
+    for (const rowKey of list) {
       if (children.has(rowKey)) corrupt('duplicate row digest');
       children.add(rowKey);
-      visit?.(rowKey, bucket, ordinal);
     }
   }
   if (count !== root.count) corrupt('row count');
-  return children;
+  return { children, groups };
 }
 
-export function discoveryChildren(rootChecksum: string, read: Read, expectedProjectId?: string): Set<string> {
+export function discoveryChildren(rootChecksum: string, read: DiscoveryReader, expectedProjectId?: string): Set<string> {
   const root = readRoot(rootChecksum, read, expectedProjectId);
-  return 'layout' in root ? walk(root, read) : new Set();
+  return 'layout' in root ? walk(root, read).children : new Set();
 }
 
-export function readDiscovery(rootChecksum: string, read: Read, expectedProjectId?: string): DiscoveryIndex {
-  const root = readRoot(rootChecksum, read, expectedProjectId);
-  if (!('layout' in root)) return root;
-  const rows: DiscoveryRow[] = [];
+// Reuse additionally requires proof that all referenced leaf payloads still
+// exist and hash correctly. Writers need no second parsed copy of the index.
+function loadRows(groups: string[][], read: DiscoveryReader, rows?: DiscoveryRow[]) {
   let total = 0;
-  walk(root, read, (key, bucket, ordinal) => {
-    const raw = load(key, read);
+  loadMany(groups.flat(), read, (raw, i) => {
     total += Buffer.byteLength(raw);
     if (total > MAX_TOTAL_ROW_BYTES) corrupt('reconstruction size');
-    const row = parse(raw);
-    checkRow(row, ordinal ? rows[rows.length - 1].id : undefined);
-    if (bucketOf(row.id) !== bucket) corrupt('bucket routing');
-    rows.push(row);
+    if (rows) rows[i] = parse(raw) as DiscoveryRow;
   });
+}
+
+export function readDiscovery(rootChecksum: string, read: DiscoveryReader, expectedProjectId?: string): DiscoveryIndex {
+  const root = readRoot(rootChecksum, read, expectedProjectId);
+  if (!('layout' in root)) return root;
+  const { groups } = walk(root, read);
+  const rows: DiscoveryRow[] = [];
+  loadRows(groups, read, rows);
+  let index = 0;
+  for (const [bucket, list] of groups.entries()) {
+    let prior: string | undefined;
+    for (let i = 0; i < list.length; i++) {
+      const row = rows[index++];
+      checkRow(row, prior);
+      if (bucketOf(row.id) !== bucket) corrupt('bucket routing');
+      prior = row.id;
+    }
+  }
   rows.sort((a, b) => a.id.localeCompare(b.id, 'en'));
   return { schema_version: root.schema_version, project_id: root.project_id, rows };
 }
@@ -137,8 +172,16 @@ export function readDiscovery(rootChecksum: string, read: Read, expectedProjectI
 export function encodeDiscovery(index: DiscoveryIndex, put: Put, previous?: Parent): string {
   if (index.schema_version !== '0.1' || !text(index.project_id) || !Array.isArray(index.rows)) corrupt('index');
   if (index.rows.length > MAX_ROWS) capacity();
-  const existing = previous ? discoveryChildren(previous.root, previous.read, index.project_id) : new Set<string>();
-  if (previous) existing.add(previous.root);
+  let existing = new Set<string>();
+  if (previous) {
+    const parent = readRoot(previous.root, previous.read, index.project_id);
+    if ('layout' in parent) {
+      const { groups, children } = walk(parent, previous.read);
+      loadRows(groups, previous.read);
+      existing = children;
+    }
+    existing.add(previous.root);
+  }
   const groups = Array.from({ length: BUCKETS }, (): string[] => []);
   let total = 0;
   const save = (value: unknown, row = false) => {

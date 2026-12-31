@@ -62,7 +62,7 @@ test('sparse revision rowids keep exactly the newest N full views, with no arith
   assert.equal(s.layered(id).status,'ready');
 });
 
-test('large units survive a time cutoff, advance both watermarks, and only sweep after catch-up',t=>{
+test('a forced cutoff rotates the first unit between indexing and verified sweeping before catch-up',t=>{
   const {s,db,mem}=fixture(t,160);
   for(let i=0;i<5;i++)change(s,i);
   dbRead(db,d=>d.prepare('INSERT INTO blobs VALUES(?,?)').run(hash('TEST ONLY orphan'),JSON.stringify('TEST ONLY orphan')));
@@ -72,13 +72,18 @@ test('large units survive a time cutoff, advance both watermarks, and only sweep
   const step=()=> (run(['maintenance-policy','--run','--store',mem,'--project',id]) as
     {maintenance:{units:number;inspected:number;status:string}}).maintenance;
   const progress=()=>dbRead(db,d=>d.prepare('SELECT indexed,retired,swept FROM relay_gc').get()!);
-  for(let i=1;i<=6;i++){
+  let indexed=0,early=false;
+  for(let i=0;i<9&&indexed<6;i++){
     const part=step();
-    assert.equal(part.units,1);
     assert.equal(part.status,'budget_exhausted');
-    assert.equal(progress().indexed,i);
-    if(i<6)assert.equal(part.inspected,0);
+    assert.equal(part.units+Number(part.inspected>0),1);
+    assert.ok(part.inspected<=16);
+    indexed+=part.units;
+    assert.equal(progress().indexed,indexed);
+    if(indexed<6&&part.inspected>0)early=true;
   }
+  assert.equal(early,true);
+  assert.equal(indexed,6);
   assert.equal(progress().retired,5);
   const previous=progress().swept;
   assert.ok(step().inspected>0);

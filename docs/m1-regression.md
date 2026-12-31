@@ -12,7 +12,7 @@ git archive d5c405a | tar -x -C "$base"
 (cd "$base" && npm ci && npm run build)
 export RELAY_BASELINE_CLI="$base/dist/cli.js"
 prior="$(mktemp -d)"
-git archive a2e96f2 | tar -x -C "$prior"
+git archive fe830f1 | tar -x -C "$prior"
 export RELAY_M1_CLI="$prior/dist/cli.js"
 npm ci
 npm run check
