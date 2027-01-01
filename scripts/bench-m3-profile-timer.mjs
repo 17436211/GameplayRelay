@@ -62,7 +62,8 @@ function inject(source, begin, end, anchors) {
 
 const transforms = {
   'store.js'(s) {
-    s = inject(s, 'function compile(value) {', 'export function compileStream(', [
+    const owned=s.includes('function compile(value, ownedPrefix = 0) {');
+    s = inject(s, owned ? 'function compile(value, ownedPrefix = 0) {' : 'function compile(value) {', 'export function compileStream(', [
       ['compileProject', 'if (!hasCatalog)\n        fail'],
       ['compileContinuity', 'if (continuityStream)\n        continuity.project'],
       ['compileCR', 'if (crStatuses) {\n        compiled.cr_statuses']
@@ -71,7 +72,7 @@ const transforms = {
       ['lock', 'const unlock = this.acquireLocks(projectId, needsRegistry'],
       ['open', 'let staging;'],
       ['guard', 'const view = this.handoffView(projectId);'],
-      ['compileReplay', 'const compiled = compile(candidate);\n                        if'],
+      ['compileReplay', owned ? 'const compiled = compile(candidate, incremental ? current.stream.events.length : 0);' : 'const compiled = compile(candidate);\n                        if'],
       ['constraints', 'if (compiled.stream.schema_version !== \'0.1\' && !compiled.compiled.manifest.legacy_write_guard)\n                            fail'],
       ['daily', 'const maintenance = receipt.changed ? this.daily'],
       ['unlock', 'unlock();']

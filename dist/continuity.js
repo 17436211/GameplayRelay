@@ -134,13 +134,16 @@ export class Continuity {
         this.currentProjection = currentProjection;
         this.supportsCrStatuses = supportsCrStatuses;
     }
-    recordHistory(r, event) {
+    // During an SQLite append only, prior events are private, freshly parsed
+    // JSON. These versions are immutable: changes install a new record. Keep
+    // the clone for public compilation and all caller-supplied events.
+    recordHistory(r, event, owned = false) {
         const history = this.lifecycle.input.history.get(r.id) ?? [];
-        history.push({ event_id: event.id, at: event.recorded_at, type: r.kind, lifecycle: r.lifecycle, source_ref: event.source_ref, record: structuredClone(r), ...(r.replaced_by ? { replaced_by: r.replaced_by } : {}) });
+        history.push({ event_id: event.id, at: event.recorded_at, type: r.kind, lifecycle: r.lifecycle, source_ref: event.source_ref, record: owned ? r : structuredClone(r), ...(r.replaced_by ? { replaced_by: r.replaced_by } : {}) });
         this.lifecycle.input.history.set(r.id, history);
         this.lifecycle.input.historyLowerIds.add(r.id.toLowerCase());
     }
-    handle(e, features) {
+    handle(e, features, owned = false, at) {
         if (!['put_knowledge', 'put_scoped_decision', 'put_task', 'retire_memory', 'select_task'].includes(e.type))
             return false;
         const base = ['id', 'type', 'recorded_at', 'source_ref'];
@@ -179,12 +182,12 @@ export class Continuity {
         const r = atField(payload, () => object(e[payload]));
         const shared = ['id', 'summary', 'scopes', 'requirement_refs', 'source_ref', 'code_refs'];
         atField(payload, () => fields(r, [...shared, ...(kind === 'knowledge' ? ['kind', 'body', 'applies_when', 'not_for', 'aliases', 'evidence'] : kind === 'task' ? ['status', 'goal', 'last_completed', 'in_progress', 'next_action', 'preconditions', 'record_refs', 'capture'] : ['status', 'rationale', 'alternatives'])]), { record_id: r.id });
-        atField(payload, () => validateShared(r, features, this.lifecycle, Date.parse(e.recorded_at)), { record_id: r.id });
+        atField(payload, () => validateShared(r, features, this.lifecycle, at ?? Date.parse(e.recorded_at)), { record_id: r.id });
         const old = this.records.get(r.id);
         if (old) {
             if (old.kind !== kind || old.lifecycle !== 'active' || old.version !== e.expected_version)
                 invalid('STALE_RECORD', 'Record type, lifecycle or expected version differs.');
-            if (Date.parse(e.recorded_at) < Date.parse(old.updated_at))
+            if (e.recorded_at !== old.updated_at && (at ?? Date.parse(e.recorded_at)) < Date.parse(old.updated_at))
                 invalid('STALE_RECORD', 'Cannot replace a record with an earlier observation.');
         }
         else {
@@ -274,7 +277,7 @@ export class Continuity {
         }
         const next = { id: r.id, kind, version: (old?.version ?? 0) + 1, lifecycle: 'active', updated_at: e.recorded_at, data: r };
         this.records.set(next.id, next);
-        this.recordHistory(next, e);
+        this.recordHistory(next, e, owned);
         if (kind === 'task' && r.status === 'completed' && this.activeTask === r.id)
             this.activeTask = null;
         return true;

@@ -226,7 +226,7 @@ function pointer(value) {
         fail('UNSAFE_PATH', 'CodePointer path must be relative to its project workspace without traversal.');
     return p;
 }
-function compile(value) {
+function compile(value, ownedPrefix = 0) {
     const raw = obj(value, 'stream');
     fields(raw, ['schema_version', 'project_id', 'events', 'projection_version'], ['schema_version', 'project_id', 'events'], 'stream');
     if (!['0.1', '0.2', '0.3'].includes(raw.schema_version))
@@ -283,6 +283,7 @@ function compile(value) {
             fail('INVALID_REFERENCE', `Requirement ${id} is missing, inactive, or outside this scope.`);
         return target;
     };
+    let priorClock, priorTime = 0;
     for (const [index, value] of events.entries()) {
         const e = obj(value, `events[${index}]`);
         const eventId = validId(e.id, 'event.id');
@@ -310,7 +311,11 @@ function compile(value) {
         if (modern && !modernStream)
             fail('UPGRADE_REQUIRED', 'recorded_at events require Memory 0.2; preview and apply upgrade first.');
         source(e.source_ref, 'event.source_ref');
-        const at = date(e[clock], `event.${clock}`);
+        const timestamp = e[clock];
+        const at = priorClock !== undefined && timestamp === priorClock
+            ? priorTime : date(timestamp, `event.${clock}`);
+        priorClock = timestamp;
+        priorTime = at;
         if (!modern) {
             if (at < lastAt)
                 fail('EVENT_ORDER', 'Legacy event timestamps must not decrease.');
@@ -347,7 +352,7 @@ function compile(value) {
                     }
                 }
         }
-        if (continuityStream && atField('events[' + index + ']', () => continuity.handle(e, features)))
+        if (continuityStream && atField('events[' + index + ']', () => continuity.handle(e, features, index < ownedPrefix, at)))
             continue;
         if (questionStream && questions.handle(e, features))
             continue;
@@ -1167,7 +1172,7 @@ export class Store {
                             const taskId = input.events.find(e => e.type === 'put_task')?.task.id ?? null;
                             checkGuard(view, guard, input.events, candidateDigest(candidate, current.stream.events.length, current.eventsInnerJson), scope => checkBoundaries(view, scope, taskId, input.events));
                         }
-                        const compiled = compile(candidate);
+                        const compiled = compile(candidate, incremental ? current.stream.events.length : 0);
                         if (compiled.stream.schema_version !== '0.1' && !compiled.compiled.manifest.legacy_write_guard)
                             fail('UPGRADE_REQUIRED', 'The v0.2 stream needs a compatibility guard; upgrade it before publishing.');
                         if (compiled.stream.project_id !== projectId)

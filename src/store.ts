@@ -159,7 +159,7 @@ type CommitReceipt = {
   maintenance?: ReturnType<SqliteProjectStore['maintain']> | {status:string;code:string};
 };
 type Compilation = { stream: Stream; compiled: Compiled; history: Map<string, HistoryVersion[]>; time_evidence: Map<string, TimeEvidence> };
-function compile(value: unknown): Compilation {
+function compile(value: unknown, ownedPrefix = 0): Compilation {
   const raw = obj(value, 'stream'); fields(raw, ['schema_version', 'project_id', 'events', 'projection_version'], ['schema_version', 'project_id', 'events'], 'stream');
   if (!['0.1', '0.2', '0.3'].includes(raw.schema_version as string)) fail('INVALID_SCHEMA', 'Stream schema_version must be 0.1, 0.2 or 0.3.');
   const lifecycleStream = raw.schema_version === '0.3';
@@ -199,6 +199,7 @@ function compile(value: unknown): Compilation {
     if (!target || recordTypes.get(id) !== 'requirement' || !sameScope(r, target) || (active && !currentReq.has(id))) fail('INVALID_REFERENCE', `Requirement ${id} is missing, inactive, or outside this scope.`);
     return target as Requirement;
   };
+  let priorClock: string | undefined, priorTime = 0;
   for (const [index, value] of events.entries()) {
     const e = obj(value, `events[${index}]`); const eventId = validId(e.id, 'event.id');
     if (eventIds.has(eventId.toLowerCase())) fail('DUPLICATE_EVENT', `Duplicate event ID ${eventId}.`); eventIds.add(eventId.toLowerCase());
@@ -214,7 +215,11 @@ function compile(value: unknown): Compilation {
     }
     const modern = 'recorded_at' in e; const clock = modern ? 'recorded_at' : 'at';
     if (modern && !modernStream) fail('UPGRADE_REQUIRED', 'recorded_at events require Memory 0.2; preview and apply upgrade first.');
-    source(e.source_ref, 'event.source_ref'); const at = date(e[clock], `event.${clock}`);
+    source(e.source_ref, 'event.source_ref');
+    const timestamp=e[clock];
+    const at = priorClock !== undefined && timestamp === priorClock
+      ? priorTime : date(timestamp, `event.${clock}`);
+    priorClock=timestamp as string; priorTime=at;
     if (!modern) { if (at < lastAt) fail('EVENT_ORDER', 'Legacy event timestamps must not decrease.'); lastAt = at; }
     if (e.type === 'define_catalog') {
       fields(e, ['id', clock, 'source_ref', 'type', 'features'], ['id', clock, 'source_ref', 'type', 'features'], 'event');
@@ -237,7 +242,7 @@ function compile(value: unknown): Compilation {
         }
       }
     }
-    if(continuityStream && atField('events['+index+']',()=>continuity.handle(e,features)))continue;
+    if(continuityStream && atField('events['+index+']',()=>continuity.handle(e,features,index<ownedPrefix,at)))continue;
     if(questionStream && questions.handle(e,features))continue;
     if (lifecycleStream && lifecycle.handle(e)) continue;
     let record: Requirement | StateRecord | Decision | CodePointer; let type: string;
@@ -803,7 +808,7 @@ export class Store {
               checkGuard(view,guard,input.events as Event[],candidateDigest(candidate as Stream,current.stream.events.length,current.eventsInnerJson),scope=>
                 checkBoundaries(view,scope,taskId,input.events as Record<string,unknown>[]));
             }
-            const compiled = compile(candidate);
+            const compiled = compile(candidate, incremental ? current.stream.events.length : 0);
             if (compiled.stream.schema_version !== '0.1' && !compiled.compiled.manifest.legacy_write_guard)
               fail('UPGRADE_REQUIRED', 'The v0.2 stream needs a compatibility guard; upgrade it before publishing.');
             if (compiled.stream.project_id !== projectId) fail('PROJECT_MISMATCH', 'Stream does not belong to the selected project.');

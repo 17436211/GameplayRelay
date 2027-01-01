@@ -1,6 +1,7 @@
 import { checkRetainedDiscovery, encodeDiscovery, readDiscovery, discoveryChildren } from "./discovery-storage.js";
 import { PROJECTION_VERSION, PRE_INCREMENTAL_PROJECTION, READABLE_PROJECTIONS } from "./version.js";
 import { batch, maintenanceSchema, maintenanceState, resetMaintenance, upgradeMaintenanceSchema } from "./maintenance.js";
+import { isUtf8 } from 'node:buffer';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, hash as digest } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -500,8 +501,60 @@ export class SqliteProjectStore {
         const projPart = projectionVersion !== null ? `"projection_version":${JSON.stringify(projectionVersion)},` : '';
         return `{"events":[${eventsInnerJson}],"project_id":${JSON.stringify(this.projectId)},${projPart}"schema_version":${JSON.stringify(schemaVersion)}}`;
     }
+    // Validate the immutable event slices on this connection, before parsing
+    // or using the running hash. No persisted checkpoint/cache is trusted.
+    // For maintenance we need the proof only, never the full JSON string.
+    verifiedChain(db, row) {
+        const utf8 = db.prepare('PRAGMA encoding').get()?.encoding === 'UTF-8';
+        const lookup = db.prepare(utf8
+            ? "SELECT CAST(payload_json AS BLOB) AS raw FROM blobs WHERE checksum=? AND typeof(payload_json)='text'"
+            : 'SELECT payload_json AS raw FROM blobs WHERE checksum=?');
+        const chunks = [];
+        const seen = new Set();
+        let cursor = row;
+        for (;;) {
+            if (seen.has(cursor.revision))
+                fail('CORRUPT_STORE', 'Cycle detected in revision parent lineage.');
+            seen.add(cursor.revision);
+            const key = cursor.base_events_checksum ?? cursor.delta_events_checksum;
+            const value = lookup.get(key)?.raw;
+            if (!(value instanceof Uint8Array) && typeof value !== 'string')
+                fail('CORRUPT_STORE', 'Missing event slice.');
+            const raw = typeof value === 'string' ? Buffer.from(value) : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+            if (raw.byteLength > FILE_BYTES || raw[0] !== 91 || raw.at(-1) !== 93 ||
+                !isUtf8(raw) || digest('sha256', raw, 'hex') !== key)
+                fail('CORRUPT_STORE', 'Invalid event slice or checksum.');
+            if (raw.length > 2)
+                chunks.push(raw.subarray(1, -1));
+            if (cursor.base_events_checksum !== null || cursor.parent_revision === null)
+                break;
+            cursor = this.getRevisionRowInDb(db, cursor.parent_revision);
+        }
+        const head = '{"events":[';
+        const tail = this.formatCanonicalStreamJson(row.schema_version, row.projection_version, '').slice(head.length);
+        const state = createHash('sha256').update(head);
+        let bytes = head.length;
+        chunks.reverse();
+        for (const [i, chunk] of chunks.entries()) {
+            if (i) {
+                state.update(',');
+                bytes++;
+            }
+            state.update(chunk);
+            bytes += chunk.length;
+        }
+        if (bytes + Buffer.byteLength(tail) !== row.stream_bytes || state.copy().update(tail).digest('hex') !== row.revision)
+            fail('CORRUPT_STORE', 'Canonical event stream checksum or byte length mismatch.');
+        return { state, bytes, chunks };
+    }
     reconstructStreamRawInDb(db, revision, innerMemo, visiting) {
         const targetRow = this.getRevisionRowInDb(db, revision);
+        if (!innerMemo) {
+            const { state, bytes, chunks } = this.verifiedChain(db, targetRow);
+            const eventsInnerJson = chunks.map(c => c.toString('utf8')).join(',');
+            const streamCanonical = this.formatCanonicalStreamJson(targetRow.schema_version, targetRow.projection_version, eventsInnerJson);
+            return { row: targetRow, eventsInnerJson, streamCanonical, prefix: { state, bytes } };
+        }
         const activeSet = visiting ?? new Set();
         if (activeSet.has(revision)) {
             fail('CORRUPT_STORE', 'Cycle detected in revision parent lineage.');
@@ -530,33 +583,10 @@ export class SqliteProjectStore {
                 : parentRes.eventsInnerJson || deltaInner;
         }
         else {
-            const innerSlices = [];
-            const visited = new Set();
-            let cursor = targetRow;
-            while (cursor) {
-                if (visited.has(cursor.revision)) {
-                    fail('CORRUPT_STORE', 'Cycle detected in revision parent lineage.');
-                }
-                visited.add(cursor.revision);
-                if (cursor.base_events_checksum !== null) {
-                    const rawBase = this.readRawBlobInDb(db, cursor.base_events_checksum, 'base_events');
-                    if (!rawBase.startsWith('[') || !rawBase.endsWith(']'))
-                        fail('CORRUPT_STORE', 'Invalid base_events blob.');
-                    if (rawBase.length > 2)
-                        innerSlices.push(rawBase.slice(1, -1));
-                    break;
-                }
-                const rawDelta = this.readRawBlobInDb(db, cursor.delta_events_checksum, 'delta_events');
-                if (!rawDelta.startsWith('[') || !rawDelta.endsWith(']'))
-                    fail('CORRUPT_STORE', 'Invalid delta_events blob.');
-                if (rawDelta.length > 2)
-                    innerSlices.push(rawDelta.slice(1, -1));
-                if (cursor.parent_revision === null)
-                    break;
-                cursor = this.getRevisionRowInDb(db, cursor.parent_revision);
-            }
-            innerSlices.reverse();
-            eventsInnerJson = innerSlices.join(',');
+            const raw = this.readRawBlobInDb(db, targetRow.delta_events_checksum, 'delta_events');
+            if (!raw.startsWith('[') || !raw.endsWith(']'))
+                fail('CORRUPT_STORE', 'Invalid delta_events blob.');
+            eventsInnerJson = raw.slice(1, -1);
         }
         const streamCanonical = this.formatCanonicalStreamJson(targetRow.schema_version, targetRow.projection_version, eventsInnerJson);
         const actualBytes = Buffer.byteLength(streamCanonical, 'utf8');
@@ -568,7 +598,7 @@ export class SqliteProjectStore {
         return { row: targetRow, eventsInnerJson, streamCanonical };
     }
     reconstructStreamInDb(db, revision) {
-        const { row, eventsInnerJson, streamCanonical } = this.reconstructStreamRawInDb(db, revision);
+        const { row, eventsInnerJson, streamCanonical, prefix } = this.reconstructStreamRawInDb(db, revision);
         let stream;
         try {
             stream = JSON.parse(streamCanonical);
@@ -579,7 +609,7 @@ export class SqliteProjectStore {
         if (!Array.isArray(stream.events) || stream.events.length !== row.event_count) {
             fail('CORRUPT_STORE', 'Reconstructed event count differs from revision metadata.');
         }
-        return { row, stream, eventsInnerJson, streamCanonical };
+        return { row, stream, eventsInnerJson, streamCanonical, prefix: prefix };
     }
     persistStreamOnlyRevisionInDb(db, stream, parentRevision, prefixVerified = false) {
         if (!['0.1', '0.2', '0.3'].includes(stream.schema_version)) {
@@ -1514,7 +1544,7 @@ export class SqliteProjectStore {
                 if (params.incremental && params.baseRevision !== currentRevision) {
                     params.onStaleRevision(currentRevision);
                 }
-                const { row: currentRow, stream: currentStream, eventsInnerJson: currentInnerJson } = this.reconstructStreamInDb(db, currentRevision);
+                const { row: currentRow, stream: currentStream, eventsInnerJson: currentInnerJson, prefix } = this.reconstructStreamInDb(db, currentRevision);
                 const compiled = params.buildCandidate({
                     revision: currentRevision,
                     stream: currentStream,
@@ -1523,13 +1553,15 @@ export class SqliteProjectStore {
                 });
                 const deltaSlice = compiled.stream.events.slice(currentRow.event_count);
                 const deltaInner = encodeCanonical(deltaSlice).json.slice(1, -1);
-                const fullInner = currentInnerJson && deltaInner ? `${currentInnerJson},${deltaInner}` : currentInnerJson || deltaInner;
-                const nextStreamJson = this.formatCanonicalStreamJson(compiled.stream.schema_version, compiled.stream.projection_version ?? null, fullInner);
-                const nextStreamBytes = Buffer.byteLength(nextStreamJson, 'utf8');
+                // The old stream checksum already covered this exact prefix. Only
+                // extend it after the original replay and append-only checks.
+                const end = this.formatCanonicalStreamJson(compiled.stream.schema_version, compiled.stream.projection_version ?? null, '').slice('{"events":['.length);
+                const separator = currentInnerJson && deltaInner ? ',' : '';
+                const nextStreamBytes = prefix.bytes + separator.length + Buffer.byteLength(deltaInner) + Buffer.byteLength(end);
                 if (nextStreamBytes > params.maxStreamBytes) {
                     fail('STREAM_TOO_LARGE', `Cumulative canonical event stream exceeds ${params.maxStreamBytes} bytes; existing Memory was retained.`);
                 }
-                const newRevision = createHash('sha256').update(nextStreamJson, 'utf8').digest('hex');
+                const newRevision = prefix.state.update(separator).update(deltaInner).update(end).digest('hex');
                 if (newRevision === currentRevision) {
                     db.exec('ROLLBACK;');
                     committedTx = true;
@@ -1544,7 +1576,7 @@ export class SqliteProjectStore {
                 if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='relay_gc'").get())
                     upgradeMaintenanceSchema(db);
                 this.persistCompiledRevisionInDb(db, compiled, currentRevision, {
-                    preencodedStream: { json: nextStreamJson, checksum: newRevision, bytes: nextStreamBytes },
+                    preencodedStream: { checksum: newRevision, bytes: nextStreamBytes },
                     verifiedParent: { row: currentRow, eventsInnerJson: currentInnerJson },
                 });
                 db.prepare(`
@@ -1673,7 +1705,7 @@ export class SqliteProjectStore {
                     for (const key of stream)
                         refs.add(key);
                 return refs;
-            }, id => { this.reconstructStreamRawInDb(db, id); }, catchUp);
+            }, id => { this.verifiedChain(db, this.getRevisionRowInDb(db, id)); }, catchUp);
         });
     }
     // A cheap read-only health sample. Do not materialize historical streams or
