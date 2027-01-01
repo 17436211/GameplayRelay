@@ -113,7 +113,7 @@ export function compareProjections(expected, revision, names, read, budget, part
                 report(target, ref === undefined ? 'missing_reference' : 'invalid_reference');
                 continue;
             }
-            const actual = attempt(target, () => read.versions(ref, id));
+            const actual = attempt(target, () => read.versions(ref, id, (leaf_checksum, ordinal) => report({ ...target, leaf_checksum, ...(ordinal === undefined ? {} : { version_ordinal: ordinal }) }, 'noncanonical_history_leaf')));
             if (!actual)
                 continue;
             if (actual.length !== versions.length)

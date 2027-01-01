@@ -3,7 +3,8 @@ import {bytes, moduleKey, RelayError} from './model.ts';
 import type {CompiledSnapshot, DerivedIndexName, HistoryRef, SqliteHistoryVersion} from './sqlite-store.ts';
 
 type Component = 'manifest' | 'derived' | DerivedIndexName | 'modules' | 'records' | 'history' | 'revision_metadata';
-type Target = {component: Component; record_id?: string; module_key?: string; ancestor_revision?: string};
+type Target = {component: Component; record_id?: string; module_key?: string; ancestor_revision?: string;
+  leaf_checksum?: string; version_ordinal?: number};
 type Problem = Target & {
   check: 'integrity'; code: 'projection_mismatch'; reason: string;
   events_intact: true; next_step: 'preserve_and_review';
@@ -14,7 +15,7 @@ type Readers = {
   map: (name: 'derived'|'modules'|'records'|'history') => unknown;
   matches: (name: DerivedIndexName, key: string) => boolean;
   object: (key: string) => unknown;
-  versions: (ref: HistoryRef, id: string) => SqliteHistoryVersion[];
+  versions: (ref: HistoryRef, id: string, noncanonical: (key: string, ordinal?: number) => void) => SqliteHistoryVersion[];
 };
 
 const pattern = /^[a-f0-9]{64}$/;
@@ -121,7 +122,9 @@ export function compareProjections(expected: CompiledSnapshot, revision: string,
         report(target,ref === undefined ? 'missing_reference' : 'invalid_reference');
         continue;
       }
-      const actual = attempt(target, () => read.versions(ref,id));
+      const actual = attempt(target, () => read.versions(ref,id,(leaf_checksum,ordinal) =>
+        report({...target,leaf_checksum,...(ordinal === undefined ? {} : {version_ordinal:ordinal})},
+          'noncanonical_history_leaf')));
       if (!actual) continue;
       if (actual.length !== versions.length)
         report(target,'version_count_mismatch',{expected_count:versions.length,actual_count:actual.length});

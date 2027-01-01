@@ -14,6 +14,10 @@
 
 写入沿用逐版历史引用时，在原有遍历内核对列表长度。单一摘要也可能是早期 M2 的整数组，不能把它认作仅一版。原始事件和旧投影之间的语义差异须用深检识别。此项不改变持久格式或旧回执的优先级。见[诊断与维护](../skills/gameplay-relay/references/maintenance.md)。
 
+深检逐个核对历史对象的规范 JSON 字节。即使解析结果相同且摘要匹配，额外空格、非规范转义或键序也会产生 `component=history`、`reason=noncanonical_history_leaf`、`events_intact=true` 的失配项。以 `record_id` 和 `leaf_checksum` 定位对象，逐版列表另带从 1 开始的 `version_ordinal`。旧整数组以整个对象核验，不推断单版序号。
+
+单写、混合追加及完整写入在重算某条记录的历史时，逐字节核对复用叶，并核验将被替换的父历史对象。非规范对象使事务以 `CORRUPT_STORE` 回滚，不借普通写入修复。合法旧整数组可在该记录有变化时转换成逐版列表。未涉及的记录直接继承原引用并批量核验物理存在性和摘要，不对其正文重新编码。若外部改动同时更换未涉及的指针与对应摘要，仍需深检判断内容和编码是否一致。发现问题后停止写入并保留原库和备份。
+
 ## 1.0 M2 契约
 
 新库为 schema `0.3`、投影 `memory-1.0.0`、格式 `sqlite-v2`。`compatibility` 给出本地 `projection_version` 和 `target_projection`。旧库的只读查询和原请求回执仍可用，旧 SQLite 新写入报 `UPGRADE_REQUIRED`。先按 [升级流程](upgrade-design.md) 核对计划和授权。写入以本次固定修订为准，不重放跨会话差异。

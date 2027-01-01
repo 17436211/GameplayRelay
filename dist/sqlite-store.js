@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash, hash as digest } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { canonical, hash } from "./data.js";
+import { canonical, hash, orderedJSON } from "./data.js";
 import { verifyKnowledgePrefix } from "./history-prefix.js";
 import { compareProjections, isHistoryRef } from "./integrity.js";
 import { FILE_BYTES } from "./limits.js";
@@ -471,7 +471,7 @@ export class SqliteProjectStore {
         }
         return map;
     }
-    historyVersions(db, ref, id) {
+    historyVersions(db, ref, id, noncanonical) {
         const entries = [];
         const get = db.prepare('SELECT payload_json FROM blobs WHERE checksum=?');
         let total = 0;
@@ -489,6 +489,13 @@ export class SqliteProjectStore {
             }
             if (!Array.isArray(versions) || !versions.length || (Array.isArray(ref) && versions.length !== 1))
                 fail('CORRUPT_STORE', 'Invalid history version list.');
+            // A matching checksum authenticates raw bytes, not their encoding.
+            // A whole-array reference can cover several versions in early v2.
+            if (raw !== (orderedJSON(versions) ? JSON.stringify(versions) : canonical(versions))) {
+                if (!noncanonical)
+                    fail('CORRUPT_STORE', `Noncanonical history object for ${id}.`);
+                noncanonical(key, Array.isArray(ref) ? entries.length + 1 : undefined);
+            }
             for (const v of versions) {
                 if (!v || typeof v.event_id !== 'string' || typeof v.type !== 'string')
                     fail('CORRUPT_STORE', 'Invalid history version.');
@@ -839,7 +846,7 @@ export class SqliteProjectStore {
                     total = historyBytes(total, enc.bytes);
                     if (total > FILE_BYTES)
                         fail('STORAGE_TOO_LARGE', `History for ${id} exceeds ${FILE_BYTES} bytes. CURRENT was not switched.`);
-                    if (previous.has(enc.checksum) || !insBlob.run(enc.checksum, enc.json).changes) {
+                    if (previous.delete(enc.checksum) || !insBlob.run(enc.checksum, enc.json).changes) {
                         if (getHistory.get(enc.checksum)?.payload_json !== enc.json)
                             fail('CORRUPT_STORE', `Cannot reuse a missing or damaged history version for ${id}.`);
                     }
@@ -859,6 +866,11 @@ export class SqliteProjectStore {
                 }
                 const ref = compiled.stream.projection_version === PROJECTION_VERSION && versions.length > 1
                     ? versions.map(version => save([version])) : save(versions);
+                // save checked reused leaves byte-for-byte. A rewrite can change
+                // the digest (including a legitimate lifecycle update or legacy
+                // array split). Never silently drop a malformed parent object.
+                if (options?.verifiedParent && previous.size)
+                    this.historyVersions(db, parentCsum, id);
                 if (parentCsum === undefined || canonical(ref) !== canonical(parentCsum))
                     changedHistoryIds.add(id);
                 historyMap[id] = ref;
@@ -1416,7 +1428,7 @@ export class SqliteProjectStore {
                 },
                 matches: (name, key) => this.matchesDerivedInDb(db, key, name, expected.compiled),
                 object: key => this.readBlobInDb(db, key, 'projection'),
-                versions: (ref, id) => this.historyVersions(db, ref, id)
+                versions: (ref, id, noncanonical) => this.historyVersions(db, ref, id, noncanonical)
             }, budget, partialRetirements);
         });
     }
