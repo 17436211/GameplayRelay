@@ -58,6 +58,12 @@ const init = `
  CREATE INDEX IF NOT EXISTS relay_backup_before ON backups(before_revision);
  CREATE INDEX IF NOT EXISTS relay_backup_after ON backups(after_revision);
 `;
+// Check the exact objects created by init. Missing schema elements still
+// take the original idempotent installation path under BEGIN IMMEDIATE.
+const installed = `SELECT count(*) AS n FROM sqlite_master WHERE
+    (type='table' AND name IN ('relay_gc','relay_probe','relay_live')) OR
+    (type='index' AND name IN ('relay_delta','relay_base','relay_unused','relay_backup_before','relay_backup_after')) OR
+    (type='trigger' AND name IN ('relay_dirty_live','relay_dirty_count','relay_dirty_update','relay_dirty_delete'))`;
 // The cache and cursor belong together. A missing cache with an advanced
 // watermark must never be mistaken for an empty set of live objects.
 export function maintenanceState(db, incremental = true) {
@@ -84,10 +90,13 @@ export function batch(db, p, start, roots, verify, catchUp = false) {
     const conflict = {};
     const report = (status) => ({ status, units, pruned, removed, inspected, elapsed_ms: Math.ceil(performance.now() - start) });
     try {
-        if (maintenanceState(db).dirty)
+        const initial = maintenanceState(db);
+        if (initial.dirty)
             throw new RelayError('STALE_MAINTENANCE', 'Reference cache missing. Refresh with manual compact.');
-        upgradeMaintenanceSchema(db);
-        db.exec(init);
+        if (!initial.gc || !('rescan' in initial.gc) || db.prepare(installed).get()?.n !== 12) {
+            upgradeMaintenanceSchema(db);
+            db.exec(init);
+        }
         db.exec('SAVEPOINT work');
         const state = db.prepare('SELECT * FROM relay_gc WHERE id=1').get();
         const high = Number(db.prepare('SELECT max(rowid) AS id FROM revisions').get().id);
@@ -198,14 +207,30 @@ export function batch(db, p, start, roots, verify, catchUp = false) {
                 held = views;
             return views;
         }
-        // After three turns spent entirely on indexing, allow one small sweep
-        // packet to go first. It consumes the same clock and blob budget, and
-        // preempts further retirement when the soft deadline is already reached.
+        // Bound the interval between sweep opportunities even when every
+        // revision uses the whole soft deadline. When there is a long queue
+        // prioritize retirement to shorten subsequent independent tail proofs.
+        // The rowid distance affects scheduling only, never eligibility.
+        const sweepAfter = high - state.retired > 8 ? 7 : 3;
         function sweep() {
             while (!finished && !deferred && inspected < p.max_blobs && !timedOut()) {
                 const size = Math.min(16, p.max_blobs - inspected);
                 const zeros = unused.all(size);
-                const rows = zeros.length ? zeros : scan.all(state.swept, size);
+                let rows = zeros;
+                if (!rows.length) {
+                    // After indexing is complete, a scan often encounters only positive
+                    // vetoes. Charge every visited row to max_blobs, including vetoes,
+                    // and still send at most 16 candidates for independent proof.
+                    const limit = catchUp && state.indexed === high
+                        ? Math.min(64, p.max_blobs - inspected) : size;
+                    let candidates = 0;
+                    rows = [];
+                    for (const row of scan.iterate(state.swept, limit)) {
+                        rows.push(row);
+                        if (!row.n && ++candidates === size)
+                            break;
+                    }
+                }
                 if (!rows.length) {
                     state.swept = 0;
                     db.exec('DELETE FROM relay_probe');
@@ -253,7 +278,7 @@ export function batch(db, p, start, roots, verify, catchUp = false) {
                     state.swept = Number(rows.at(-1).rowid);
             }
         }
-        if (state.sweep_debt >= 3)
+        if (state.sweep_debt >= sweepAfter)
             sweep();
         while (units < p.max_revisions && !timedOut()) {
             // Finish an already indexed, eligible prefix before chasing newer writes.
@@ -302,12 +327,22 @@ export function batch(db, p, start, roots, verify, catchUp = false) {
         // The preemption pass may have seen projections since cleared. Never
         // reuse those facts across retirement or after advancing the watermark.
         held = undefined;
+        // A stale partial pass would need a full rescan after it reaches the end.
+        // Once all live roots have been indexed and retirement is caught up,
+        // restart immediately from zero. Only abandon partial *negative* evidence.
+        // No key is skipped and no probe veto is used for a new set of victims.
+        if (state.rescan && state.indexed === high && !pendingBefore(keep)) {
+            state.swept = 0;
+            state.rescan = 0;
+            db.exec('DELETE FROM relay_probe');
+            finished = false;
+        }
         if (pruned)
             finished = false;
         if (!deferred)
             sweep();
         const pending = state.indexed < high || pendingBefore(keep) || !finished;
-        const debt = finished ? 0 : deferred && !state.swept ? 1 : inspected ? 0 : Math.min(3, state.sweep_debt + 1);
+        const debt = finished ? 0 : deferred && !state.swept ? 1 : inspected ? 0 : Math.min(sweepAfter, state.sweep_debt + 1);
         db.prepare('UPDATE relay_gc SET indexed=?, retired=?, swept=?, last_run=?,dirty=0,sweep_debt=?,rescan=? WHERE id=1').run(state.indexed, state.retired, state.swept, high, debt, state.rescan);
         db.exec('COMMIT');
         committed = true;

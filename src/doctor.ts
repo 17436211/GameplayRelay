@@ -122,6 +122,10 @@ export function diagnose(project:View['project'],root:string,input:unknown,space
   if(storage&&storage.projection_version!==PROJECTION_VERSION)report('space','upgrade_required',{next_step:'upgrade-plan'});
   if(storage&&storage.remaining_stream_bytes<REQUEST_BYTES)
     report('space','low_stream_capacity',{remaining_stream_bytes:storage.remaining_stream_bytes});
+  // Reusable pages do not imply corruption or a need to run VACUUM.
+  if(storage && storage.freelist_bytes>=16*1024*1024 && storage.freelist_bytes*4>=storage.db_bytes)
+    report('space','reusable_free_pages',{freelist_bytes:storage.freelist_bytes,db_bytes:storage.db_bytes,
+      free_percent:Math.floor(100*storage.freelist_bytes/storage.db_bytes),next_step:'compact-plan'});
   const summary={project_id:project.id,revision:space.revision,status:findings.length?'needs_review':'ok',
     checks:checks.filter(c=>selected.has(c)),counts,...(storage?{space:storage}:{}),memory_written:false,execution_authority:false};
   // A file may drift without a Memory commit. Include the actual observations
