@@ -15,7 +15,7 @@ type Row={type:string; route:string; i:number; side:string; comparison:boolean; 
   fixturePeakRssBytes:number; checkpoint:boolean; requestDigest:string; validatedSides:number;
   discoveryMs:Record<string,{n:number;p50:number}>; candidateMs:{n:number}; plainMs:{n:number}};
 
-function run(t:TestContext,fault?:'receipt'|'export'){
+function run(t:TestContext,fault?:'receipt'|'export',readPath='mixed'){
   const root=mkdtempSync(join(tmpdir(),'relay-test-only-m3-control-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const cli=join(root,'cli.js');
@@ -51,7 +51,7 @@ function run(t:TestContext,fault?:'receipt'|'export'){
     }
   `);
   const result=spawnSync(process.execPath,[script,'G0','append','1'],{encoding:'utf8',
-    env:{...process.env,RELAY_COMPARE_CLI:cli,TEST_ONLY_FAULT:fault??''}});
+    env:{...process.env,RELAY_DISCOVERY_PATH:readPath,RELAY_COMPARE_CLI:cli,TEST_ONLY_FAULT:fault??''}});
   assert.ok(result.stdout,result.stderr);
   const rows:Row[]=result.stdout.trim().split('\n').map(line=>JSON.parse(line));
   return {rows,exit:result.status,stderr:result.stderr};
@@ -91,3 +91,19 @@ for(const [fault,side,i] of [['receipt','plain',0],['export','timed',-1]] as con
     assert.ok(!result.rows.some(r=>r.type==='summary'||r.type==='checked'));
   });
 }
+
+test('direct Discovery measurement still rejects wrong receipts and old event bodies before reset',t=>{
+  for(const fault of [undefined,'receipt','export'] as const){
+    const {rows,exit,stderr}=run(t,fault,'direct');
+    assert.ok(rows.every(r=>'readPath' in r && r.readPath==='direct'));
+    if(fault){
+      assert.equal(exit,1);
+      assert.equal(rows.at(-1)!.type,'error');
+      assert.equal(rows.at(-1)!.side,fault==='receipt'?'plain':'timed');
+    }else {
+      assert.equal(exit,0,stderr);
+      assert.equal(rows.at(-2)!.validatedSides,4);
+      assert.ok(rows.at(-1)!.discoveryMs.timed.p50>0);
+    }
+  }
+});

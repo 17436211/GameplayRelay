@@ -14,6 +14,8 @@ import {canonical,hash} from '../dist/data.js';
 import {instrument,measure} from './bench-m3-profile-timer.mjs';
 
 const [name='L2500',mode='append',count,...rest] = process.argv.slice(2);
+const readPath=process.env.RELAY_DISCOVERY_PATH ?? 'mixed';
+assert.ok(['mixed','direct'].includes(readPath),'RELAY_DISCOVERY_PATH must be mixed or direct');
 const modes = ['append','batch','guard','verify'];
 const routes = mode==='all' ? modes : mode.split(',');
 const checkpoints = [0,100,400,1000];
@@ -41,7 +43,7 @@ if (comparison) {
 }
 assert.notEqual(control.Store,other.Store,'Use two distinct builds.');
 let scenario = name;
-const log = data=>console.log(JSON.stringify({scenario,comparison,...data}));
+const log = data=>console.log(JSON.stringify({scenario,comparison,readPath,...data}));
 
 // maxRSS is cumulative. Sample the process during each synchronous append
 // from another thread as well, excluding fixture generation and validation.
@@ -213,7 +215,14 @@ function oracle(s,input) {
   return {stream,receipt,index,bytes:Buffer.byteLength(canonical(stream))};
 }
 
-function validate(s,db,before,expected,value) {
+function readFull(s) {
+  const sqlite=s.sqliteStore(id);
+  const start=performance.now();
+  const snapshot=sqlite.queryDerivedIndex('discovery');
+  return {snapshot,discoveryMs:performance.now()-start};
+}
+
+function validate(s,db,before,expected,value,direct) {
   const {receipt,stream,index,bytes}=expected;
   assert.equal(value.changed,true);
   assert.equal(value.revision,receipt.revision);
@@ -229,10 +238,7 @@ function validate(s,db,before,expected,value) {
   const restored=s.exportStream(id);
   assert.equal(restored.revision,receipt.revision);
   assert.ok(isDeepStrictEqual(restored.stream,stream),'Full event export differs from the fixture');
-  const sqlite=s.sqliteStore(id);
-  const start=performance.now();
-  const snapshot=sqlite.queryDerivedIndex('discovery');
-  const discoveryMs=performance.now()-start;
+  const {snapshot,discoveryMs}=direct??readFull(s);
   assert.equal(snapshot.revision,receipt.revision);
   assert.ok(isDeepStrictEqual(snapshot.data,index),'Full Discovery differs from the reference compilation');
   assert.ok(!existsSync(db+'-journal'));
@@ -272,6 +278,9 @@ function benchmark(root) {
             const s=side==='timed'?timed:plain;
             const req=structuredClone(input);
             const {value,phases,...metrics}=sample(()=>route==='verify'?s.appendVerified(id,req):s.append(id,req));
+            // Direct reads precede inspect/export and their allocations. Both
+            // paths must still pass every assertion before the next reset.
+            const direct=readPath==='direct' ? readFull(s) : undefined;
             if (route==='verify') {
               assert.equal(value.committed_revision,expected.receipt.revision);
               assert.equal(value.request_id,input.request_id);
@@ -284,7 +293,7 @@ function benchmark(root) {
               assert.equal(Object.hasOwn(phases,'verify'),route==='verify');
               assert.equal(Object.hasOwn(phases,'guard'),route==='guard');
             } else assert.deepEqual(phases,{});
-            const checked=validate(s,db,before,expected,value);
+            const checked=validate(s,db,before,expected,value,direct);
             after=checked.after;
             pair[side]={...metrics,discoveryMs:checked.discoveryMs,phases};
           } catch (error) {

@@ -12,7 +12,7 @@ A1 增加[显式完整性检查](contracts.md)，A2 只测量。固定对照为 
 
 ## 在固定 M2 上复现 A2
 
-以下为 Bash 示例。测试在独立进程中使用基线纳入版本管理的 `dist`。仅将三个脚本复制到临时导出目录。可在当前构建上重复同一命令组验证脚本兼容性。Windows 上可直接在对应导出目录用 Node 逐项执行。正式比较应使用相同 Node、操作系统、文件系统与 CPU 配额，串行交替重跑并保留失败数据。压力并行结果与独占串行结果分开。
+以下为 Bash 示例。测试在独立进程中使用基线纳入版本管理的 `dist`。仅将测量脚本复制到临时导出目录。可在当前构建上重复同一命令组验证脚本兼容性。Windows 上可直接在对应导出目录用 Node 逐项执行。正式比较应使用相同 Node、操作系统、文件系统与 CPU 配额，串行交替重跑并保留失败数据。压力并行结果与独占串行结果分开。
 
 ```bash
 set -eu
@@ -20,6 +20,9 @@ base="$(mktemp -d)"
 out="$(mktemp -d)"
 git archive f0d2578eb5780f56fe78c47697fe3c21c2c47e5c | tar -x -C "$base"
 cp scripts/bench-m3-*.mjs "$base/scripts/"
+# M2 本身没有深检。切换目录之前，指定已构建且支持深检的同一只读核验器。
+export RELAY_INSPECT_CLI="$PWD/dist/cli.js"
+test -f "$RELAY_INSPECT_CLI"
 (
   cd "$base"
   for scenario in L10000 L5000 L2500 D62 D63 D0 D256 H5000; do

@@ -84,7 +84,7 @@ test('Windows portable product survives relocation without installed Node, npm o
     const rel = relative(expectedParent, absolute);
     assert.ok(!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
     assert.ok(basename(absolute).startsWith('gameplay-relay-portable-'));
-    rmSync(absolute, { recursive: true, force: true });
+    rmSync(absolute, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const product = join(temporary, '搬迁后 产品目录 空格');
   const runtime = join(product, 'runtime', 'node.exe');
