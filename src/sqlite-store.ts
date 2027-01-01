@@ -119,6 +119,24 @@ function fail(code: string, message: string, details?: Record<string, unknown>):
   throw new RelayError(code, message, details);
 }
 
+// node:sqlite exposes the extended SQLite code. Its low byte identifies
+// contention even when another process also has an active rollback journal.
+function sqliteFailure(error: unknown) {
+  const e = error as {code?: string; errcode?: number};
+  if (e?.code !== 'ERR_SQLITE_ERROR' || typeof e.errcode !== 'number') return;
+  const primary = e.errcode & 0xff;
+  if (primary === 5 || primary === 6)
+    fail('WRITE_LOCKED', 'SQLite is busy. Wait for the lock holder to finish.', {
+      sqlite_code: primary === 5 ? 'SQLITE_BUSY' : 'SQLITE_LOCKED'
+    });
+  return primary;
+}
+
+function partiallyRetired(row: RevisionRow): boolean {
+  return row.manifest_checksum === '' && (row.derived_map_json !== '{}' || row.modules_map_json !== '{}' ||
+    row.records_map_checksum !== '' || row.history_map_checksum !== '');
+}
+
 export function encodeCanonical(value: unknown): { json: string; checksum: string; bytes: number } {
   const json = canonical(value);
   const bytes = Buffer.byteLength(json, 'utf8');
@@ -301,7 +319,7 @@ export class SqliteProjectStore {
       return result;
     } catch (error) {
       if (error instanceof RelayError) throw error;
-      if (this.hasPendingJournal(targetDbPath) && /readonly|locked|busy/i.test((error as Error).message)) {
+      if (sqliteFailure(error) === 8 /* SQLITE_READONLY */ && this.hasPendingJournal(targetDbPath)) {
         const lockPath = path.join(this.projectDir, 'writer.lock');
         if (fs.existsSync(lockPath)) {
           return fail('WRITE_LOCKED', 'Another writer holds writer.lock with an uncommitted SQLite journal.');
@@ -332,6 +350,7 @@ export class SqliteProjectStore {
       return action(db);
     } catch (error) {
       if (error instanceof RelayError) throw error;
+      sqliteFailure(error);
       return fail('CORRUPT_STORE', `SQLite storage failure on ${targetDbPath}: ${(error as Error).message}`);
     } finally {
       try { db?.close(); } catch { /* ignore close error after failure */ }
@@ -372,12 +391,10 @@ export class SqliteProjectStore {
   }
 
   private hasProjections(row: RevisionRow): boolean {
-    if (row.manifest_checksum !== '') return true;
-    if (row.derived_map_json !== '{}' || row.modules_map_json !== '{}' ||
-        row.records_map_checksum !== '' || row.history_map_checksum !== '') {
+    if (partiallyRetired(row)) {
       fail('CORRUPT_STORE', 'Inconsistent stream-only revision metadata in SQLite store.');
     }
-    return false;
+    return row.manifest_checksum !== '';
   }
 
   private readRawBlobInDb(db: DatabaseSync, checksum: string, label = 'blob'): string {
@@ -1449,6 +1466,7 @@ export class SqliteProjectStore {
   // suffix as its receipt delta. Never infer a missing parent from that.
   private verifyEventLineage(db: DatabaseSync, current: RevisionRow, stream: Stream, inner: string) {
     const seen = new Set<string>();
+    const partialRetirements: string[] = [];
     let row = current, end = inner.length;
     for (;;) {
       if (seen.has(row.revision)) fail('CORRUPT_STORE', 'Cycle in event lineage.');
@@ -1471,7 +1489,9 @@ export class SqliteProjectStore {
       if (!Number.isSafeInteger(start) || start < 0 || start > row.event_count ||
           delta !== canonical(stream.events.slice(start, row.event_count)))
         fail('CORRUPT_STORE', 'Delta differs from the event stream.');
-      if (!parent) return;
+      if (!parent) return partialRetirements;
+      // Defer metadata findings until every event and its replay have passed.
+      if (partiallyRetired(parent)) partialRetirements.push(parent.revision);
       if (delta.length > 2) end -= delta.length - 2 + Number(start > 0);
       row = parent;
     }
@@ -1483,7 +1503,7 @@ export class SqliteProjectStore {
       const {row,stream,eventsInnerJson} = this.reconstructStreamInDb(db,revision);
       if (!['0.1','0.2','0.3'].includes(stream.schema_version))
         fail('UNSUPPORTED_SCHEMA', 'Unknown Memory format.');
-      this.verifyEventLineage(db,row,stream,eventsInnerJson);
+      const partialRetirements = this.verifyEventLineage(db,row,stream,eventsInnerJson);
       let expected: CompiledSnapshot;
       try { expected = this.compileFn(stream); }
       catch (e) {
@@ -1503,7 +1523,7 @@ export class SqliteProjectStore {
         matches: (name,key) => this.matchesDerivedInDb(db,key,name,expected.compiled),
         object: key => this.readBlobInDb(db,key,'projection'),
         versions: (ref,id) => this.historyVersions(db,ref,id)
-      }, budget);
+      }, budget, partialRetirements);
     });
   }
 

@@ -8,6 +8,8 @@
 
 `events_intact=true` 只描述已验证的事件，不能推导投影正确。`total` 是已发现的问题数，最多返回 20 个 `items`。`omitted_count` 精确记录未显示的已知问题。`unchecked_components` 标记因读取故障未能完整比较的组件，实际损坏数量可能更高。`complete` 在有省略或未完成比较时为 false。摘要也无法装下时返回 `BUDGET_TOO_SMALL` 与截断信息。
 
+健康多版本库在小预算下可省略长说明，但保留 `requires_version_checksums` 警告及核验状态。祖先修订的退役标记与残留投影不一致时，在原始事件核验通过后报告 `revision_metadata / inconsistent_retirement`。普通 SQLite 锁争用返回 `WRITE_LOCKED`，待恢复热日志返回 `WRITE_RECOVERY_REQUIRED`，均不据此判定数据损坏。
+
 写入沿用逐版历史引用时，在原有遍历内核对列表长度。单一摘要也可能是早期 M2 的整数组，不能把它认作仅一版。原始事件和旧投影之间的语义差异须用深检识别。此项不改变持久格式或旧回执的优先级。见[诊断与维护](../skills/gameplay-relay/references/maintenance.md)。
 
 ## 1.0 M2 契约

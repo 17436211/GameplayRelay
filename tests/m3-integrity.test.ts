@@ -5,7 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {dirname, join} from 'node:path';
-import {readFileSync, readdirSync, writeFileSync} from 'node:fs';
+import {existsSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
 import {canonical,hash} from '../src/data.ts';
 import {run} from '../src/cli.ts';
 import {SqliteProjectStore} from '../src/sqlite-store.ts';
@@ -182,6 +182,73 @@ test('integrity finishes scanning after 20 findings, reports exact omission and 
     assert.equal(r.status,'failed');
     assert.ok(Buffer.byteLength(JSON.stringify(r))<=max_bytes);
   }
+});
+
+test('healthy version lists keep their warning at 512 bytes and the full-report boundary',t=>{
+  const {s,rev,mem}=fixture(t,1);
+  const event=seed(1).events.find(e=>e.type==='put_knowledge');
+  s.append(id,{base_revision:rev,authorization,request_id:'stamp',
+    events:[{...event,id:'stamp-note',expected_version:1,knowledge:{...event.knowledge,body:'TEST ONLY stamp'}}]});
+  const before=contents(mem);
+  const full=deep(s);
+  const size=Buffer.byteLength(JSON.stringify(full));
+  assert.ok(size>512);
+  assert.deepEqual(full.warnings,['requires_version_checksums']);
+  assert.equal(full.history_refs!.version_checksums,1);
+  assert.deepEqual(s.doctor(id,{...probe,max_bytes:size}),full);
+  for(const max_bytes of [512,size-1]){
+    const r=s.doctor(id,{...probe,max_bytes});
+    assert.ok(Buffer.byteLength(JSON.stringify(r))<=max_bytes);
+    assert.deepEqual(r.warnings,full.warnings);
+    assert.equal(r.status,'ok');
+    assert.equal(r.integrity_passed,true);
+    assert.equal(r.complete,true);
+    assert.equal(r.total,0);
+    assert.equal(r.truncated,false);
+    assert.equal(r.omitted_count,0);
+  }
+  assert.throws(()=>s.doctor(id,{...probe,max_bytes:511}),{code:'INVALID_BUDGET'});
+  assert.deepEqual(contents(mem),before);
+});
+
+test('exclusive SQLite contention with no rollback journal reports WRITE_LOCKED without recovery or mutation',t=>{
+  const {s,mem,db,rev}=fixture(t,1);
+  const before=contents(mem);
+  sql(db,writer=>{
+    writer.exec('BEGIN EXCLUSIVE');
+    assert.equal(existsSync(db+'-journal'),false);
+    assert.throws(()=>run(['doctor',...flags(mem),'--checks','integrity']),
+      {code:'WRITE_LOCKED',details:{sqlite_code:'SQLITE_BUSY'}});
+    assert.equal(existsSync(db+'-journal'),false);
+    writer.exec('ROLLBACK');
+  });
+  assert.deepEqual(contents(mem),before);
+  const report=deep(s);
+  assert.equal(report.revision,rev);
+  assert.equal(report.integrity_passed,true);
+  assert.deepEqual(contents(mem),before);
+});
+
+test('partial projection retirement is an ancestor finding only after intact events pass replay',t=>{
+  const {s,db,mem,rev}=fixture(t,1);
+  const event=seed(1).events.find(e=>e.type==='put_knowledge');
+  const add=(base_revision:string,n:number)=>s.append(id,{base_revision,authorization,request_id:'fold-'+n,
+    events:[{...event,id:'note-'+n,expected_version:n,knowledge:{...event.knowledge,body:'TEST ONLY '+n}}]}).revision;
+  const middle=add(rev,1),current=add(middle,2);
+  sql(db,d=>d.prepare("UPDATE revisions SET manifest_checksum='' WHERE revision<>?").run(current));
+  const before=contents(mem),r=deep(s);
+  assert.equal(r.revision,current);
+  assert.equal(r.events_intact,true);
+  assert.equal(r.status,'failed');
+  assert.equal(r.integrity_passed,false);
+  assert.equal(r.total,2);
+  assert.deepEqual(r.items.map(i=>i.ancestor_revision),[middle,rev]);
+  assert.ok(r.items.every(i=>i.component==='revision_metadata'&&i.reason==='inconsistent_retirement'));
+  assert.deepEqual(contents(mem),before);
+  sql(db,d=>d.prepare("UPDATE revisions SET derived_map_json='{}',modules_map_json='{}',records_map_checksum='',history_map_checksum='' WHERE revision=?").run(rev));
+  assert.equal(deep(s).total,1);
+  sql(db,d=>d.prepare('DELETE FROM blobs WHERE checksum=(SELECT delta_events_checksum FROM revisions WHERE revision=?)').run(rev));
+  assert.throws(()=>deep(s),corrupt);
 });
 
 test('event lineage checks cover hidden deltas behind checkpoints and detached compact bases',t=>{

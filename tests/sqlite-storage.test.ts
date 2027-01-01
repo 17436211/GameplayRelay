@@ -792,7 +792,7 @@ test('UX format fixes: state.summary normalization, optional question.project_id
   assert.equal(changePlan.base_revision, res2.revision);
 });
 
-test('1,111-event / 1,310-object scale benchmark: single append runs under 250ms, DB stays compact, and reads are side-effect free', t => {
+test('1,111-event / 1,310-object scale benchmark: single append runs under 150ms, DB stays compact, and reads are side-effect free', t => {
   const s = fixture(t);
   const isolated = new Store(path.join(s.dir, 'scale-store'));
   isolated.register('scale', s.workspace);

@@ -16,7 +16,7 @@ export const historyCompatibility = {
 // Called only AFTER full event verification. A bad map blocks its own children,
 // never its siblings. Only recognized data faults become findings. In particular
 // do not turn an interrupted SQLite read or an internal error into a clean bill.
-export function compareProjections(expected, revision, names, read, budget) {
+export function compareProjections(expected, revision, names, read, budget, partialRetirements) {
     const items = [];
     const unchecked = new Set();
     const history_refs = { array_checksum: 0, version_checksums: 0 };
@@ -59,6 +59,8 @@ export function compareProjections(expected, revision, names, read, budget) {
             report(target, 'content_mismatch');
     }
     const { compiled, history } = expected;
+    for (const ancestor_revision of partialRetirements)
+        report({ component: 'revision_metadata', ancestor_revision }, 'inconsistent_retirement');
     if (attempt({ component: 'manifest' }, () => canonical(read.manifest()) === canonical(compiled.manifest)) === false)
         report({ component: 'manifest' }, 'content_mismatch');
     const derived = map('derived');
@@ -141,8 +143,11 @@ export function compareProjections(expected, revision, names, read, budget) {
     const result = output();
     if (bytes(result) <= budget)
         return result;
-    if (total && bytes(output(true)) <= budget)
-        return output(true);
+    // Warnings remain mandatory even when the optional compatibility explanation
+    // does not fit a healthy report.
+    const compact = output(true);
+    if (bytes(compact) <= budget)
+        return compact;
     throw new RelayError('BUDGET_TOO_SMALL', 'Increase max_bytes for the integrity summary.', { check: 'integrity', revision, status: 'failed', complete: false, total, integrity_passed: false, events_intact: true, truncated: true, omitted_count: total,
         unchecked_components: [...unchecked], next_step: total ? 'preserve_and_review' : 'increase_budget' });
 }
