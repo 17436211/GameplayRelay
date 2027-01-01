@@ -1,15 +1,41 @@
 // Run with Node >=24 after build. Both executables must be local GameplayRelay builds.
-import {mkdtempSync,mkdirSync,rmSync,writeFileSync,statSync,readdirSync,readFileSync,existsSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,rmSync,writeFileSync,statSync,readdirSync,readFileSync,existsSync,realpathSync} from 'node:fs';
 import {createInterface} from 'node:readline/promises';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
-import {resolve,join} from 'node:path';
+import {resolve,join,dirname,relative,basename} from 'node:path';
 import {spawnSync,spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import {seed,id,source_ref,authorization,capture,scope} from '../tests/handoff-fixture.ts';
 const current=fileURLToPath(new URL('../dist/cli.js',import.meta.url));
 const baseline=process.env.RELAY_BASELINE_CLI;
+const preload=new URL('./bench-handoff-timer.mjs',import.meta.url).href;
+// The CLI version is shared by several builds. Identify executable code
+// (including the store), independently of paths, mtimes and source maps.
+function fingerprint(cli){
+ const dir=dirname(cli);
+ const files=readdirSync(dir).filter(n=>n.endsWith('.js')).sort();
+ assert.ok(basename(cli)==='cli.js'&&statSync(cli).isFile(),'Expected a local dist/cli.js build.');
+ const digest=createHash('sha256');
+ for(const name of files){
+   const bytes=readFileSync(join(dir,name));
+   digest.update(JSON.stringify([name,bytes.length])).update(bytes);
+ }
+ return digest.digest('hex');
+}
+
+const milliseconds=ns=>Number(ns)/1e6;
+// Parent and child share the OS monotonic clock. Derive all four intervals
+// from the same invocation before calculating any quantiles.
+function splitTime(start,closed,stderr){
+ const markers=[...stderr.matchAll(/^RELAY_TEST_ONLY_NS (\d+) (\d+) (\d+)$/gm)];
+ assert.equal(markers.length,1,'Missing or ambiguous CLI timeline');
+ const [run,result,output]=markers[0].slice(1).map(BigInt);
+ assert.ok(start<=run&&run<=result&&result<=output&&output<=closed,'Invalid CLI timeline');
+ return {startup_ms:milliseconds(run-start),run_ms:milliseconds(result-run),
+   output_ms:milliseconds(output-result),close_ms:milliseconds(closed-output)};
+}
 const size=x=>Buffer.byteLength(JSON.stringify(x));
 const payloadSha=events=>createHash('sha256').update(JSON.stringify(events)).digest('hex');
 const tree=dir=>readdirSync(dir,{withFileTypes:true}).reduce((sum,f)=>sum+(f.isDirectory()?tree(join(dir,f.name)):statSync(join(dir,f.name)).size),0);
@@ -46,12 +72,14 @@ export function handoffInput(regular,context,oldTask){
  return {authorization,context_token:context.context_token,source_ref:'same_message',review,new_state,
    ...(regular?{set_status,new_question}:{}),checkpoint:{next_action}};
 }
-async function trial(regular,modern,interactive=false,compare=false){
- const root=mkdtempSync(join(tmpdir(),'m2-bench-')),cli=compare?process.env.RELAY_COMPARE_CLI:modern?current:baseline;
+async function trial(regular,modern,interactive=false,pair){
+ const root=mkdtempSync(join(tmpdir(),'m2-bench-')),cli=pair?.cli??(modern?current:baseline);
+ const timings=[];
  let calls=0,input_bytes=0,output_bytes=0,cli_ms=0,peak_sampled_temp=0,internal_bytes=0,argument_bytes=0;
  let prepare_input_bytes=0,host_prompt_bytes=0,started,phase='setup';
  const stats=()=>({calls,input_bytes,prepare_input_bytes,argument_bytes,output_bytes,internal_bytes,
-   cli_ms,elapsed_ms:started===undefined?0:performance.now()-started,peak_sampled_temp});
+   cli_ms,elapsed_ms:started===undefined?0:performance.now()-started,peak_sampled_temp,
+   ...(pair?{per_call:timings}:{})});
  try{
    const {g,mem}=setup(root,cli,regular),before=tree(mem),out=join(root,'append.json');
    const dir=join(mem,'projects',id);
@@ -70,15 +98,24 @@ async function trial(regular,modern,interactive=false,compare=false){
        const file=join(root,'input.json');writeFileSync(file,JSON.stringify(input));args.push('--input',file);
      }
      argument_bytes+=Buffer.byteLength(args.join(' ').replaceAll(root,'<root>'));
-     const start=performance.now();calls++;
+     const argv=pair?.profiled?['--import',preload,cli,...args]:[cli,...args];
+     const start=process.hrtime.bigint();calls++;
      const text=await new Promise((resolve,reject)=>{
-       const child=spawn(process.execPath,[cli,...args]);let body='',errors='';
+       const child=spawn(process.execPath,argv);let body='',errors='';
        const timer=setInterval(sample,2);
        child.stdout.setEncoding('utf8');child.stdout.on('data',data=>body+=data);
        child.stderr.on('data',data=>errors+=data);child.on('error',reject);
        child.on('close',code=>{
-         clearInterval(timer);cli_ms+=performance.now()-start;output_bytes+=Buffer.byteLength(body);
-         code?reject(Error(errors+body)):resolve(body);
+         const closed=process.hrtime.bigint(),ms=milliseconds(closed-start);
+         clearInterval(timer);cli_ms+=ms;output_bytes+=Buffer.byteLength(body);
+         const record={cmd,ms};
+         if(pair)timings.push(record);
+         if(code!==0)return reject(Error(errors+body));
+         if(pair?.profiled){
+           try{Object.assign(record,splitTime(start,closed,errors));}
+           catch(e){return reject(e);}
+         }
+         resolve(body);
        });
      });
      sample();
@@ -135,35 +172,50 @@ async function trial(regular,modern,interactive=false,compare=false){
  }catch(error){
    // One line per failed attempt, including time and I/O before the failure.
    // Do not retry implicitly or replace failed samples with a successful one.
-   console.error(JSON.stringify({scenario:regular?'R':'S',build:compare?'reference':modern?'current':'0.6.1',phase,failed:true,
+   console.error(JSON.stringify({scenario:regular?'R':'S',build:pair?.side??(modern?'current':'0.6.1'),i:pair?.i,phase,failed:true,
      ...stats(),host_prompt_bytes,reason:error.message.slice(0,500)}));
    throw error;
  }finally{rmSync(root,{recursive:true,force:true});}
 }
 function quantile(a,p){const s=[...a].sort((a,b)=>a-b);return Math.round(s[Math.ceil(s.length*p)-1]*100)/100;}
 function summarize(rows){
- return Object.fromEntries(Object.keys(rows[0]).filter(k=>k!=='payload').map(k=>[k,{p50:quantile(rows.map(r=>r[k]),.5),p95:quantile(rows.map(r=>r[k]),.95),max:quantile(rows.map(r=>r[k]),1)}]));
+ return Object.fromEntries(Object.keys(rows[0]).filter(k=>typeof rows[0][k]==='number').map(k=>[k,{p50:quantile(rows.map(r=>r[k]),.5),p95:quantile(rows.map(r=>r[k]),.95),max:quantile(rows.map(r=>r[k]),1)}]));
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
- if(process.argv[2]==='--compare'){
-   const runs=Number(process.argv[3]??20);
+ if(['--compare','--control'].includes(process.argv[2])){
+   const control=process.argv[2]==='--control';
+   const runs=Number(process.argv[3]??(control?6:20));
    assert.ok(Number.isSafeInteger(runs)&&runs>0);
-   assert.ok(process.env.RELAY_COMPARE_CLI&&existsSync(process.env.RELAY_COMPARE_CLI));
+   const options=process.argv.slice(4),profiled=options.includes('--profile');
+   const filter=options.filter(x=>x!=='--profile');
+   assert.ok(new Set(options).size===options.length&&filter.length<=1&&filter.every(x=>['S','R'].includes(x)),
+     'Expected --compare|--control N [--profile] [S|R].');
+   if(!control)assert.ok(process.env.RELAY_COMPARE_CLI,'Set RELAY_COMPARE_CLI to a different local dist/cli.js.');
+   const local=realpathSync(current);
+   const paths={candidate:local,reference:control?local:realpathSync(process.env.RELAY_COMPARE_CLI)};
+   if(!control)assert.notEqual(relative(local,paths.reference),'','Same CLI path. Use --control for an explicit A/A trial.');
+   const builds={reference:fingerprint(paths.reference),candidate:fingerprint(paths.candidate)};
+   if(!control)assert.notEqual(builds.reference,builds.candidate,'Identical compiled code. Use --control for an explicit A/A trial.');
+   const mode=control?'AA':'AB';
+   console.log(JSON.stringify({type:'builds',mode,profiled,node:process.version,platform:process.platform,
+     sqlite:process.versions.sqlite,dist_js_sha256:builds}));
    for(const regular of [false,true]){
      const scenario=regular?'R':'S',reference=[],candidate=[];
+     if(filter.length&&filter[0]!==scenario)continue;
      for(let i=0;i<runs;i++){
-       for(const compare of i%2?[false,true]:[true,false]){
-         const row=await trial(regular,true,false,compare);
-         (compare?reference:candidate).push(row);
+       const order=i%2?['candidate','reference']:['reference','candidate'];
+       for(const side of order){
+         const row=await trial(regular,true,false,{cli:paths[side],i,side,profiled});
+         (side==='reference'?reference:candidate).push(row);
          const {payload,...stats}=row;
-         console.log(JSON.stringify({type:'trial',scenario,i,side:compare?'reference':'candidate',
+         console.log(JSON.stringify({type:'trial',mode,profiled,scenario,i,side,first:order[0],
            ...stats,payload_sha256:payloadSha(payload)}));
          assert.equal(row.calls,4);
        }
        assert.deepEqual(reference[i].payload,candidate[i].payload);
        assert.deepEqual(candidate[i].payload,candidate[0].payload);
      }
-     console.log(JSON.stringify({type:'summary',scenario,runs,reference:summarize(reference),candidate:summarize(candidate)}));
+     console.log(JSON.stringify({type:'summary',mode,profiled,scenario,runs,reference:summarize(reference),candidate:summarize(candidate)}));
    }
    process.exitCode=0;
  }else{

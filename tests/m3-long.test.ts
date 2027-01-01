@@ -70,21 +70,21 @@ for (const fault of ['timed.phases={}', 'delete timed.phases.history']) {
 
 test('catch-up has distinct bounded exits for real progress and a frozen cursor',()=>{
   const stopped=launch(['H','default','4'],['store.runMaintenance(id)',
-    "{business_written:false,maintenance:{elapsed_ms:1,status:'budget_exhausted',units:1,removed:0,pruned:0}}"]);
+    "({business_written:false,maintenance:{elapsed_ms:1,status:'budget_exhausted',units:1,removed:0,pruned:0}})"]);
   assert.equal(stopped.status,2,stopped.stderr);
   assert.equal(stopped.find('catchup').outcome,'no_progress');
   assert.equal(stopped.find('catchup').batches,32);
   // Simulate a sweep returning one removal per call so the test does not
   // depend on how many real units happen to fit in 1 ms on this machine.
   const progressing=launch(['H','default','4'],['store.runMaintenance(id)',
-    "{business_written:false,maintenance:{elapsed_ms:1,status:'budget_exhausted',units:0,removed:1,pruned:0}}"]);
+    "({business_written:false,maintenance:{elapsed_ms:1,status:'budget_exhausted',units:0,removed:1,pruned:0}})"]);
   assert.equal(progressing.status,2,progressing.stderr);
   assert.equal(progressing.find('catchup').outcome,'limit_with_progress');
   assert.equal(progressing.find('catchup').batches,progressing.find('catchup').limit);
 });
 
 test('a stale protected previous projection fails catch-up even with a sound SQLite file',()=>{
-  const anchor='const verified=verify(memory,writes,receipts,revision,eventCount);';
+  const anchor='const verified=verify(memory,writes,receipts,revision,checkPlan);';
   const r=launch(['H','default','4'],[anchor,`
     const d=new DatabaseSync(join(memory,'projects',id,'memory.db'));
     d.exec('UPDATE revisions SET records_map_checksum=manifest_checksum WHERE rowid=4');
@@ -94,4 +94,47 @@ test('a stale protected previous projection fails catch-up even with a sound SQL
   assert.equal(r.status,1,r.stderr);
   assert.equal(r.find('error').code,'CORRUPT_STORE');
   assert.equal(r.find('end'),undefined);
+});
+
+for(const target of ['final','copy']){
+  test('rejects a body-only export change on the '+target+' despite unchanged revision and count',()=>{
+    const anchor='const current = store.exportStream(id);';
+    const when=target==='copy'?"memory.endsWith('copy-4')":"memory.endsWith('memory')";
+    const r=launch(['H','low','4'],[anchor,`${anchor}
+      if(${when})current.stream.events.at(-2).knowledge.body='TEST ONLY changed during export';`]);
+    assert.equal(r.status,1);
+    assert.match(r.find('error').message,/Exported event \d+ differs from TEST ONLY plan/);
+    assert.equal(!!r.find('writes'),target==='copy');
+    assert.equal(r.find('end'),undefined);
+  });
+}
+
+test('an unexpected but internally valid payload cannot redefine the frozen plan',()=>{
+  const anchor='const append=()=>store.append(id,input);';
+  const r=launch(['H','off','4'],[anchor,`
+    if(i===2)input.events[0].knowledge.body='TEST ONLY injected before publication';
+    ${anchor}`]);
+  assert.equal(r.status,1);
+  assert.match(r.find('error').message,/differs from TEST ONLY plan/);
+});
+
+test('separate maintenance attribution tracks indivisible work, proofs and exact collectible objects',()=>{
+  const r=launch(['H','low','16','--maintenance-profile']);
+  assert.equal(r.status,0,r.stderr);
+  const writes=r.find('writes'), catchup=r.find('catchup'),samples=r.find('window').samples;
+  assert.equal(writes.profiled,false);
+  assert.equal(writes.traceMaintenance,true);
+  assert.equal(writes.verifiedEvents,r.find('start').first.event_count+16);
+  assert.equal(catchup.verifiedEvents,writes.verifiedEvents);
+  assert.ok(writes.unitTiming.verifyMs.n>0);
+  assert.ok(writes.unitTiming.first.retire.n>0);
+  assert.ok(samples.every((s:{maintenanceProfile:{commitMs:number}})=>s.maintenanceProfile.commitMs>=0));
+  assert.ok(catchup.unitTiming.eventProofMs.n>0);
+  assert.ok(catchup.unitTiming.viewProofMs.n>0);
+  assert.deepEqual(catchup.before,writes.inventory);
+  assert.ok(catchup.before.orphan.objects+catchup.before.retirable.objects>0);
+  assert.equal(catchup.before.orphan.objects+catchup.before.retirable.objects,catchup.removed);
+  assert.equal(catchup.inventory.orphan.objects,0);
+  assert.equal(catchup.inventory.retirable.objects,0);
+  assert.deepEqual(catchup.inventory.protected,writes.inventory.protected);
 });

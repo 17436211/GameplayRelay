@@ -1,25 +1,31 @@
 // TEST ONLY. One process per series so RSS high-water marks do not leak
 // between policies. Never accept a Memory path or an existing workspace.
-// node scripts/bench-m3-long.mjs G|H off|default|low [1000] [--profile]
+// node scripts/bench-m3-long.mjs G|H off|default|low [1000] [--profile|--maintenance-profile]
 import assert from 'node:assert/strict';
 import {cpSync, mkdirSync, mkdtempSync, rmSync, statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {isDeepStrictEqual} from 'node:util';
 import {DatabaseSync} from 'node:sqlite';
 import {authorization, id, manage, seed, source_ref} from '../tests/handoff-fixture.ts';
 
 const args = process.argv.slice(2);
 const profiled = args.at(-1) === '--profile';
-if (profiled) args.pop();
+const traceMaintenance = args.at(-1) === '--maintenance-profile';
+if (profiled || traceMaintenance) args.pop();
 const [workload, policy, count = '1000'] = args;
 const rounds = Number(count);
 assert.ok(['G','H'].includes(workload) && ['off','default','low'].includes(policy) &&
   args.length <= 3 && Number.isInteger(rounds) && rounds >= 2 && rounds <= 1000,
-  'Expected G|H off|default|low [2..1000] [--profile]');
+  'Expected G|H off|default|low [2..1000] [--profile|--maintenance-profile]');
 const timer = profiled ? await import('./bench-m3-profile-timer.mjs') : null;
 timer?.instrument();
+assert.ok(!traceMaintenance || policy!=='off','Maintenance attribution requires an enabled policy.');
+const unitTimer=traceMaintenance ? await import('./bench-m3-maintenance-profile.mjs') : null;
+const hooks=unitTimer?.instrument();
 const {Store} = await import('../dist/store.js');
+hooks?.deregister();
 // The frozen M2 writer predates deep diagnosis. Use the same read-only
 // inspector for both sides. No path to a user database is accepted.
 const inspector = process.env.RELAY_INSPECT_CLI
@@ -35,7 +41,7 @@ const sparse = workload === 'G';
 const body = i => sparse
   ? ('TEST ONLY sparse change ' + i + ' ').padEnd(1024, 'x')
   : ('TEST ONLY paper revision ' + i + ' ').padEnd(19_968, 'x');
-const emit = (type, data) => console.log(JSON.stringify({type, workload, policy, rounds, profiled, ...data}));
+const emit = (type, data) => console.log(JSON.stringify({type, workload, policy, rounds, profiled, traceMaintenance, ...data}));
 const rss = () => process.resourceUsage().maxRSS * 1024;
 const ms = n => Number(n.toFixed(3));
 
@@ -112,7 +118,74 @@ function summarize(samples) {
   };
 }
 
-function verify(memory, writes, receipts, expectedRevision, eventCount) {
+// A detached plan is fixed before the first write. Never reconstruct an
+// expected body from the database, a receipt, or inputs returned by Store.
+function change(records,i){
+  const k=records[((i-1)*73)%records.length];
+  return {type:'put_knowledge',id:'paper-event-'+i,recorded_at:'2025-02-01T00:00:00Z',
+    knowledge:{...k,body:body(i)},expected_version:1+Math.floor((i-1)/records.length),source_ref};
+}
+function frozenPlan(initial,records){
+  const initialCount=initial.events.length;
+  const sequence=structuredClone([...initial.events,...Array.from({length:rounds},(_,j)=>change(records,j+1))]);
+  return (events,writes)=>{
+    assert.equal(events.length,initialCount+writes);
+    for(let i=0;i<events.length;i++){
+      assert.ok(isDeepStrictEqual(events[i],sequence[i]),'Exported event '+i+' differs from TEST ONLY plan after '+writes+' writes');
+    }
+    return events.length;
+  };
+}
+
+// Compute exact object counts on closed snapshots, outside both the write
+// and catch-up curves. Never infer reachability from relay_live counters.
+// A blob used by any event or protected view is not collectible. A blob
+// unique to an eligible projection only becomes collectible upon retirement.
+function inventory(memory){
+  return observe(memory,db=>{
+    const sql=new SqliteProjectStore(join(memory,'projects',id),id,p=>p,compileSnapshot);
+    const pinned=new Set(db.prepare(`SELECT value AS revision FROM store_meta WHERE key='current_revision'
+      UNION SELECT before_revision FROM backups UNION SELECT after_revision FROM backups
+      UNION SELECT revision FROM (SELECT revision FROM revisions ORDER BY rowid DESC LIMIT ?)`)
+      .all(budget?.retain_recent ?? 2).map(r=>r.revision));
+    const protectedKeys=new Set(),others=new Set();
+    for(const row of db.prepare('SELECT * FROM revisions').iterate()){
+      protectedKeys.add(row.delta_events_checksum);
+      if(row.base_events_checksum) protectedKeys.add(row.base_events_checksum);
+      if(row.manifest_checksum){
+        const keys=pinned.has(row.revision)?protectedKeys:others;
+        for(const key of sql.projectionRoots(db,row))keys.add(key);
+      }
+    }
+    const empty=()=>({objects:0,payloadBytes:0});
+    const counts={protected:empty(),retirable:empty(),orphan:empty()};
+    for(const {checksum,bytes} of db.prepare('SELECT checksum,length(CAST(payload_json AS BLOB)) AS bytes FROM blobs').iterate()){
+      const category=protectedKeys.delete(checksum)?counts.protected:others.has(checksum)?counts.retirable:counts.orphan;
+      others.delete(checksum);
+      category.objects++;
+      category.payloadBytes+=bytes;
+    }
+    assert.equal(protectedKeys.size+others.size,0,'Missing referenced object in long-run snapshot');
+    return counts;
+  });
+}
+
+function breakdown(samples){
+  if(!traceMaintenance)return undefined;
+  const profiles=samples.map(s=>s.maintenanceProfile);
+  const first=profiles.flatMap(p=>p.first?[p.first]:[]);
+  const byKind=Object.fromEntries(['retire','index','sweep'].map(kind=>{
+    const group=first.filter(x=>x.kind===kind);
+    return [kind,{n:group.length,elapsedMs:stats(group.map(x=>x.ms)),beforeMs:stats(group.map(x=>x.waitMs)),
+      overBudget:group.filter(x=>x.ms>budget.max_ms).length,
+      over100ms:group.filter(x=>x.ms>100).length}];
+  }));
+  // Only include calls that actually ran the named proof in that quantile.
+  return {first:byKind,...Object.fromEntries(['verifyMs','revisionRootsMs','eventProofMs','viewProofMs','commitMs']
+    .map(key=>[key,stats(profiles.map(p=>p[key]).filter(n=>n>0))]))};
+}
+
+function verify(memory, writes, receipts, expectedRevision, checkPlan) {
   const store = new Store(memory);
   const replayed = receipts.map(({i,input,revision})=>{
     const r = store.appendVerified(id,input);
@@ -124,7 +197,7 @@ function verify(memory, writes, receipts, expectedRevision, eventCount) {
   });
   const current = store.exportStream(id);
   assert.equal(current.revision,expectedRevision);
-  assert.equal(current.stream.events.length,eventCount);
+  const verifiedEvents=checkPlan(current.stream.events,writes);
   assert.equal(store.layered(id,{}).ready_for_requested_action,true);
   observe(memory,db=>{
     assert.equal(db.prepare('SELECT count(*) AS n FROM audit_log').get().n,writes+1);
@@ -152,18 +225,19 @@ function verify(memory, writes, receipts, expectedRevision, eventCount) {
     assert.ok(row.manifest_checksum);
     sql.verifyRevision(row.revision);
   }
-  return {replayed,integrity:{revision:report.revision,events_intact:true,integrity_passed:true,
+  return {replayed,verifiedEvents,inventory:inventory(memory),integrity:{revision:report.revision,events_intact:true,integrity_passed:true,
     protectedRevisions:pinned.map(r=>r.revision)}};
 }
 
 // Run all catch-up batches AFTER the write curve on independent, closed
 // copies, using the exact policy authorized on the source test fixture.
-function catchUp({memory,writes,receipts,revision,eventCount}) {
+function catchUp({memory,writes,receipts,revision,checkPlan}) {
   const store = new Store(memory);
   assert.deepEqual(store.maintenancePolicy(id).policy,budget);
   // Even two writes may need multiple passes over 512 initial records.
   // A 1 ms call may complete just the first 16-object packet. These are
   // external stop conditions only, never increases to a product budget.
+  const before=inventory(memory);
   const objects=observe(memory,db=>db.prepare('SELECT count(*) AS n FROM blobs').get().n);
   const limit = 4*writes+100+4*Math.ceil(objects/Math.min(16,budget.max_blobs));
   const progress=()=>observe(memory,db=>db.prepare(`
@@ -177,8 +251,11 @@ function catchUp({memory,writes,receipts,revision,eventCount}) {
   const start=performance.now();
   while (elapsed.length<limit) {
     const t=performance.now();
-    const {maintenance:b,business_written} = store.runMaintenance(id);
-    samples.push({i:elapsed.length+1,ms:performance.now()-t,...b});
+    const maintenance=()=>store.runMaintenance(id);
+    const {value,ms:elapsedMs,maintenanceProfile}=unitTimer ? unitTimer.measure(maintenance)
+      : {value:maintenance(),ms:performance.now()-t};
+    const {maintenance:b,business_written}=value;
+    samples.push({i:elapsed.length+1,ms:elapsedMs,...b,maintenanceProfile});
     assert.equal(business_written,false);
     elapsed.push(b.elapsed_ms);
     removed+=b.removed;
@@ -205,9 +282,14 @@ function catchUp({memory,writes,receipts,revision,eventCount}) {
     assert.equal(after.full,budget.retain_recent);
     assert.equal(after.progress.dirty,0);
   }
-  const verified=verify(memory,writes,receipts,revision,eventCount);
+  const verified=verify(memory,writes,receipts,revision,checkPlan);
+  if(completed){
+    assert.deepEqual(verified.inventory.protected,before.protected);
+    assert.equal(verified.inventory.orphan.objects+verified.inventory.retirable.objects,0);
+    assert.equal(removed,before.orphan.objects+before.retirable.objects);
+  }
   const outcome=completed?'completed':stalled?'no_progress':'limit_with_progress';
-  emit('catchup',{writes,completed,outcome,objects,samples,limit,batches:elapsed.length,wallMs,elapsedMs:stats(elapsed),
+  emit('catchup',{writes,completed,outcome,objects,before,samples,unitTiming:breakdown(samples),limit,batches:elapsed.length,wallMs,elapsedMs:stats(elapsed),
     overBudget:elapsed.filter(t=>t>budget.max_ms).length,removed,pruned,after,...verified});
   return completed;
 }
@@ -221,6 +303,7 @@ function run(root) {
   const initial=seed(sparse?512:1,0,sparse);
   const records=initial.events.filter(e=>e.type==='put_knowledge').map(e=>e.knowledge);
   if (!sparse) records[0].body=body(0);
+  const checkPlan=frozenPlan(initial,records);
   let revision=store.append(id,initial).revision;
   if (budget) assert.deepEqual(store.maintenancePolicy(id,{...budget,authorization:manage}).policy,budget);
   const first=snapshot(memory,0);
@@ -232,13 +315,10 @@ function run(root) {
   let offset=0;
   for (let i=1; i<=rounds; i++) {
     batchIndex=i;
-    const k=records[((i-1)*73)%records.length];
-    const input={request_id:'paper-batch-'+i,base_revision:revision,authorization,
-      events:[{type:'put_knowledge',id:'paper-event-'+i,recorded_at:'2025-02-01T00:00:00Z',
-        knowledge:{...k,body:body(i)},expected_version:1+Math.floor((i-1)/records.length),source_ref}]};
+    const input={request_id:'paper-batch-'+i,base_revision:revision,authorization,events:[change(records,i)]};
     const append=()=>store.append(id,input);
     const start=performance.now();
-    const timed=timer ? timer.measure(append) : {value:append(),ms:performance.now()-start};
+    const timed=(timer ?? unitTimer)?.measure(append) ?? {value:append(),ms:performance.now()-start};
     const rssBytes=process.memoryUsage.rss();
     measuredPeakRssBytes=Math.max(measuredPeakRssBytes,rssBytes);
     const receipt=timed.value;
@@ -248,7 +328,7 @@ function run(root) {
     revision=receipt.revision;
     const checkpoint=(first.chain_depth+i)%64===0;
     if (profiled) requireMarkers(timed,checkpoint);
-    samples.push({i,ms:timed.ms,phases:timed.phases,auto:receipt.maintenance,checkpoint,rssBytes,revision});
+    samples.push({i,ms:timed.ms,phases:timed.phases,maintenanceProfile:timed.maintenanceProfile,auto:receipt.maintenance,checkpoint,rssBytes,revision});
     receipts.set(i,{i,input,revision});
     if (i%50===0 || i===rounds) {
       const peakRssBytes=rss();
@@ -272,15 +352,15 @@ function run(root) {
       if (budget && (i%250===0 || i===rounds)) {
         const target=join(root,'copy-'+i);
         cpSync(memory,target,{recursive:true});
-        copies.push({memory:target,writes:i,revision,eventCount:initial.events.length+i,
+        copies.push({memory:target,writes:i,revision,checkPlan,
           receipts:[...new Set([1,Math.ceil(i/2),i])].map(n=>receipts.get(n))});
       }
     }
   }
   const peakRssBytes=rss();
   const selected=[...new Set([1,Math.ceil(rounds/2),rounds])].map(i=>receipts.get(i));
-  const verified=verify(memory,rounds,selected,revision,initial.events.length+rounds);
-  emit('writes',{revision,peakRssBytes,setupPeakRssBytes,measuredPeakRssBytes,...summarize(samples),...verified});
+  const verified=verify(memory,rounds,selected,revision,checkPlan);
+  emit('writes',{revision,unitTiming:breakdown(samples),peakRssBytes,setupPeakRssBytes,measuredPeakRssBytes,...summarize(samples),...verified});
   let incomplete=0;
   for (const copy of copies) {
     if (!catchUp(copy)) incomplete++;
