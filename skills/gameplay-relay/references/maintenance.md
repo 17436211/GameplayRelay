@@ -1,4 +1,4 @@
-# 1.0 M2 诊断与日常维护
+# 1.0 诊断与日常维护
 
 以下命令都需指向已核对的 CLI，并传入 `--store DIR --project ID`。只使用所选项目的 Memory。检查工作区时沿用已登记的主目录和受信任取证目录。
 
@@ -8,6 +8,7 @@
 doctor
 doctor --max-bytes 8192 --cursor CURSOR
 doctor --input checks.json
+doctor --checks references,space
 ```
 
 默认检查全部四项。JSON 文件支持 `checks`、`max_bytes` 和 `cursor`，例如 `{"checks":["references","overlap"],"max_bytes":4096}`。使用 `--input` 时把分页参数写入同一文件。
@@ -22,6 +23,21 @@ doctor --input checks.json
 `status` 为 `ok` 或 `needs_review`。按 `counts` 和 `total` 核对 `items`，有 `next_cursor` 时保留检查项继续取页。默认每页 16 KiB，最多 20 条，`max_bytes` 可取 512 到 65536。遇到 `BUDGET_TOO_SMALL` 提高预算。修订、工作区绑定、所选检查或相关文件观测已变化时丢弃旧游标并重查。诊断不会改写记录或授权下一步操作。重叠仅提供复核线索，需结合原始证据核实。
 
 `space.db_bytes` 是 SQLite 数据库页总量，`freelist_bytes` 是其中可供复用的页。需要精确评估可回收的历史投影时再查 `compact-plan`。`remaining_stream_bytes` 低于单次请求上限时会提示 `low_stream_capacity`。清理历史投影不会减少业务事件流。
+
+## 按需核实当前投影
+
+`doctor --checks integrity` 等价于 `doctor --input FILE`，文件内容为 `{"checks":["integrity"]}`。文件入口与直参互斥。深检只接受单选 integrity 和可选的 `--max-bytes`。它在一个只读快照中重放当前逻辑事件流，并逐项对照投影。不会读取工作区证据、自动恢复热日志、迁移、写入、清理或修复。大库检查可能保持读锁较长时间，请避开写入高峰。
+
+| 结果 | 如何处理 |
+| --- | --- |
+| 退出 0，`status=ok`、`integrity_passed=true`、`complete=true`、`truncated=false` | 仅所列修订通过。后续操作仍需检查当前修订、绑定及授权 |
+| 退出 1，`status=failed`、`events_intact=true` | 事件通过核对但投影不一致。检查 `items[].component`、`reason`、可用的 `record_id`、`module_key`、数量差异和 `next_step` |
+| 退出 1，`error.code=CORRUPT_STORE` | 事件或存储无法验证，不信任投影。保留原库、备份和已有回执，暂停写入 |
+| 锁、热日志、`CLI_TOO_OLD`、预算或其他错误 | 未取得通过结论，按原因核对环境、入口或预算，不自动重试业务请求 |
+
+每次最多返回 20 个问题。较小输出预算下优先返回失败状态及计数，可能省略说明和布局计数。`truncated`、`omitted_count` 表示未展示的已知问题，`unchecked_components` 表示因损坏不能完整判断的范围。`complete=true` 仅表示本次比较及展示都已完成，不能替代 `integrity_passed`。遇到 `preserve_and_review` 先停止写入并保留现场。核对所有入口的兼容性，在隔离副本中核实可用备份及备份后新增事件，另行审阅恢复方案。禁止直接改指针、以业务写入补回对象或把压缩当成修复。
+
+`compatibility.supported_history_refs` 表示运行入口的能力。`history_compatibility.checked=false` 表示该命令不检查实际历史。深检 `history_refs` 分别统计当前历史映射中整数组摘要与逐版摘要列表的 ID 数。出现 `requires_version_checksums` 时确保所有入口能读列表。`f61b09a` 不支持列表，`7c2c14c` 已能读取但未提供能力字段。版本号相同不能证明兼容，缺字段也不证明损坏。深检不对所有旧修订、备份及审计作全库证明。
 
 ## 计划与执行
 

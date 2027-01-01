@@ -1,5 +1,6 @@
 import { policy } from "./maintenance.js";
-import { diagnose, spaceReport } from "./doctor.js";
+import { historyCompatibility } from "./integrity.js";
+import { diagnose, integrityBudget, spaceReport } from "./doctor.js";
 import { handoff, compiledView, binding, checkGuard, preconditions } from "./handoff.js";
 import { expandDelta, checkBoundaries } from "./prepare-delta.js";
 import { layered, previewPlan } from "./recovery-plan.js";
@@ -1594,6 +1595,7 @@ export class Store {
         if (paused)
             readEnvelope(pausePath);
         return { revision, supported_history_refs: ['array_checksum', 'version_checksums'],
+            history_compatibility: { ...historyCompatibility, checked: false }, capabilities: ['doctor_integrity'],
             memory_schema: manifest?.schema_version ?? null, projection_version: manifest?.projection_version ?? null, target_schema: '0.3', target_projection: PROJECTION_VERSION, upgrade_required: !!needsUpgrade, cr_status_upgrade_required: !supportsStatus, automatic: policy?.automatic === true, entry_confirmation_present: !!policy?.entry_confirmation, required_entry: this.cliEntry(), paused, read_only: true };
     }
     recoverSqliteUnderLock(projectId) {
@@ -2500,7 +2502,10 @@ export class Store {
         const project = this.project(projectId), state = this.storageState(projectId);
         if (state.mode !== 'sqlite')
             fail(state.mode === 'empty' ? 'NO_MEMORY' : 'UPGRADE_REQUIRED', 'Diagnostics require populated SQLite Memory.');
-        const result = diagnose(project, this.root, input, state.sqlite.maintenanceSnapshot(), () => this.handoffView(projectId));
+        const budget = integrityBudget(input);
+        const result = budget === undefined
+            ? diagnose(project, this.root, input, state.sqlite.maintenanceSnapshot(), () => this.handoffView(projectId))
+            : state.sqlite.diagnoseIntegrity(budget);
         this.sameBinding(project);
         return result;
     }

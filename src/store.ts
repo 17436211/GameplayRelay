@@ -1,5 +1,6 @@
 import {policy} from './maintenance.ts';
-import {diagnose,spaceReport} from './doctor.ts';
+import {historyCompatibility} from './integrity.ts';
+import {diagnose,integrityBudget,spaceReport,type QuickChecks} from './doctor.ts';
 import {handoff,compiledView,binding,checkGuard,preconditions} from './handoff.ts';
 import type {Prepared,View,HandoffGuard} from './handoff.ts';
 import {expandDelta,checkBoundaries} from './prepare-delta.ts';
@@ -1096,6 +1097,7 @@ export class Store {
     const paused = fs.existsSync(safePath(pausePath));
     if (paused) readEnvelope(pausePath);
     return { revision, supported_history_refs: ['array_checksum','version_checksums'],
+      history_compatibility:{...historyCompatibility, checked:false}, capabilities:['doctor_integrity'],
       memory_schema: manifest?.schema_version ?? null, projection_version: manifest?.projection_version ?? null, target_schema: '0.3', target_projection: PROJECTION_VERSION, upgrade_required: !!needsUpgrade, cr_status_upgrade_required: !supportsStatus, automatic: policy?.automatic === true, entry_confirmation_present:!!policy?.entry_confirmation, required_entry:this.cliEntry(), paused, read_only: true };
   }
   private recoverSqliteUnderLock(projectId: string): void {
@@ -1882,10 +1884,16 @@ export class Store {
         cache.set(id,r);logical_reads.push('record:'+id);return r;
       }};
   }
+  doctor(projectId:string,input:{checks:readonly ['integrity'];max_bytes?:number}):ReturnType<SqliteProjectStore['diagnoseIntegrity']>;
+  doctor(projectId:string,input?:QuickChecks):ReturnType<typeof diagnose>;
+  doctor(projectId:string,input:unknown):ReturnType<typeof diagnose> | ReturnType<SqliteProjectStore['diagnoseIntegrity']>;
   doctor(projectId:string,input:unknown={}){
     const project=this.project(projectId),state=this.storageState(projectId);
     if(state.mode!=='sqlite')fail(state.mode==='empty'?'NO_MEMORY':'UPGRADE_REQUIRED','Diagnostics require populated SQLite Memory.');
-    const result=diagnose(project,this.root,input,state.sqlite.maintenanceSnapshot(),()=>this.handoffView(projectId));
+    const budget=integrityBudget(input);
+    const result=budget===undefined
+      ? diagnose(project,this.root,input,state.sqlite.maintenanceSnapshot(),()=>this.handoffView(projectId))
+      : state.sqlite.diagnoseIntegrity(budget);
     this.sameBinding(project);
     return result;
   }

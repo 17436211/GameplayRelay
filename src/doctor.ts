@@ -11,6 +11,7 @@ import {PROJECTION_VERSION} from './version.ts';
 
 const checks=['baselines','references','overlap','space'] as const;
 type Check=typeof checks[number];
+export type QuickChecks = {checks?: Check[]; max_bytes?:number; cursor?:string|null};
 type Sample=ReturnType<SqliteProjectStore['maintenanceSnapshot']>;
 type Details=Record<string,string|number|null>;
 type Report=(check:Check,code:string,details:Details)=>void;
@@ -83,6 +84,18 @@ function inspect(v:View,selected:Set<Check>,report:Report){
   }
   if(selected.has('overlap'))overlaps(v,report);
   return [...observed.values()].map(b=>b.current_sha256);
+}
+
+// Explicit only. Do not add integrity to the default, fast check set.
+export function integrityBudget(input: unknown) {
+  const o = object(input);
+  if (!Array.isArray(o.checks) || !o.checks.includes('integrity')) return;
+  fields(o,['checks'],['max_bytes']);
+  if (o.checks.length !== 1) invalid('INVALID_DATA','Run integrity as a separate check.');
+  const budget = o.max_bytes ?? 16384;
+  if (typeof budget !== 'number' || !Number.isSafeInteger(budget) || budget < 512 || budget > 65536)
+    invalid('INVALID_BUDGET','max_bytes must be 512–65536.');
+  return budget;
 }
 
 export function diagnose(project:View['project'],root:string,input:unknown,space:Sample,read:()=>View){

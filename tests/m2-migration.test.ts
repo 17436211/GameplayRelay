@@ -41,6 +41,8 @@ for (const [name,cli] of oldBuilds) {
       finally{d.close();}
     }
     function needsUpgrade(expected:boolean) {
+      const inspection=s.doctor(id,{checks:['integrity']});
+      assert.equal(inspection.integrity_passed,true,JSON.stringify(inspection));
       assert.equal(s.compatibility(id).upgrade_required,expected);
       assert.equal(s.maintain(id).upgrade_required,expected);
       assert.equal(s.doctor(id,{checks:['space']}).items.some((item:any)=>item.code==='upgrade_required'),expected);

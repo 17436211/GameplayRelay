@@ -20,7 +20,9 @@ Usage: node dist/cli.js <command> [options]
   upgrade       --store DIR --project ID --input FILE
   upgrade-policy --store DIR --project ID --input FILE
   rollback-upgrade --store DIR --project ID --input FILE
-  doctor --store DIR --project ID [--input FILE | [--cursor C] [--max-bytes N]]
+  doctor --store DIR --project ID [--input FILE | [--checks LIST] [--cursor C] [--max-bytes N]]
+                Use --checks integrity alone for a read-only replay of the current revision.
+                A failed integrity report exits 1. Read status, truncated and omitted_count.
   maintain --store DIR --project ID [--run [--input FILE]]
   maintenance-policy --store DIR --project ID [--input FILE | --run]
   compact-plan  --store DIR --project ID [--input FILE] [--no-vacuum]
@@ -83,7 +85,7 @@ export function run(argv) {
         register: ['store', 'project', 'workspace', 'input'], list: ['store', 'include-unregistered'],
         compatibility: ['store', 'project'], 'ensure-ready': ['store', 'project', 'cr-statuses'], 'upgrade-plan': ['store', 'project'],
         upgrade: ['store', 'project', 'input'], 'upgrade-policy': ['store', 'project', 'input'], 'rollback-upgrade': ['store', 'project', 'input'],
-        doctor: ['store', 'project', 'input', 'max-bytes', 'cursor'], maintain: ['store', 'project', 'input', 'run'],
+        doctor: ['store', 'project', 'input', 'checks', 'max-bytes', 'cursor'], maintain: ['store', 'project', 'input', 'run'],
         'maintenance-policy': ['store', 'project', 'input', 'run'], 'compact-plan': ['store', 'project', 'input', 'no-vacuum'], compact: ['store', 'project', 'input', 'no-vacuum'],
         handoff: ['store', 'project', 'input'], discover: ['store', 'project', 'input'], records: ['store', 'project', 'input'], tasks: ['store', 'project', 'input'], resume: ['store', 'project', 'input', 'layered'], prepare: ['store', 'project', 'input', 'out', 'preview-resume'],
         questions: ['store', 'project', 'input'], overview: ['store', 'project', 'input', 'feature', 'module', 'as-of', 'cursor', 'max-bytes', 'status', 'status-mode', 'requirement-key'],
@@ -187,11 +189,12 @@ export function run(argv) {
         return store.rollbackUpgrade(projectId, readJSON(required('input')));
     if (command === 'doctor') {
         if (flags.input !== undefined) {
-            if (flags.cursor !== undefined || flags['max-bytes'] !== undefined)
-                throw new RelayError('invalid_arguments', 'Choose --input or doctor paging flags.');
+            if (flags.checks !== undefined || flags.cursor !== undefined || flags['max-bytes'] !== undefined)
+                throw new RelayError('invalid_arguments', 'Choose --input or doctor check and paging flags.');
             return store.doctor(projectId, readJSON(required('input'), 32_768));
         }
         return store.doctor(projectId, {
+            ...(flags.checks !== undefined ? { checks: flags.checks.split(',') } : {}),
             ...(flags.cursor !== undefined ? { cursor: flags.cursor } : {}),
             ...(flags['max-bytes'] !== undefined ? { max_bytes: Number(flags['max-bytes']) } : {})
         });
@@ -316,6 +319,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     try {
         const result = run(process.argv.slice(2));
         process.stdout.write(typeof result === 'string' ? result : JSON.stringify(result) + '\n');
+        if (result && typeof result === 'object' && 'integrity_passed' in result && result.integrity_passed === false)
+            process.exitCode = 1;
     }
     catch (error) {
         const e = error;

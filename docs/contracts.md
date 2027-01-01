@@ -1,5 +1,15 @@
 # 数据与 CLI 契约
 
+## 1.0 M3-A 完整性诊断
+
+`doctor --checks integrity` 或 `doctor --input FILE` 中的 `{"checks":["integrity"]}` 对当前 SQLite 修订执行显式深检。`--input` 与 `--checks`、`--cursor`、`--max-bytes` 互斥。快速检查可以用逗号分隔，默认仍只选 baselines、references、overlap、space。深检单独运行，不接受 cursor。输出预算 `max_bytes` 为 512～65,536，默认 16,384，按紧凑 JSON 的 UTF-8 字节计，不含行尾。
+
+同一只读事务中，先验证当前流的摘要、长度、事件数及与当前修订相连的原始增量和 checkpoint，再从头编译一次。事件损坏返回非零及 `error.code=CORRUPT_STORE`。通过事件检查后分别核对 manifest、五类派生索引、模块、记录和有序历史。仅投影失配时退出 1，仍在标准输出返回诊断报告。成功须同时满足退出 0、`status=ok`、`integrity_passed=true`、`complete=true` 和 `truncated=false`。
+
+`events_intact=true` 只描述已验证的事件，不能推导投影正确。`total` 是已发现的问题数，最多返回 20 个 `items`。`omitted_count` 精确记录未显示的已知问题。`unchecked_components` 标记因读取故障未能完整比较的组件，实际损坏数量可能更高。`complete` 在有省略或未完成比较时为 false。摘要也无法装下时返回 `BUDGET_TOO_SMALL` 与截断信息。
+
+写入沿用逐版历史引用时，在原有遍历内核对列表长度。单一摘要也可能是早期 M2 的整数组，不能把它认作仅一版。原始事件和旧投影之间的语义差异须用深检识别。此项不改变持久格式或旧回执的优先级。见[诊断与维护](../skills/gameplay-relay/references/maintenance.md)。
+
 ## 1.0 M2 契约
 
 新库为 schema `0.3`、投影 `memory-1.0.0`、格式 `sqlite-v2`。`compatibility` 给出本地 `projection_version` 和 `target_projection`。旧库的只读查询和原请求回执仍可用，旧 SQLite 新写入报 `UPGRADE_REQUIRED`。先按 [升级流程](upgrade-design.md) 核对计划和授权。写入以本次固定修订为准，不重放跨会话差异。

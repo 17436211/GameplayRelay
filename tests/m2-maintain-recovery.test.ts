@@ -43,8 +43,11 @@ for(const mode of ['policy','one-shot']){
     const before=s.exportStream(id);
     leaveHotJournal(db);
     const dirtyDb=readFileSync(db),dirtyJournal=readFileSync(journal);
+    const deep=['doctor','--store',mem,'--project',id,'--checks','integrity'];
+    assert.throws(()=>run(deep),{code:'WRITE_RECOVERY_REQUIRED'});
     assert.throws(()=>run(args),{code:'WRITE_RECOVERY_REQUIRED'});
     writeFileSync(lock,'TEST ONLY active writer',{flag:'wx'});
+    assert.throws(()=>run(deep),{code:'WRITE_LOCKED'});
     assert.throws(()=>run(execute),{code:'WRITE_LOCKED'});
     assert.equal(readFileSync(lock,'utf8'),'TEST ONLY active writer');
     assert.deepEqual(readFileSync(db),dirtyDb);

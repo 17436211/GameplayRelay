@@ -1,8 +1,10 @@
 # GameplayRelay CLI 参考
 
-1.0 M2 开发版使用 `memory-1.0.0` 投影和 `sqlite-v2` 布局。从 M1 或 0.6.x 升级前，请通过 `compatibility` 核对 `target_projection`，再使用 `upgrade-plan` 和授权的 `upgrade`。所有入口都应切到本次构建。旧 SQLite 库可读，升级前新写入返回 `UPGRADE_REQUIRED`。没有新增业务写入时可用 `rollback-upgrade` 回滚。迁移后重新获取上下文和令牌。
+1.0 M3-A 开发版沿用 `memory-1.0.0` 投影和 `sqlite-v2` 布局。从 M1 或 0.6.x 升级前，请通过 `compatibility` 核对 `target_projection`，再使用 `upgrade-plan` 和授权的 `upgrade`。所有入口都应切到本次构建。旧 SQLite 库可读，升级前新写入返回 `UPGRADE_REQUIRED`。没有新增业务写入时可用 `rollback-upgrade` 回滚。迁移后重新获取上下文和令牌。
 
 `compatibility.supported_history_refs` 列出当前 CLI 支持的历史引用。`array_checksum` 表示整数组摘要，`version_checksums` 表示有序版本摘要列表。混用早期 M2 构建时，即使投影号相同，旧入口也可能误报 `CORRUPT_STORE`。若缺少此字段，先核对构建和入口，保留原库，勿尝试用业务写入补回缺失对象。
+
+需要对照事件核实当前投影时，显式运行 `doctor --checks integrity --store DIR --project ID`。已核实事件但投影错误时退出 1，标准输出仍是含 `status=failed` 的诊断报告。保留报告并停止写入。
 
 使用 `doctor --store DIR --project ID` 只读检查基线、引用、候选重叠与空间。`maintain --store DIR --project ID` 返回计划，按 [诊断与维护](maintenance.md) 核对策略和授权后加 `--run` 执行一个批次。
 
@@ -29,7 +31,7 @@
 
 除 review-import 外，显式 --store 或 GAMEPLAY_RELAY_HOME 指定存储。build 默认返回 {context,trace}；--context-only 只输出 Context。保存诊断由调用方在 Memory 之外处理，不是 build 的副作用。
 
-失败为非零退出码和 {error:{code,message,details?}}；ambiguous/incomplete/conflict 是业务结果，不等于进程失败。不要忽略 gaps。
+命令错误为非零退出码和 `{error:{code,message,details?}}`。深检另有上述失败报告。ambiguous/incomplete/conflict 是业务结果，请检查 gaps。
 
 完整目录复制到支持 SKILL.md、具备本地文件访问与命令执行能力的 Agent 技能目录后，Skill 仍使用同级 CLI 和运行时；不要只复制 Skill 文本。包内不带真实工程候选或 Memory，仅提供合成样例。Memory 与工程目录需分离，二者不能互相包含。旧 Memory 中的 workspace 绑定和 source_ref 可能仍指向旧机器路径；使用 project-plan/project-apply 核对并重绑定工程；来源不会自动改写或验证。继续使用原 store 和项目 ID。
 

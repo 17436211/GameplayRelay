@@ -6,6 +6,7 @@ import { createHash, hash as digest } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { canonical, hash } from "./data.js";
+import { compareProjections, isHistoryRef } from "./integrity.js";
 import { FILE_BYTES } from "./limits.js";
 import { RelayError, moduleKey } from "./model.js";
 export const SQLITE_DB_FILE = 'memory.db';
@@ -376,6 +377,10 @@ export class SqliteProjectStore {
             check();
     }
     verifyDerivedInDb(db, key, name, expected) {
+        if (!this.matchesDerivedInDb(db, key, name, expected))
+            fail('CORRUPT_STORE', `Stored ${name} projection differs from the committed events.`);
+    }
+    matchesDerivedInDb(db, key, name, expected) {
         if (!key || expected[name] === undefined)
             fail('CORRUPT_STORE', `Missing ${name} projection.`);
         if (name === 'discovery') {
@@ -383,14 +388,11 @@ export class SqliteProjectStore {
             // the per-object limit, so never serialize two complete indexes here.
             const actual = readDiscovery(key, this.discoveryReader(db), this.projectId);
             const index = expected.discovery;
-            if (actual.schema_version !== index.schema_version || actual.project_id !== index.project_id ||
-                actual.rows.length !== index.rows.length ||
-                actual.rows.some((r, i) => canonical(r) !== canonical(index.rows[i])))
-                fail('CORRUPT_STORE', 'Stored discovery projection differs from the committed events.');
+            return actual.schema_version === index.schema_version && actual.project_id === index.project_id &&
+                actual.rows.length === index.rows.length &&
+                actual.rows.every((r, i) => canonical(r) === canonical(index.rows[i]));
         }
-        else if (this.readRawBlobInDb(db, key, name) !== canonical(expected[name])) {
-            fail('CORRUPT_STORE', `Stored ${name} projection differs from the committed events.`);
-        }
+        return this.readRawBlobInDb(db, key, name) === canonical(expected[name]);
     }
     readDerivedInDb(db, key, name) {
         return name === 'discovery' ? readDiscovery(key, this.discoveryReader(db), this.projectId) : this.readBlobInDb(db, key, name);
@@ -446,9 +448,8 @@ export class SqliteProjectStore {
         if (!map || Array.isArray(map) || typeof map !== 'object')
             fail('CORRUPT_STORE', 'Invalid history map.');
         Object.setPrototypeOf(map, null);
-        const valid = (key) => typeof key === 'string' && REVISION.test(key);
         for (const ref of Object.values(map)) {
-            if (Array.isArray(ref) ? ref.length < 2 || ref.length > 100000 || !ref.every(valid) || new Set(ref).size !== ref.length : !valid(ref))
+            if (!isHistoryRef(ref))
                 fail('CORRUPT_STORE', 'Invalid history version reference.');
         }
         return map;
@@ -772,6 +773,10 @@ export class SqliteProjectStore {
             if (!mayHaveChanged) {
                 historyMap[id] = parentCsum;
                 if (Array.isArray(parentCsum)) {
+                    // A list proves its cardinality. A single digest can also point at
+                    // a legitimate whole array from an earlier sqlite-v2 writer.
+                    if (parentCsum.length !== versions.length)
+                        fail('CORRUPT_STORE', `Inherited history length differs from events for ${id}.`);
                     for (const key of parentCsum)
                         inherited.add(key);
                 }
@@ -1267,6 +1272,86 @@ export class SqliteProjectStore {
                 fail('CORRUPT_STORE', 'Revision stream, manifest, checksum or project mismatch.');
             }
             return { stream, manifest };
+        });
+    }
+    // Normal reconstruction stops at the nearest checkpoint. A deep probe
+    // also checks the original deltas hidden behind checkpoints, including
+    // the checkpoint's own delta. A compacted, detached base retains only a
+    // suffix as its receipt delta. Never infer a missing parent from that.
+    verifyEventLineage(db, current, stream, inner) {
+        const seen = new Set();
+        let row = current, end = inner.length;
+        for (;;) {
+            if (seen.has(row.revision))
+                fail('CORRUPT_STORE', 'Cycle in event lineage.');
+            seen.add(row.revision);
+            const parent = row.parent_revision === null
+                ? null : this.getRevisionRowInDb(db, row.parent_revision);
+            if (row.base_events_checksum !== null) {
+                const base = this.readRawBlobInDb(db, row.base_events_checksum, 'base_events');
+                if (base !== '[' + inner.slice(0, end) + ']')
+                    fail('CORRUPT_STORE', 'Checkpoint differs from the event stream.');
+            }
+            const delta = this.readRawBlobInDb(db, row.delta_events_checksum, 'delta_events');
+            let start = parent?.event_count ?? 0;
+            if (!parent && row.base_events_checksum !== null) {
+                let suffix;
+                try {
+                    suffix = JSON.parse(delta);
+                }
+                catch {
+                    fail('CORRUPT_STORE', 'Invalid detached delta.');
+                }
+                if (!Array.isArray(suffix))
+                    fail('CORRUPT_STORE', 'Invalid detached delta.');
+                start = row.event_count - suffix.length;
+            }
+            if (!Number.isSafeInteger(start) || start < 0 || start > row.event_count ||
+                delta !== canonical(stream.events.slice(start, row.event_count)))
+                fail('CORRUPT_STORE', 'Delta differs from the event stream.');
+            if (!parent)
+                return;
+            if (delta.length > 2)
+                end -= delta.length - 2 + Number(start > 0);
+            row = parent;
+        }
+    }
+    diagnoseIntegrity(budget) {
+        return this.withReadDb(db => {
+            const revision = this.requireCurrentRevisionInDb(db);
+            const { row, stream, eventsInnerJson } = this.reconstructStreamInDb(db, revision);
+            if (!['0.1', '0.2', '0.3'].includes(stream.schema_version))
+                fail('UNSUPPORTED_SCHEMA', 'Unknown Memory format.');
+            this.verifyEventLineage(db, row, stream, eventsInnerJson);
+            let expected;
+            try {
+                expected = this.compileFn(stream);
+            }
+            catch (e) {
+                if (!(e instanceof RelayError) || e.code.startsWith('UNSUPPORTED_') || e.code === 'CLI_TOO_OLD')
+                    throw e;
+                fail('CORRUPT_STORE', 'Stored events failed replay.', { check: 'integrity', component: 'events', revision, cause: e.code });
+            }
+            // Never read a projection before the event oracle has succeeded. Use
+            // the very same transaction for all comparisons, even if a map is bad.
+            return compareProjections(expected, revision, DERIVED_INDEXES, {
+                manifest: () => this.readBlobInDb(db, row.manifest_checksum, 'manifest'),
+                map: name => {
+                    if (name === 'history')
+                        return this.readBlobInDb(db, row.history_map_checksum, name);
+                    if (name === 'records')
+                        return this.readBlobInDb(db, row.records_map_checksum, name);
+                    try {
+                        return JSON.parse(name === 'derived' ? row.derived_map_json : row.modules_map_json);
+                    }
+                    catch {
+                        fail('CORRUPT_STORE', 'Invalid projection map.');
+                    }
+                },
+                matches: (name, key) => this.matchesDerivedInDb(db, key, name, expected.compiled),
+                object: key => this.readBlobInDb(db, key, 'projection'),
+                versions: (ref, id) => this.historyVersions(db, ref, id)
+            }, budget);
         });
     }
     verifyRevision(revision) {
