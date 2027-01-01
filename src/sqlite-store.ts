@@ -1763,7 +1763,11 @@ export class SqliteProjectStore {
           canonical(params.authorization),
         );
 
-        db.prepare('INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)').run('current_revision', newRevision);
+        // The key was read under this write lock. Replacing it also moves
+        // its rowid and rewrites the primary-key index on every append.
+        const switched = db.prepare("UPDATE store_meta SET value=? WHERE key='current_revision' AND value=?")
+          .run(newRevision, currentRevision);
+        if (switched.changes !== 1) fail('CORRUPT_STORE', 'Current revision pointer did not advance.');
 
         params.beforeCommit?.();
         try{db.exec('COMMIT;');}
