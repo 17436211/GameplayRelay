@@ -6,6 +6,7 @@ import { createHash, hash as digest } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { canonical, hash } from "./data.js";
+import { verifyKnowledgePrefix } from "./history-prefix.js";
 import { compareProjections, isHistoryRef } from "./integrity.js";
 import { FILE_BYTES } from "./limits.js";
 import { RelayError, moduleKey } from "./model.js";
@@ -814,6 +815,18 @@ export class SqliteProjectStore {
                     }
                     return enc.checksum;
                 };
+                // Only a single ordinary knowledge append preserves this entire
+                // prefix. All replacements, mixed deltas and whole-array layouts
+                // retain the general encoder above and below.
+                const ev = deltaSlice.length === 1 ? deltaSlice[0] : undefined;
+                if (options?.verifiedParent && compiled.stream.projection_version === PROJECTION_VERSION &&
+                    ev?.type === 'put_knowledge' && ev.knowledge.id === id &&
+                    ev.id === versions.at(-1)?.event_id && Array.isArray(parentCsum)) {
+                    total = verifyKnowledgePrefix(db, parentCsum, versions);
+                    historyMap[id] = [...parentCsum, save([versions.at(-1)])];
+                    changedHistoryIds.add(id);
+                    continue;
+                }
                 const ref = compiled.stream.projection_version === PROJECTION_VERSION && versions.length > 1
                     ? versions.map(version => save([version])) : save(versions);
                 if (parentCsum === undefined || canonical(ref) !== canonical(parentCsum))
