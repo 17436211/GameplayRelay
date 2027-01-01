@@ -4,6 +4,8 @@
 
 ## 只读诊断
 
+`doctor --checks space` 在空闲页达到 16 MiB 且占库文件至少 25% 时报告 `reusable_free_pages`，附带字节数、整百分比及 `compact-plan` 入口。页可供后续写入复用，检查不会执行压缩，也不改变 `auto_vacuum`。仅在确需向系统归还空间时审阅压缩计划和授权。
+
 ```text
 doctor
 doctor --max-bytes 8192 --cursor CURSOR

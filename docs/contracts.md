@@ -2,6 +2,8 @@
 
 ## 1.0 M3-A 完整性诊断
 
+`doctor --checks space` 在空闲页达到 16 MiB 且占库文件至少 25% 时报告 `reusable_free_pages`，附带字节数、整百分比及 `compact-plan` 入口。页可供后续写入复用，检查不会执行压缩，也不改变 `auto_vacuum`。仅在确需向系统归还空间时审阅压缩计划和授权。
+
 `doctor --checks integrity` 或 `doctor --input FILE` 中的 `{"checks":["integrity"]}` 对当前 SQLite 修订执行显式深检。`--input` 与 `--checks`、`--cursor`、`--max-bytes` 互斥。快速检查可以用逗号分隔，默认仍只选 baselines、references、overlap、space。深检单独运行，不接受 cursor。输出预算 `max_bytes` 为 512～65,536，默认 16,384，按紧凑 JSON 的 UTF-8 字节计，不含行尾。
 
 同一只读事务中，先验证当前流的摘要、长度、事件数及与当前修订相连的原始增量和 checkpoint，再从头编译一次。事件损坏返回非零及 `error.code=CORRUPT_STORE`。通过事件检查后分别核对 manifest、五类派生索引、模块、记录和有序历史。仅投影失配时退出 1，仍在标准输出返回诊断报告。成功须同时满足退出 0、`status=ok`、`integrity_passed=true`、`complete=true` 和 `truncated=false`。
