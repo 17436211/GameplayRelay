@@ -235,7 +235,10 @@ test('partial projection retirement is an ancestor finding only after intact eve
   const add=(base_revision:string,n:number)=>s.append(id,{base_revision,authorization,request_id:'fold-'+n,
     events:[{...event,id:'note-'+n,expected_version:n,knowledge:{...event.knowledge,body:'TEST ONLY '+n}}]}).revision;
   const middle=add(rev,1),current=add(middle,2);
-  sql(db,d=>d.prepare("UPDATE revisions SET manifest_checksum='' WHERE revision<>?").run(current));
+  sql(db,d=>{
+    d.prepare("UPDATE revisions SET manifest_checksum='' WHERE revision=?").run(rev);
+    d.prepare("UPDATE revisions SET history_map_checksum='' WHERE revision=?").run(middle);
+  });
   const before=contents(mem),r=deep(s);
   assert.equal(r.revision,current);
   assert.equal(r.events_intact,true);

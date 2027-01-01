@@ -1328,7 +1328,11 @@ export class SqliteProjectStore {
             if (!parent)
                 return partialRetirements;
             // Defer metadata findings until every event and its replay have passed.
-            if (partiallyRetired(parent))
+            // A full ancestor must still carry both map digests. Record the
+            // reverse half-retirement here too, without inspecting old view bodies
+            // or changing the event-lineage failure order.
+            if (partiallyRetired(parent) || (parent.manifest_checksum !== '' &&
+                (parent.records_map_checksum === '' || parent.history_map_checksum === '')))
                 partialRetirements.push(parent.revision);
             if (delta.length > 2)
                 end -= delta.length - 2 + Number(start > 0);
