@@ -1,7 +1,7 @@
 // TEST ONLY. All inputs are invented and generated here. No Memory path input.
 // node scripts/bench-m3-profile.mjs L10000 all 30
 import assert from 'node:assert/strict';
-import {constants,realpathSync,copyFileSync,existsSync,mkdirSync,mkdtempSync,rmSync,statSync} from 'node:fs';
+import {constants,readFileSync,realpathSync,copyFileSync,existsSync,mkdirSync,mkdtempSync,rmSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename,dirname,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -14,6 +14,9 @@ import {canonical,hash} from '../dist/data.js';
 import {instrument,measure} from './bench-m3-profile-timer.mjs';
 
 const [name='L2500',mode='append',count,...rest] = process.argv.slice(2);
+const ioMode=rest[0]==='--io';
+const inheritedMode=rest[0]==='--inherited';
+if(ioMode||inheritedMode)rest.shift();
 const readPath=process.env.RELAY_DISCOVERY_PATH ?? 'mixed';
 assert.ok(['mixed','direct'].includes(readPath),'RELAY_DISCOVERY_PATH must be mixed or direct');
 const modes = ['append','batch','guard','verify'];
@@ -31,6 +34,9 @@ assert.ok(!rest.length && Number.isSafeInteger(runs) && runs>=1 && runs<=200);
 // side uses the tagged graph to measure instrumentation costs as before.
 const cli = process.env.RELAY_COMPARE_CLI;
 const comparison = !!cli;
+if(ioMode)assert.ok(comparison && mode==='append' && ['G0','G400'].includes(name) && readPath==='mixed',
+  'Use --io with a separate reference build for G0 or G400 append only');
+const io=ioMode ? await import('./bench-m3-io.mjs') : null;
 let control = local, other = local;
 if (comparison) {
   assert.equal(basename(cli),'cli.js');
@@ -43,7 +49,7 @@ if (comparison) {
 }
 assert.notEqual(control.Store,other.Store,'Use two distinct builds.');
 let scenario = name;
-const log = data=>console.log(JSON.stringify({scenario,comparison,readPath,...data}));
+const log = data=>console.log(JSON.stringify({scenario,comparison,readPath,ioMode,inheritedMode,...data}));
 
 // maxRSS is cumulative. Sample the process during each synchronous append
 // from another thread as well, excluding fixture generation and validation.
@@ -261,6 +267,7 @@ function benchmark(root) {
     assert.equal(before.receipts,before.revisions);
     assert.ok(!existsSync(db+'-journal'));
     copyFileSync(db,snapshot,constants.COPYFILE_FICLONE);
+    const original=io?readFileSync(snapshot):undefined;
     log({type:'fixture',mode,runs,warmups,node:process.version,sqlite:process.versions.sqlite,platform:process.platform,
       maintenance:'off',maxHistory:fixture.maxHistory,knowledge:512,fixturePeakRssBytes:process.resourceUsage().maxRSS*1024,...before});
     for (const route of routes) {
@@ -277,7 +284,9 @@ function benchmark(root) {
             reset();
             const s=side==='timed'?timed:plain;
             const req=structuredClone(input);
-            const {value,phases,...metrics}=sample(()=>route==='verify'?s.appendVerified(id,req):s.append(id,req));
+            const execute=()=>sample(()=>route==='verify'?s.appendVerified(id,req):s.append(id,req));
+            const captured=io?.captureIo(db,original,execute);
+            const {value,phases,...metrics}=captured?captured.result:execute();
             // Direct reads precede inspect/export and their allocations. Both
             // paths must still pass every assertion before the next reset.
             const direct=readPath==='direct' ? readFull(s) : undefined;
@@ -294,6 +303,7 @@ function benchmark(root) {
               assert.equal(Object.hasOwn(phases,'guard'),route==='guard');
             } else assert.deepEqual(phases,{});
             const checked=validate(s,db,before,expected,value,direct);
+            if(captured)log({type:'io',route,i,side,...captured.info});
             after=checked.after;
             pair[side]={...metrics,discoveryMs:checked.discoveryMs,phases};
           } catch (error) {
@@ -314,5 +324,11 @@ function benchmark(root) {
     reset();
   }
 }
+let finish;
+if(inheritedMode){
+  assert.ok(comparison && name==='L10000' && mode==='append' && runs===1,
+    'Use --inherited with a separate reference build and L10000 append 1');
+  finish=(await import('./bench-m3-inherited.mjs')).instrumentInherited(log);
+}
 const root = mkdtempSync(join(tmpdir(),'relay-test-only-profile-'));
-try { benchmark(root); } finally { await monitor.terminate(); rmSync(root,{recursive:true,force:true}); }
+try { benchmark(root); finish?.(); } finally { await monitor.terminate(); rmSync(root,{recursive:true,force:true}); }

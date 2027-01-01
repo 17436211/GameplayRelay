@@ -75,6 +75,34 @@ node scripts/bench-m3-long.mjs H default 1000
 
 对照模式的 `plain` 为参照，`timed` 为候选，两边均无插桩。用 `RELAY_COMPARE_CLI` 指定参照，不能与候选指向同一构建。每侧计时结束后、恢复夹具前，以独立计算的摘要和编译结果核对实际修订、父修订、事件数、规范字节、回执计数与身份、导出和 Discovery 全读。失败保留路由、序号和侧别。G 四档共用轮换计划，分别预置 0、100、400、1,000 批，每档预热 2 对再正式测 24 对。S 和 R 按相同四次 CLI 调用核对业务结果。独立全读固定同一已关闭写连接的 512 条知识夹具，预热 10 对、正式 100 对，每次校验完整结果，另核对文件未变。与追加后核验中的读耗时分列，保留后者的 GC 和缓存噪声。RSS 造数与预热高水位、正式计时阶段采样分列，单进程共享堆，采样不能解释为单次增量。
 
+### 定向复验
+
+下列实验均从测试脚本现场造数，不传入已有库路径。在仓库根目录选定同一深检构建，并记录对照与候选提交 SHA。每次将输出按名称分别保存为 JSONL，不按耗时筛选样本。`--compare` 要求两份真实路径和编译代码都不同，输出按文件名排序的 dist JS 摘要。`--control` 显式使用同一份构建。
+
+```bash
+export RELAY_INSPECT_CLI="$PWD/dist/cli.js"
+node scripts/bench-handoff.mjs --control 8 --profile R
+export RELAY_COMPARE_CLI="$base/dist/cli.js"
+node scripts/bench-handoff.mjs --compare 20
+node scripts/bench-handoff.mjs --compare 20 --profile R
+node scripts/bench-m3-profile.mjs G400 append 24
+node scripts/bench-m3-profile.mjs Gall append 24
+node scripts/bench-m3-profile.mjs G400 append 24 --io
+node scripts/bench-m3-profile.mjs L10000 append 1 --inherited
+node scripts/bench-m3-read.mjs
+RELAY_DISCOVERY_PATH=direct node scripts/bench-m3-profile.mjs H5000 append 30
+RELAY_DISCOVERY_PATH=mixed node scripts/bench-m3-profile.mjs H5000 append 30
+unset RELAY_COMPARE_CLI
+node scripts/bench-m3-long.mjs G low 250 --maintenance-profile
+node scripts/bench-m3-long.mjs H default 1000 --maintenance-profile
+```
+
+- 四调用控制组使用同一次调用的单调时钟时间戳。`startup_ms` 包含进程创建、探针和模块导入，`run_ms` 为 CLI 业务入口，`output_ms` 截止到 stdout 写入回调，`close_ms` 包含结束标记和剩余管道关闭。保留 `first`、`i`、`side` 和 `per_call`。按同一条样本聚合，不能用两组分位数之差推算某一阶段。`--profile` 数据仅用于定位。
+- 独立全读固定同一修订。`direct` 在追加后立即读取，`mixed` 先核对实际修订、回执和导出，再读取。两者都在复原前完成全量正文和 Discovery 对照。不可将多个实验合并推断 GC 因果。
+- `--io` 仅用于 G0 或独立 G400 的配对追加。在实际写连接上断言 DELETE/FULL，记录 COMMIT、提交前 journal 长度、库文件净增长、与父快照逐字节不同的页、dbstat 归属及新增 blob 载荷。缺少 dbstat 时只标识根页，其余标记为未分类。字节不同页不等于 OS 写页，journal 长度不等于总写入字节。同步耗时、写次数、重复写页等需独立的操作系统跟踪，底层介质实际写入量需要设备层测量。参见 [Windows 测量与离线核验](m3-win-io.md)。
+- `--inherited` 在真实写事务通过产品校验后，以同一个 L10000 去重引用集合、同一预热连接，对 UDF、流式逐行和按 rowid 读取各测 128 和 512 个一批。两轮预热后轮换 24 轮。实验先对缺失和篡改注入故障，再记录逐轮耗时与 RSS。不得使用带此探针的追加耗时作为验收值。
+- 长跑在第一次写入前独立复制预期事件，结束及每份追赶副本逐项比对导出。`inventory` 将原始事件与保护视图、仅待退役视图引用、已孤立对象互斥计数，另列实际删除数、空闲页及文件字节。`--maintenance-profile` 为单独归因，输出首个未中断单元的类型、开始前耗时和单元耗时，另测事件流验证、修订引用、事件和视图保护证明及提交。证明耗时属于单元内部，不重复相加。
+
 ### 正确性边界
 
 - 交接摘要在授权和前置条件的原有校验位置计算。分块证明已验证的原始事件前缀等于规范编码，无法证明则回退原算法。候选使用原始增量，正式修订使用编译后的事件。
