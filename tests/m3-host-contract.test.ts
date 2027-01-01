@@ -70,11 +70,25 @@ test('schema topics never open Memory, and templates carry no authority',()=>{
   assert.equal(invoke(['schema','prepare'],0).template.authorization.source_ref.quote,null);
   assert.equal(invoke(['schema','append'],0).template,undefined);
   assert.ok(invoke(['--version'],0).capabilities.includes('schema'));
-  for(const args of [[],['shell'],['__proto__'],['append','--out','a.json']])
+  for(const args of [[],['shell'],['__proto__']])
     assert.equal(invoke(['schema',...args]).error.field,'topic');
 });
 
 
+test('schema accepts host-injected global flags but never resolves or creates a store',t=>{
+  const {root,db}=fixture(t);
+  const path=join(root,'TEST ONLY missing Memory');
+  const common=['--store',path,'--project',id];
+  const query=['schema','prepare'];
+  const before=readFileSync(db),expected=invoke(query,0);
+  assert.deepEqual(invoke([...query,...common],0),expected);
+  assert.deepEqual(invoke([...common,...query],0),expected);
+  assert.deepEqual(invoke(['schema',...common,'prepare'],0),expected);
+  for(const flags of [['--out',path],['--input',db],['--project',id,'--project',id],['--store']])
+    assert.equal(invoke([...query,...flags]).error.code,'invalid_arguments');
+  assert.deepEqual(readFileSync(db),before);
+  assert.equal(existsSync(path),false);
+});
 test('UTF-16, invalid UTF-8 and PowerShell depth loss have specific recovery, without leaking private text',t=>{
   const {mem,db,root}=fixture(t);
   const json=join(root,'source.json'),out=join(root,'new.json'),bytes=readFileSync(db);

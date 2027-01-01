@@ -30,7 +30,7 @@ append --input prepared.json --verify
 - `context_token` 原样取自第二步。CLI 派生版本前置条件。令牌不授予写权限。默认可省略 `scope`，显式限定时两步保持相同范围。
 - `authorization` 填 `action: "write_memory"`、`project_id` 和 `source_ref`（真实 `uri`、`anchor`、`quote`）。`quote` 必须逐字核对授权原话，不得编造。可省略 `user_text`，填写时须完全一致。TEST ONLY 授权仅用于隔离测试。
 - 顶层 `source_ref` 指向事实来源。仅当授权和事实来自同一条消息时可写 `"same_message"`。保留新证据、时间、来源和缺口。未知时间不得填当前时间。新版本不能继承旧验证结论。
-- 回看全轮，核对需求、实现与验证、CR 状态、决定及否定方向、问题与反馈、知识、代码入口七类。全部查清才用 `review` 说明依据，否则用 `capture_groups` 逐类注明原因及状态，未查清标 `incomplete`。未决反馈经授权可记为问题，禁止写成已确认结论。
+- 回看全轮，核对需求、实现与验证、CR 状态、决定及否定方向、问题与反馈、知识、代码入口七类。全部查清才用 `review` 说明依据，否则用 `capture_groups` 逐类注明原因及状态，未查清标 `incomplete`。已核对且没有本轮授权变更的类别标 `unchanged`。CR 状态原本未设置不等于本轮漏查。未决反馈经授权可记为问题，禁止写成已确认结论。
 
 常用简写按需提供，每种最多一条。以下版本 ID 均取本轮核实的 `version_id`，不能用稳定 key 代替。
 
@@ -49,7 +49,7 @@ append --input prepared.json --verify
 
 ## 出错时禁止盲目重试
 
-先看 stdout 中 `error` 的 `code`、`details`、`next_step` 与 `retry_policy`。按 `field`、`missing`、`unknown`、`allowed` 定位错误。仅在需要时用 `schema prepare` 等查最小模板，无需指定 Memory。
+先看 stdout 中 `error` 的 `code`、`details`、`next_step` 与 `retry_policy`。按 `field`、`missing`、`unknown`、`allowed` 定位错误。仅在需要时用 `schema prepare` 等查最小模板，不打开 Memory。
 
 - `COMMITTED_VERIFY_FAILED` 表示已提交但回读失败。保留并报告 `committed_revision`。核实原因后仅用原文件、原请求 ID 重试验证，不重新 prepare。维护失败单列，不能重写业务。
 - `COMMIT_UNKNOWN` 或提交响应丢失时，先核对原请求，只能原样重试。原文件丢失或 `REQUEST_ID_REUSED` 时停止并查明提交状态。

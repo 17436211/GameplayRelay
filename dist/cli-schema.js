@@ -14,7 +14,7 @@ const topics = {
     prepare: { usage: 'prepare --input DELTA.json --preview-resume [--out NEW.json]',
         template: { context_token: null, authorization: { action: 'write_memory', project_id: null, source_ref: source },
             source_ref: source, checkpoint: { next_action: null }, review: null },
-        note: 'Active task only. Use the exact current authorization quote and real evidence. Review all seven categories. Use changes instead of named fields for complex edits. Never submit the template.' },
+        note: 'Active task only. Use the exact current authorization quote and real evidence. Review all seven categories. A reviewed category with no authorized change is unchanged. Use incomplete only for an unfinished check. Use changes instead of named fields for complex edits. Never submit the template.' },
     append: { usage: 'append --input PREPARED.json --verify',
         note: 'Use only the unchanged file from the accepted preview. Match committed_revision to candidate_revision and check verification.status. Never recreate the request after a committed or unknown outcome.' }
 };

@@ -84,10 +84,9 @@ export function run(argv) {
     if (argv[0] === '--version')
         return { version: CLI_VERSION, node: process.version,
             capabilities: ['inline_queries', 'handoff_flags', 'schema', 'error_guidance'] };
-    if (argv[0] === 'schema')
-        return schema(argv.slice(1));
     const pageFlags = ['limit', 'cursor', 'max-bytes'];
     const commands = {
+        schema: ['store', 'project'],
         register: ['store', 'project', 'workspace', 'input'], list: ['store', 'include-unregistered'],
         compatibility: ['store', 'project'], 'ensure-ready': ['store', 'project', 'cr-statuses'], 'upgrade-plan': ['store', 'project'],
         upgrade: ['store', 'project', 'input'], 'upgrade-policy': ['store', 'project', 'input'], 'rollback-upgrade': ['store', 'project', 'input'],
@@ -120,13 +119,18 @@ export function run(argv) {
         }
     }
     if (commandIndex < 0 || !Object.hasOwn(commands, argv[commandIndex]))
-        throw new RelayError('invalid_command', 'Unknown command. Use --help.', { field: 'command', allowed: ['schema', ...Object.keys(commands)] });
+        throw new RelayError('invalid_command', 'Unknown command. Use --help.', { field: 'command', allowed: Object.keys(commands) });
     const command = argv[commandIndex];
     const args = argv.filter((_, i) => i !== commandIndex);
     if (command === 'handoff' && args.splice(commandIndex, 1)[0] !== 'context')
         throw new RelayError('invalid_command', 'Expected handoff context.', { field: 'handoff', allowed: ['context'] });
+    const topics = [];
     const flags = {};
     for (let i = 0; i < args.length; i++) {
+        if (command === 'schema' && !args[i].startsWith('--')) {
+            topics.push(args[i]);
+            continue;
+        }
         const key = args[i].replace(/^--/, '');
         if (!args[i].startsWith('--') || !commands[command].includes(key) || Object.hasOwn(flags, key)) {
             const name = /^--[a-zA-Z][a-zA-Z0-9-]{0,63}$/.test(args[i]) ? args[i] : 'argument';
@@ -144,6 +148,10 @@ export function run(argv) {
     }
     const required = (key) => { if (!flags[key])
         throw new RelayError('invalid_arguments', `--${key} is required.`, { field: '--' + key, missing: ['--' + key] }); return flags[key]; };
+    // Global arguments are often attached by a host wrapper. A template
+    // must work with them without resolving any path or opening the store.
+    if (command === 'schema')
+        return schema(topics);
     if (command === 'review-import') {
         const doc = validateCandidates(readJSON(required('input')));
         const out = resolve(required('out'));

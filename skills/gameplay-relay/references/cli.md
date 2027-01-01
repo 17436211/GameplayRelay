@@ -1,6 +1,6 @@
 # GameplayRelay CLI 参考
 
-1.0 M3-A 开发版沿用 `memory-1.0.0` 投影和 `sqlite-v2` 布局。从 M1 或 0.6.x 升级前，请通过 `compatibility` 核对 `target_projection`，再使用 `upgrade-plan` 和授权的 `upgrade`。所有入口都应切到本次构建。旧 SQLite 库可读，升级前新写入返回 `UPGRADE_REQUIRED`。没有新增业务写入时可用 `rollback-upgrade` 回滚。迁移后重新获取上下文和令牌。
+1.0 M3-B 开发版沿用 `memory-1.0.0` 投影和 `sqlite-v2` 布局。从 M1 或 0.6.x 升级前，请通过 `compatibility` 核对 `target_projection`，再使用 `upgrade-plan` 和授权的 `upgrade`。所有入口都应切到本次构建。旧 SQLite 库可读，升级前新写入返回 `UPGRADE_REQUIRED`。没有新增业务写入时可用 `rollback-upgrade` 回滚。迁移后重新获取上下文和令牌。
 
 `compatibility.supported_history_refs` 列出当前 CLI 支持的历史引用。`array_checksum` 表示整数组摘要，`version_checksums` 表示有序版本摘要列表。混用早期 M2 构建时，即使投影号相同，旧入口也可能误报 `CORRUPT_STORE`。若缺少此字段，先核对构建和入口，保留原库，勿尝试用业务写入补回缺失对象。
 
