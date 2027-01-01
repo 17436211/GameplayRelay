@@ -1618,7 +1618,7 @@ export class SqliteProjectStore {
     maxStreamBytes: number;
     validateManifest?: (manifest: Manifest) => void;
     onStaleRevision: (currentRevision: string) => never;
-    buildCandidate: (current: { revision: string; stream: Stream; streamBytes: number }) => CompiledSnapshot;
+    buildCandidate: (current: { revision: string; stream: Stream; streamBytes: number; eventsInnerJson:string }) => CompiledSnapshot;
     beforeCommit?: () => void;
   }): { revision: string; changed: boolean; committed_revision?: string } {
     return this.withWriteDb(db => {
@@ -1661,6 +1661,7 @@ export class SqliteProjectStore {
           revision: currentRevision,
           stream: currentStream,
           streamBytes: currentRow.stream_bytes,
+          eventsInnerJson: currentInnerJson,
         });
 
         const deltaSlice = compiled.stream.events.slice(currentRow.event_count);

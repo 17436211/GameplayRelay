@@ -1506,6 +1506,7 @@ export class SqliteProjectStore {
                     revision: currentRevision,
                     stream: currentStream,
                     streamBytes: currentRow.stream_bytes,
+                    eventsInnerJson: currentInnerJson,
                 });
                 const deltaSlice = compiled.stream.events.slice(currentRow.event_count);
                 const deltaInner = encodeCanonical(deltaSlice).json.slice(1, -1);

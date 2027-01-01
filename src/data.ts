@@ -32,3 +32,21 @@ export function canonical(value: unknown): string {
 }
 
 export const hash = (value: unknown) => createHash('sha256').update(canonical(value), 'utf8').digest('hex');
+
+// Parsed event payloads normally retain canonical key order. Native JSON
+// encoding matches canonical() for these trees only if every object iterates
+// in sorted order and no child could be omitted or transformed by toJSON.
+export function orderedJSON(value: unknown): boolean {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') return true;
+  if (typeof value !== 'object' || typeof (value as {toJSON?:unknown}).toJSON === 'function') return false;
+  if (Array.isArray(value)) {
+    for (let i=0; i<value.length; i++) if (!orderedJSON(value[i])) return false;
+  } else {
+    const keys = Object.keys(value);
+    for (let i=0; i<keys.length; i++) {
+      if (i && keys[i-1] > keys[i]) return false;
+      if (!orderedJSON((value as Record<string,unknown>)[keys[i]])) return false;
+    }
+  }
+  return true;
+}
