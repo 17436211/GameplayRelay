@@ -3,6 +3,8 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CLI_VERSION } from './version.ts';
+import {cliError,parseInput} from './cli-errors.ts';
+import {schema} from './cli-schema.ts';
 import { RelayError } from './model.ts';
 import { Store, canonical } from './store.ts';
 import { REQUEST_BYTES, FULL_REQUEST_BYTES } from './limits.ts';
@@ -13,6 +15,7 @@ import { candidateDigest, prepareWrite, reviewMarkdown, validateCandidates } fro
 const BOOLEAN_FLAGS = ['run','preview-resume','layered','verify','no-vacuum','context-only', 'include-unregistered', 'cr-statuses'];
 const HELP = `GameplayRelay ${CLI_VERSION} — CLI + Skill (Node.js 24+)
 Usage: node dist/cli.js <command> [options]
+  schema        discover|records|tasks|handoff|prepare|append (read-only, no store)
   register      --store DIR --project ID --workspace DIR [--input FILE]
   list          --store DIR [--include-unregistered]
   compatibility --store DIR --project ID
@@ -34,10 +37,12 @@ Usage: node dist/cli.js <command> [options]
   questions     --store DIR --project ID [--input FILE]
   overview      --store DIR --project ID [--input FILE | [--feature ID] [--module ID] [--cursor CURSOR] [--max-bytes N]]
                 Evidence: [--as-of UTC]. CR status: [--status ID | --status-mode all|unfinished|unset|definitions] [--requirement-key KEY]
-  handoff context --store DIR --project ID [--input FILE]
-  discover      --store DIR --project ID --input FILE
-  records       --store DIR --project ID --input FILE
-  tasks         --store DIR --project ID [--input FILE]
+  handoff context --store DIR --project ID [--input FILE | [--task-id ID] [--requirement-keys CSV]
+                  [--requested-action ACTION] [--query TEXT] [--cursor CURSOR] [--max-bytes N]]
+  discover      --store DIR --project ID (--input FILE | --query TEXT [--kinds CSV] [--feature ID [--module ID]] [paging])
+  records       --store DIR --project ID (--input FILE | --ids CSV [paging])
+  tasks         --store DIR --project ID [--input FILE | [--status active|paused|completed|all] [paging]]
+                Paging flags (without --input): --limit 1..20 --cursor CURSOR --max-bytes 512..65536
   resume        --store DIR --project ID [--input FILE] [--layered]
   prepare       --store DIR --project ID --input FILE [--preview-resume] [--out FILE]
   time-plan     --store DIR --project ID --input FILE
@@ -66,23 +71,30 @@ Semantic context statuses use exit 0; command errors use exit 1 with JSON error.
 `;
 
 function readJSON(path: string, maxBytes = REQUEST_BYTES): unknown {
+  if (/^\s*[\[{]/.test(path.trimStart())&&!existsSync(path))
+    throw new RelayError('invalid_input','Pass a JSON file path, not a serialized value.',{field:'--input',format:'inline_json'});
   const st = lstatSync(path);
   if (!st.isFile() || st.isSymbolicLink()) throw new RelayError('invalid_input', 'Input must be a regular JSON file.');
   if (st.size > maxBytes) throw new RelayError('REQUEST_TOO_LARGE', `Input exceeds ${maxBytes} bytes for this command; append accepts new events without the old stream.`);
-  try { return JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')); }
-  catch (e) { throw new RelayError('invalid_json', `Cannot parse ${path}: ${(e as Error).message}`); }
+  return parseInput(readFileSync(path));
 }
 
 export function run(argv: string[]): unknown {
   if (!argv.length || argv.includes('--help') || argv[0] === 'help') return HELP;
-  if (argv[0] === '--version') return { version: CLI_VERSION, node: process.version };
+  if (argv[0] === '--version') return { version: CLI_VERSION, node: process.version,
+    capabilities:['inline_queries','handoff_flags','schema','error_guidance'] };
+  if (argv[0]==='schema') return schema(argv.slice(1));
+  const pageFlags = ['limit','cursor','max-bytes'];
   const commands: Record<string, string[]> = {
     register: ['store','project','workspace','input'], list: ['store','include-unregistered'],
     compatibility: ['store','project'], 'ensure-ready': ['store','project','cr-statuses'], 'upgrade-plan': ['store','project'],
     upgrade: ['store','project','input'], 'upgrade-policy': ['store','project','input'], 'rollback-upgrade': ['store','project','input'],
     doctor:['store','project','input','checks','max-bytes','cursor'], maintain:['store','project','input','run'],
     'maintenance-policy':['store','project','input','run'],'compact-plan': ['store','project','input','no-vacuum'], compact: ['store','project','input','no-vacuum'],
-    handoff:['store','project','input'],discover:['store','project','input'],records:['store','project','input'],tasks:['store','project','input'],resume:['store','project','input','layered'],prepare:['store','project','input','out','preview-resume'],
+    handoff:['store','project','input','task-id','requirement-keys','requested-action','cursor','max-bytes','query'],
+    discover:['store','project','input','query','kinds','feature','module',...pageFlags],
+    records:['store','project','input','ids',...pageFlags],tasks:['store','project','input','status',...pageFlags],
+    resume:['store','project','input','layered'],prepare:['store','project','input','out','preview-resume'],
     questions:['store','project','input'],overview:['store','project','input','feature','module','as-of','cursor','max-bytes','status','status-mode','requirement-key'],
     'change-plan':['store','project','input'], 'change-prepare':['store','project','input','out'], reviews:['store','project','input'],
     'time-plan': ['store','project','input'], 'time-prepare': ['store','project','input','out'],
@@ -99,17 +111,22 @@ export function run(argv: string[]): unknown {
     if (argv[i].startsWith('--')) { if (!BOOLEAN_FLAGS.includes(argv[i].slice(2))) i++; }
     else { commandIndex = i; break; }
   }
-  if (commandIndex < 0 || !Object.hasOwn(commands, argv[commandIndex])) throw new RelayError('invalid_command', 'Unknown command. Use --help.');
+  if (commandIndex < 0 || !Object.hasOwn(commands, argv[commandIndex])) throw new RelayError('invalid_command', 'Unknown command. Use --help.',{field:'command',allowed:['schema',...Object.keys(commands)]});
   const command = argv[commandIndex]; const args = argv.filter((_,i) => i !== commandIndex);
-  if(command==='handoff'&&args.splice(commandIndex,1)[0]!=='context')throw new RelayError('invalid_command','Expected handoff context.');
+  if(command==='handoff'&&args.splice(commandIndex,1)[0]!=='context')throw new RelayError('invalid_command','Expected handoff context.',{field:'handoff',allowed:['context']});
   const flags: Record<string, string> = {};
   for (let i = 0; i < args.length; i++) {
     const key = args[i].replace(/^--/, '');
-    if (!args[i].startsWith('--') || !commands[command].includes(key) || Object.hasOwn(flags,key)) throw new RelayError('invalid_arguments', `Unknown or duplicate option: ${args[i]}`);
+    if (!args[i].startsWith('--') || !commands[command].includes(key) || Object.hasOwn(flags,key)) {
+      const name=/^--[a-zA-Z][a-zA-Z0-9-]{0,63}$/.test(args[i]) ? args[i] : 'argument';
+      const duplicate=Object.hasOwn(flags,key);
+      throw new RelayError('invalid_arguments', duplicate?'Duplicate option.':'Unknown option or unexpected argument.',
+        {field:name,...(duplicate?{}:{unknown:[name]}),allowed:commands[command].map(k=>'--'+k)});
+    }
     if (BOOLEAN_FLAGS.includes(key)) flags[key] = 'true';
-    else { const value = args[++i]; if (value === undefined || value.startsWith('--')) throw new RelayError('invalid_arguments', `Missing value for --${key}`); flags[key] = value; }
+    else { const value = args[++i]; if (value === undefined || value.startsWith('--')) throw new RelayError('invalid_arguments', `Missing value for --${key}`,{field:'--'+key,missing:['--'+key]}); flags[key] = value; }
   }
-  const required = (key: string): string => { if (!flags[key]) throw new RelayError('invalid_arguments', `--${key} is required.`); return flags[key]; };
+  const required = (key: string): string => { if (!flags[key]) throw new RelayError('invalid_arguments', `--${key} is required.`,{field:'--'+key,missing:['--'+key]}); return flags[key]; };
   if (command === 'review-import') {
     const doc = validateCandidates(readJSON(required('input'))); const out = resolve(required('out'));
     const md = join(out,'requirements-review.md'); const json = join(out,'cr-candidates.json');
@@ -119,7 +136,7 @@ export function run(argv: string[]): unknown {
     return { status:'pending_review', files:[md,json], candidates:doc.candidates.length, candidate_digest:candidateDigest(doc), memory_written:false };
   }
   const root = flags.store || process.env.GAMEPLAY_RELAY_HOME;
-  if (!root) throw new RelayError('store_required','Specify --store or GAMEPLAY_RELAY_HOME; Memory location is never guessed.');
+  if (!root) throw new RelayError('store_required','Specify --store or GAMEPLAY_RELAY_HOME; Memory location is never guessed.',{field:'--store',missing:['--store']});
   const store = new Store(resolve(root));
   if (command === 'register') return store.register(required('project'), resolve(required('workspace')), flags.input ? readJSON(flags.input) : undefined);
   if (command === 'list') return { projects:store.list(flags['include-unregistered'] === 'true') };
@@ -172,10 +189,45 @@ export function run(argv: string[]): unknown {
     const input=flags['no-vacuum']?{...data,no_vacuum:true}:data;
     return command==='compact'?store.compact(projectId,input):store.planCompact(projectId,input);
   }
-  if(command==='discover')return store.discover(projectId,readJSON(required('input')));
-  if(command==='records')return store.records(projectId,readJSON(required('input')));
-  if(command==='tasks')return store.tasks(projectId,flags.input?readJSON(flags.input):{});
-  if(command==='handoff')return store.handoff(projectId,flags.input?readJSON(flags.input):{});
+  if (command==='discover' || command==='records' || command==='tasks') {
+    if (flags.input!==undefined) {
+      const mixed = Object.keys(flags).find(k=>!['store','project','input'].includes(k));
+      if (mixed) throw new RelayError('invalid_arguments',`Do not combine --input with --${mixed}. Put all options in the file or use only ${command} query flags.`,{field:'--input'});
+      return store[command](projectId,readJSON(required('input')));
+    }
+    const request: Record<string,unknown> = {};
+    for (const option of ['limit','max-bytes']) {
+      const raw = flags[option];
+      if (raw===undefined) continue;
+      if (!/^\d+$/.test(raw)) throw new RelayError('invalid_arguments',`--${option} requires a decimal integer.`,{field:'--'+option});
+      request[option.replace('-','_')] = Number(raw);
+    }
+    if (flags.cursor!==undefined) request.cursor = required('cursor');
+    const csv = (name:string)=>required(name).split(',').map(value=>value.trim());
+    if (command==='discover') {
+      request.query = required('query');
+      if (flags.kinds!==undefined) request.kinds = csv('kinds');
+      if (flags.module!==undefined && flags.feature===undefined)
+        throw new RelayError('INVALID_SCOPE','--module requires --feature.',{field:'--feature',missing:['--feature']});
+      if (flags.feature!==undefined) request.scopes = [{feature_id:flags.feature,module_id:flags.module??null}];
+    } else if (command==='records') request.ids = csv('ids');
+    else if (flags.status!==undefined) request.status = flags.status;
+    return store[command](projectId,request);
+  }
+  if(command==='handoff'){
+    const inline=Object.keys(flags).filter(k=>!['store','project','input'].includes(k));
+    if(flags.input!==undefined){
+      if(inline.length)throw new RelayError('invalid_arguments','Use --input alone for a scoped or complete handoff query.',{field:'--input'});
+      return store.handoff(projectId,readJSON(required('input')));
+    }
+    const input:Record<string,unknown>={};
+    for(const flag of inline){
+      const v=required(flag);
+      if(flag==='max-bytes'&&!/^\d+$/.test(v))throw new RelayError('invalid_arguments','Use decimal bytes.',{field:'--max-bytes'});
+      input[flag.replace('-','_')]=flag==='requirement-keys'?v.split(',').map(k=>k.trim()):flag==='max-bytes'?Number(v):v;
+    }
+    return store.handoff(projectId,input);
+  }
   if(command==='resume'&&flags.layered)return store.layered(projectId,flags.input?readJSON(flags.input):{});
   if(command==='resume')return store.resume(projectId,flags.input?readJSON(flags.input):{});
   if(command==='prepare'){
@@ -245,6 +297,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (result && typeof result === 'object' && 'integrity_passed' in result && result.integrity_passed === false)
       process.exitCode = 1;
   }
-  catch (error) { const e = error as Error & { code?:string; details?:Record<string, unknown> }; process.stdout.write(JSON.stringify({ error:{ code:e.code ?? 'internal_error', message:e.message, ...(e.details ? { details: e.details } : {}) } })+'\n'); process.exitCode = 1; }
+  catch (error) { process.stdout.write(JSON.stringify(cliError(error))+'\n'); process.exitCode = 1; }
 }
 

@@ -500,13 +500,25 @@ CLI 版本为 `0.4.2`；Memory schema 仍为 `0.3`，投影仍为 `memory-0.4.1`
 
 ### 当前知识、决定与任务入口
 
-以下命令均显式指定 `--store DIR --project ID`；输入放 UTF-8 JSON，通过 `--input FILE` 传入，准备命令另需 `--out NEW_FILE`。
+以下命令均显式指定 `--store DIR --project ID`。文件入口通过 `--input FILE` 读取 UTF-8 JSON，准备命令另需 `--out NEW_FILE`。
+
+三个高频只读查询可以直接带参数。下列示例省略了启动器、存储目录和项目参数，使用 TEST ONLY 虚构标识。
+
+```text
+discover --query "纸灯 折痕" --kinds "knowledge,decision" --limit 3
+records --ids "paper-0,paper-2"
+tasks --status active --limit 5
+```
+
+- 轻量参数和 `--input` 互斥，分页参数也不要混用。三个入口都接受 `--limit 1..20`、`--max-bytes 512..65536` 和 `--cursor CURSOR`。limit 只控制单页上限，默认 20，字节预算可能进一步缩小页面。保留原查询和筛选，按 `next_cursor` 续读，可调整页大小或字节预算。修订或筛选变化导致 `INVALID_CURSOR` 时从第一页重查。
+- `discover --query TEXT` 直接接收检索文本。`--kinds` 用逗号分隔 requirement、state、decision、scoped_decision、knowledge、task、question、code_pointer 中的类型。`--feature ID [--module ID]` 只提供单项排序提示，多项 scopes 用文件。候选不授予执行或写入权限。
+- `records --ids` 按逗号分隔，最多 100 个 ID，忽略大小写后不允许重复。`tasks` 可省略 `--status`，只读列表不会切换当前任务。
 
 | 命令 | 输入要点 | 输出与边界 |
 |---|---|---|
-| discover | `{query,kinds?,scopes?,cursor?,max_bytes?}` | 项目内自然语言候选、来源与 detail_query；scopes 仅排序提示，不授权修改 |
-| records | `{ids,cursor?,max_bytes?}` | 精确当前正文、版本、生命周期及 missing；不自动读取历史 |
-| tasks | `{status?,cursor?,max_bytes?}` | status 为 active/paused/completed/all，缺省列未完成；包含持久当前任务指针 |
+| discover | `{query,kinds?,scopes?,cursor?,max_bytes?,limit?}` | 项目内自然语言候选、来源与 detail_query。scopes 仅排序提示，不授权修改 |
+| records | `{ids,cursor?,max_bytes?,limit?}` | 精确当前正文、版本、生命周期及 missing。历史需另查 |
+| tasks | `{status?,cursor?,max_bytes?,limit?}` | status 为 active/paused/completed/all，缺省列未完成。包含持久当前任务指针 |
 | resume | `{task_id?,requested_action?,max_bytes?,as_of?}` | 默认恢复持久当前任务，action 默认 analyze；显式 task_id 只读恢复，不切换任务 |
 | prepare | `{request_id,base_revision,authorization,changes,capture_code_baselines?}` | 校验整批，生成可直接 append 的请求；不提交 Memory |
 | session-source | `{file,session_id,...}` | 有界读取指定本地 Claude Code JSONL 的用户来源；分页字段见手动回顾参考 |

@@ -70,10 +70,11 @@ export function rank(index, query, scope, kinds) {
 export function candidate(row) { const { search_text: _search, terms: _terms, refs: _refs, code_refs: _code, ...r } = row; return r; }
 export function discover(index, revision, inputValue, reads, logical_reads) {
     const input = object(inputValue);
-    fields(input, ['query'], ['kinds', 'scopes', 'max_bytes', 'cursor']);
+    fields(input, ['query'], ['kinds', 'scopes', 'max_bytes', 'cursor', 'limit']);
     text(input.query, 4000);
-    if (input.kinds !== undefined && (!Array.isArray(input.kinds) || input.kinds.some(k => !['requirement', 'state', 'decision', 'scoped_decision', 'knowledge', 'task', 'question', 'code_pointer'].includes(k))))
-        throw new RelayError('INVALID_DATA', 'Unknown discovery kind.');
+    const kinds = ['requirement', 'state', 'decision', 'scoped_decision', 'knowledge', 'task', 'question', 'code_pointer'];
+    if (input.kinds !== undefined && (!Array.isArray(input.kinds) || input.kinds.some(k => !kinds.includes(k))))
+        throw new RelayError('INVALID_DATA', 'Unknown discovery kind.', { field: 'kinds', allowed: kinds });
     if (input.scopes !== undefined) {
         if (!Array.isArray(input.scopes) || input.scopes.length > 30)
             throw new RelayError('INVALID_SCOPE', 'At most 30 scope hints.');

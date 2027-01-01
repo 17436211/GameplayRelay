@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { CLI_VERSION, PRE_INCREMENTAL_PROJECTION, PRE_SQLITE_PROJECTION, PRE_STATUS_PROJECTION, PROJECTION_MIN_CLI_VERSION, PROJECTION_VERSION, READABLE_PROJECTIONS, SQLITE_CURRENT_SENTINEL, compareVersions, supportsContinuityCommands, supportsCrStatuses } from "./version.js";
 import { SqliteProjectStore, DERIVED_INDEXES } from "./sqlite-store.js";
 import { randomUUID } from 'node:crypto';
-import { RelayError, moduleKey } from "./model.js";
+import { RelayError, moduleKey, fieldMismatch } from "./model.js";
 import { REQUEST_BYTES, STREAM_BYTES, LEGACY_STREAM_BYTES, FULL_REQUEST_BYTES, FILE_BYTES } from "./limits.js";
 export { PROJECTION_VERSION } from "./version.js";
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
@@ -35,16 +35,16 @@ const validId = (value, label) => {
 };
 const obj = (value, label) => {
     if (!value || typeof value !== 'object' || Array.isArray(value))
-        fail('INVALID_DATA', `${label} must be an object.`);
+        throw new RelayError('INVALID_DATA', `${label} must be an object.`, { field: label, ...(value === undefined ? { missing: [label] } : {}) });
     return value;
 };
 const fields = (value, allowed, required, label) => {
-    for (const name of Object.keys(value))
-        if (!allowed.includes(name))
-            fail('INVALID_DATA', `${label}.${name} is not supported.`);
-    for (const name of required)
-        if (!(name in value))
-            fail('INVALID_DATA', `${label}.${name} is required.`);
+    if (Object.keys(value).every(k => allowed.includes(k)) && required.every(k => Object.hasOwn(value, k)))
+        return;
+    const issue = fieldMismatch(value, required, allowed, label + '.');
+    // Preserve legacy first-error ordering while reporting both lists.
+    const field = issue.unknown.length ? label + '.' + issue.unknown[0] : issue.field;
+    throw new RelayError('INVALID_DATA', field + (issue.unknown.length ? ' is not supported.' : ' is required.'), { ...issue, field });
 };
 const str = (value, label, max = 20000) => {
     if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0'))
@@ -80,7 +80,7 @@ const date = (value, label) => {
 };
 const member = (value, values, label) => {
     if (typeof value !== 'string' || !values.includes(value))
-        fail('INVALID_DATA', `${label} must be one of: ${values.join(', ')}.`);
+        throw new RelayError('INVALID_DATA', `${label} must be one of: ${values.join(', ')}.`, { field: label, allowed: values });
 };
 export { canonical } from "./data.js";
 const source = (value, label) => {
@@ -617,10 +617,12 @@ export function normalizeAuthorization(value, projectId, action) {
     const auth = structuredClone(obj(value, 'authorization'));
     fields(auth, ['action', 'project_id', 'user_text', 'source_ref'], ['action', 'project_id', 'source_ref'], 'authorization');
     if (auth.action !== action || auth.project_id !== projectId)
-        fail('INVALID_AUTHORIZATION', `Authorization must bind ${action} to this project.`);
+        throw new RelayError('INVALID_AUTHORIZATION', `Authorization must bind ${action} to this project.`, { field: auth.action !== action ? 'authorization.action' : 'authorization.project_id' });
     source(auth.source_ref, 'authorization.source_ref');
     if (auth.user_text === undefined)
         auth.user_text = obj(auth.source_ref, 'authorization.source_ref').quote;
+    if (auth.user_text === undefined)
+        throw new RelayError('INVALID_DATA', 'An exact current authorization quote is required.', { field: 'authorization.source_ref.quote', missing: ['quote'] });
     str(auth.user_text, 'authorization.user_text');
     matchAuthorizationQuote(auth);
     return auth;
@@ -2439,7 +2441,7 @@ export class Store {
     discover(projectId, input) { const { snapshot, index } = this.memoryReader(projectId); return discoverMemory(index, snapshot.revision, input, snapshot.reads, snapshot.logical_reads); }
     records(projectId, request) {
         const input = obj(request, 'records');
-        fields(input, ['ids', 'max_bytes', 'cursor'], ['ids'], 'records');
+        fields(input, ['ids', 'max_bytes', 'cursor', 'limit'], ['ids'], 'records');
         const selected = ids(input.ids, 'ids', 100);
         const { snapshot, index, read } = this.memoryReader(projectId);
         const missing = selected.filter(id => !index.rows.some(r => r.id === id));
@@ -2460,7 +2462,7 @@ export class Store {
     }
     tasks(projectId, request) {
         const input = obj(request, 'tasks');
-        fields(input, ['status', 'cursor', 'max_bytes'], [], 'tasks');
+        fields(input, ['status', 'cursor', 'max_bytes', 'limit'], [], 'tasks');
         if (input.status !== undefined)
             member(input.status, ['active', 'paused', 'completed', 'all'], 'status');
         const { snapshot, index, continuity } = this.memoryReader(projectId, true);

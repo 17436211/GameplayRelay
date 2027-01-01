@@ -93,7 +93,7 @@ export function expandDelta(v:View,input:unknown,history:Event[]){
  const o={...object(input)};
  fields(o,['context_token','authorization'],['changes','new_state','new_question','set_status','checkpoint','source_ref','sources','request_id','scope','review','capture_groups','capture_code_baselines','preview','mode','contract_version']);
  if(o.mode!==undefined&&o.mode!=='delta'||o.contract_version!==undefined&&o.contract_version!=='1.0')invalid('INVALID_DATA','Unsupported delta version.');
- const scope=readScope(o.scope),{task,action}=validateToken(v,o.context_token,scope);
+ const scope=readScope(o.scope),{task,action}=atField('context_token',()=>validateToken(v,o.context_token,scope));
  const short=['new_state','set_status','new_question','checkpoint'].filter(k=>k in o);
  if(short.length){
    if('changes' in o)invalid('INVALID_DATA','Use changes or named fields, not both.');
@@ -155,7 +155,7 @@ export function expandDelta(v:View,input:unknown,history:Event[]){
     const obj=e as unknown as Record<string,unknown>;
     return [obj.task,obj.knowledge,obj.decision].some(r=>(r as {id:string}|undefined)?.id===key);
  })?.source_ref;
- for(const [i,raw] of o.changes.entries())atField('changes['+i+']',()=>{
+ for(const [i,raw] of o.changes.entries())atField(short[i]??'changes['+i+']',()=>{
    let c=object(resolve(raw));const type=c.type;text(type,64);
    if(type!=='put_task'&&!Object.hasOwn(category,type))invalid('INVALID_EVENT','Unsupported delta change.');
    if(c.source_ref===undefined)c.source_ref=source;
@@ -166,7 +166,8 @@ export function expandDelta(v:View,input:unknown,history:Event[]){
        fields(c,['type','source_ref','patch'],['id','expected_version']);
        const id=c.id??(key==='task'?task?.id:undefined);identifier(id);
        const old=v.read(id),patch=object(c.patch);
-       fields(patch,[],patchFields[type]);
+       if(short[i])fields(patch,[],patchFields[type]);
+       else atField('patch',()=>fields(patch,[],patchFields[type]));
        if(old.kind!==(key==='decision'?'scoped_decision':key)||old.lifecycle!=='active'||(c.expected_version!==undefined&&c.expected_version!==old.version))invalid('STALE_RECORD','Incorrect patch target or version.');
        c={type,expected_version:old.version,source_ref:c.source_ref,[key]:{...old.data,...patch,source_ref:c.source_ref}};
      }

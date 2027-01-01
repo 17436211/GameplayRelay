@@ -24,10 +24,15 @@ export function overviewStats(row:OverviewRequirement,now:number){
   const observed=eligible.map(s=>s.observed_at).filter((x):x is string=>x!==null).sort((a,b)=>Date.parse(b)-Date.parse(a))[0]??null;
   return{current_requirements:1,with_current_state:eligible.length?1:0,current_state_records:eligible.length,verified_requirements:passed?1:0,verification_failed:failed?1:0,unverified_requirements:passed?0:1,conflicted_requirements:conflict?1:0,unverified_criteria:criteria.filter(c=>!c.passed).length,pending_reviews:row.pending_reviews,needs_changes:row.needs_changes,invalid_associations:row.invalid_associations,prior_work:row.prior_work,last_observed_at:observed};
 }
-export function boundedPage<T,S extends Record<string,unknown>>(items:T[],summary:S,input:{cursor?:unknown;max_bytes?:unknown},key:string,extraCursor:Record<string,unknown>={}){
-  const budget=input.max_bytes??16384;if(!Number.isSafeInteger(budget)||(budget as number)<512||(budget as number)>65536)throw new RelayError('INVALID_BUDGET','max_bytes must be 512–65536.');
+export function boundedPage<T,S extends Record<string,unknown>>(items:T[],summary:S,input:{cursor?:unknown;max_bytes?:unknown;limit?:unknown},key:string,extraCursor:Record<string,unknown>={}){
+  const budget=input.max_bytes??16384;if(!Number.isSafeInteger(budget)||(budget as number)<512||(budget as number)>65536)throw new RelayError('INVALID_BUDGET','max_bytes must be 512–65536.',{field:'max_bytes'});
+  // Page size and byte budget may change on continuation. Only the query
+  // and revision determine which ordered result set the offset belongs to.
+  const limit=input.limit===undefined?20:input.limit;
+  if(typeof limit!=='number'||!Number.isSafeInteger(limit)||limit<1||limit>20)
+    throw new RelayError('INVALID_DATA','limit must be an integer from 1 to 20.',{field:'limit'});
   let offset=0;if(input.cursor!==undefined){const decoded=decodeCursor(input.cursor);if(decoded.key!==key||!Number.isSafeInteger(decoded.offset)||decoded.offset<0||decoded.offset>=items.length)throw new RelayError('INVALID_CURSOR','Cursor changed scope, filter, revision or time; restart.');offset=decoded.offset;}
-  const selected=items.slice(offset,offset+20);const make=()=>({...summary,total:items.length,items:selected,next_cursor:offset+selected.length<items.length?Buffer.from(JSON.stringify({...extraCursor,key,offset:offset+selected.length})).toString('base64url'):null});
+  const selected=items.slice(offset,offset+limit);const make=()=>({...summary,total:items.length,items:selected,next_cursor:offset+selected.length<items.length?Buffer.from(JSON.stringify({...extraCursor,key,offset:offset+selected.length})).toString('base64url'):null});
   while(bytes(make())>(budget as number)&&selected.length)selected.pop();const result=make();if((!selected.length&&items.length>offset)||bytes(result)>(budget as number))throw new RelayError('BUDGET_TOO_SMALL','A row and metadata cannot fit; increase max_bytes.');return result;
 }
 export function decodeCursor(cursor:unknown):{key:string;offset:number;as_of?:string}{

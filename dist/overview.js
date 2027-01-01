@@ -27,7 +27,12 @@ export function overviewStats(row, now) {
 export function boundedPage(items, summary, input, key, extraCursor = {}) {
     const budget = input.max_bytes ?? 16384;
     if (!Number.isSafeInteger(budget) || budget < 512 || budget > 65536)
-        throw new RelayError('INVALID_BUDGET', 'max_bytes must be 512–65536.');
+        throw new RelayError('INVALID_BUDGET', 'max_bytes must be 512–65536.', { field: 'max_bytes' });
+    // Page size and byte budget may change on continuation. Only the query
+    // and revision determine which ordered result set the offset belongs to.
+    const limit = input.limit === undefined ? 20 : input.limit;
+    if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 20)
+        throw new RelayError('INVALID_DATA', 'limit must be an integer from 1 to 20.', { field: 'limit' });
     let offset = 0;
     if (input.cursor !== undefined) {
         const decoded = decodeCursor(input.cursor);
@@ -35,7 +40,7 @@ export function boundedPage(items, summary, input, key, extraCursor = {}) {
             throw new RelayError('INVALID_CURSOR', 'Cursor changed scope, filter, revision or time; restart.');
         offset = decoded.offset;
     }
-    const selected = items.slice(offset, offset + 20);
+    const selected = items.slice(offset, offset + limit);
     const make = () => ({ ...summary, total: items.length, items: selected, next_cursor: offset + selected.length < items.length ? Buffer.from(JSON.stringify({ ...extraCursor, key, offset: offset + selected.length })).toString('base64url') : null });
     while (bytes(make()) > budget && selected.length)
         selected.pop();

@@ -26,7 +26,7 @@ import { CLI_VERSION, PRE_INCREMENTAL_PROJECTION, PRE_SQLITE_PROJECTION, PRE_STA
 import { SqliteProjectStore, DERIVED_INDEXES } from './sqlite-store.ts';
 import type { AuditImportRow, BackupImportRow, StageRevisionItem } from './sqlite-store.ts';
 import { randomUUID } from 'node:crypto';
-import { RelayError, moduleKey } from './model.ts';
+import { RelayError, moduleKey, fieldMismatch } from './model.ts';
 import { REQUEST_BYTES, STREAM_BYTES, LEGACY_STREAM_BYTES, FULL_REQUEST_BYTES, FILE_BYTES } from './limits.ts';
 import type { SourceRef, FeatureDefinition, Requirement, StateRecord, Decision, CodePointer, Stream, Project, Manifest, ModuleMemory, Compiled, Event, AppendRequest, EntryConfirmation } from './model.ts';
 
@@ -40,12 +40,16 @@ const validId = (value: unknown, label: string): string => {
   return value as string;
 };
 const obj = (value: unknown, label: string): Record<string, unknown> => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) fail('INVALID_DATA', `${label} must be an object.`);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new RelayError('INVALID_DATA', `${label} must be an object.`,
+    {field:label,...(value===undefined?{missing:[label]}:{})});
   return value as Record<string, unknown>;
 };
 const fields = (value: Record<string, unknown>, allowed: string[], required: string[], label: string) => {
-  for (const name of Object.keys(value)) if (!allowed.includes(name)) fail('INVALID_DATA', `${label}.${name} is not supported.`);
-  for (const name of required) if (!(name in value)) fail('INVALID_DATA', `${label}.${name} is required.`);
+  if(Object.keys(value).every(k=>allowed.includes(k))&&required.every(k=>Object.hasOwn(value,k)))return;
+  const issue=fieldMismatch(value,required,allowed,label+'.');
+  // Preserve legacy first-error ordering while reporting both lists.
+  const field=issue.unknown.length?label+'.'+issue.unknown[0]:issue.field;
+  throw new RelayError('INVALID_DATA',field+(issue.unknown.length?' is not supported.':' is required.'),{...issue,field});
 };
 const str = (value: unknown, label: string, max = 20000): string => {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) fail('INVALID_DATA', `${label} must be nonempty text (maximum ${max} characters).`);
@@ -73,7 +77,7 @@ const date = (value: unknown, label: string): number => {
   return timestamp;
 };
 const member = (value: unknown, values: string[], label: string) => {
-  if (typeof value !== 'string' || !values.includes(value)) fail('INVALID_DATA', `${label} must be one of: ${values.join(', ')}.`);
+  if (typeof value !== 'string' || !values.includes(value)) throw new RelayError('INVALID_DATA', `${label} must be one of: ${values.join(', ')}.`,{field:label,allowed:values});
 };
 export {canonical} from './data.ts';
 const source = (value: unknown, label: string) => {
@@ -395,9 +399,12 @@ function matchAuthorizationQuote(auth:Record<string,unknown>) {
 export function normalizeAuthorization(value:unknown,projectId:string,action:string) {
   const auth=structuredClone(obj(value,'authorization'));
   fields(auth,['action','project_id','user_text','source_ref'],['action','project_id','source_ref'],'authorization');
-  if(auth.action!==action||auth.project_id!==projectId)fail('INVALID_AUTHORIZATION',`Authorization must bind ${action} to this project.`);
+  if(auth.action!==action||auth.project_id!==projectId)throw new RelayError('INVALID_AUTHORIZATION',`Authorization must bind ${action} to this project.`,
+    {field:auth.action!==action?'authorization.action':'authorization.project_id'});
   source(auth.source_ref,'authorization.source_ref');
   if(auth.user_text===undefined)auth.user_text=obj(auth.source_ref,'authorization.source_ref').quote;
+  if (auth.user_text===undefined) throw new RelayError('INVALID_DATA','An exact current authorization quote is required.',
+    {field:'authorization.source_ref.quote',missing:['quote']});
   str(auth.user_text,'authorization.user_text');
   matchAuthorizationQuote(auth);
   return auth;
@@ -1840,7 +1847,7 @@ export class Store {
   }
   discover(projectId:string,input:unknown){const {snapshot,index}=this.memoryReader(projectId);return discoverMemory(index,snapshot.revision!,input,snapshot.reads,snapshot.logical_reads);}
   records(projectId:string,request:unknown){
-    const input=obj(request,'records');fields(input,['ids','max_bytes','cursor'],['ids'],'records');const selected=ids(input.ids,'ids',100);
+    const input=obj(request,'records');fields(input,['ids','max_bytes','cursor','limit'],['ids'],'records');const selected=ids(input.ids,'ids',100);
     const {snapshot,index,read}=this.memoryReader(projectId);const missing=selected.filter(id=>!index.rows.some(r=>r.id===id));
     const rows=selected.filter(id=>!missing.includes(id)).map(read);
     return boundedPage(rows,{schema_version:'0.1',project_id:projectId,revision:snapshot.revision,missing,reads:snapshot.reads,...(snapshot.logical_reads ? {logical_reads:snapshot.logical_reads} : {})}, {...input,max_bytes:input.max_bytes??20000},hash({revision:snapshot.revision,ids:selected}));
@@ -1858,7 +1865,7 @@ export class Store {
     return this.prepare(projectId, request);
   }
   tasks(projectId:string,request:unknown){
-    const input=obj(request,'tasks');fields(input,['status','cursor','max_bytes'],[],'tasks');if(input.status!==undefined)member(input.status,['active','paused','completed','all'],'status');
+    const input=obj(request,'tasks');fields(input,['status','cursor','max_bytes','limit'],[],'tasks');if(input.status!==undefined)member(input.status,['active','paused','completed','all'],'status');
     const {snapshot,index,continuity}=this.memoryReader(projectId,true);
     if(!continuity||continuity.project_id!==projectId||continuity.schema_version!=='0.1')fail('CORRUPT_STORE','Invalid continuity index.');
     const rows=index.rows.filter(r=>r.kind==='task'&&r.lifecycle==='active'&&(input.status==='all'||(input.status?r.status===input.status:r.status!=='completed'))).map(candidate);

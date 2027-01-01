@@ -95,3 +95,12 @@ append --input prepared.json --verify
 积压时用 `maintenance-policy --run` 在现有策略下追赶一批。它只跳过触发阈值，仍遵循修订、blob 和耗时限制，不新增业务事件。不可与 --input 混用。策略缺失、暂停或撤销返回 MAINTENANCE_DISABLED。若旧策略设置了 max_revisions=1，使用有授权的 --input 将其调整到至少 2 后再启用。报告 budget_exhausted 表示本批达到预算，可继续追赶。
 
 手动快清先 `compact-plan --no-vacuum`，再 `compact --no-vacuum --input F`，文件含 plan_id、base_revision 和单独授权。选项必须一致。需要收缩物理文件时另做默认整理计划。区分逻辑可回收字节、事件基线成本、空闲页与执行后的 actual_db_shrink_bytes。保护事件、回执关联修订、当前视图、升级备份和兼容期数据。
+
+## 轻量读取与异常处理
+
+本构建的 `--version` 在版本之外列出 `capabilities`。旧构建同样可以显示 1.0.0。优先使用已核对的入口和随附说明，缺少轻量参数时可用文件入口，不能因此改用不同的库或绕过写入核对。
+
+- `handoff context --task-id ID --requirement-keys KEY1,KEY2 --requested-action edit` 中各参数可选。还支持 `--query TEXT`、`--max-bytes N`、`--cursor CURSOR`。限定范围仍用 `--input FILE`，禁止混用。临时 CR 列表不改变任务。
+- `schema discover|records|tasks|handoff|prepare|append` 每次选择一个主题，无需 Memory。模板的 null 槽位需填写真实值。写入模板没有授权效力，不可直接执行。
+- JSON 文件写为 UTF-8，可带 UTF-8 BOM。UTF-16 和损坏的 UTF-8 会被拒绝。PowerShell 5.1 从原对象执行 `ConvertTo-Json -InputObject $request -Depth 64 | Set-Content -LiteralPath $path -Encoding UTF8`。核对嵌套对象、授权原话和引号，不能把截断的字符串当作来源。
+- 错误仍返回退出码 1 与 stdout 的 `error.code/message/details`。`field` 定位输入，`missing/unknown/allowed` 按适用场景提供，`next_step` 用于纠错。`retry_policy` 仅为提示。`correct_input` 修改原始输入，`review_context` 重新阅读并核对变化，`wait_then_review` 等待写者结束并检查回执，`same_request_only` 仅允许核实后使用完全相同的原请求，`stop` 需停止并处理原因。不得将任何提示当成自动重试或扩大授权的许可。

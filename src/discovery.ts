@@ -53,8 +53,10 @@ export function rank(index:DiscoveryIndex,query:string,scope?:Scope[],kinds?:str
 }
 export function candidate(row:DiscoveryRow){const {search_text:_search,terms:_terms,refs:_refs,code_refs:_code,...r}=row;return r;}
 export function discover(index:DiscoveryIndex,revision:string,inputValue:unknown,reads:string[],logical_reads?:string[]){
-  const input=object(inputValue);fields(input,['query'],['kinds','scopes','max_bytes','cursor']);text(input.query,4000);
-  if(input.kinds!==undefined&&(!Array.isArray(input.kinds)||input.kinds.some(k=>!['requirement','state','decision','scoped_decision','knowledge','task','question','code_pointer'].includes(k))))throw new RelayError('INVALID_DATA','Unknown discovery kind.');
+  const input=object(inputValue);fields(input,['query'],['kinds','scopes','max_bytes','cursor','limit']);text(input.query,4000);
+  const kinds=['requirement','state','decision','scoped_decision','knowledge','task','question','code_pointer'];
+  if(input.kinds!==undefined&&(!Array.isArray(input.kinds)||input.kinds.some(k=>!kinds.includes(k))))
+    throw new RelayError('INVALID_DATA','Unknown discovery kind.',{field:'kinds',allowed:kinds});
   if(input.scopes!==undefined){if(!Array.isArray(input.scopes)||input.scopes.length>30)throw new RelayError('INVALID_SCOPE','At most 30 scope hints.');for(const x of input.scopes){const s=object(x);fields(s,['feature_id','module_id']);identifier(s.feature_id);if(s.module_id!==null)identifier(s.module_id);}}
   const ranked=rank(index,input.query,input.scopes as Scope[]|undefined,input.kinds as string[]|undefined);
   const results=ranked.map(({r,score,matches,scope_matches})=>({...candidate(r),score,matched_terms:matches,matched_scope_terms:scope_matches,detail_query:{ids:[r.id]},execution_authority:false}));

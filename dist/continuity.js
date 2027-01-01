@@ -1,4 +1,4 @@
-import { RelayError, bytes } from "./model.js";
+import { RelayError, bytes, fieldMismatch } from "./model.js";
 import { dateValue } from "./evidence.js";
 export function invalid(code, message) { throw new RelayError(code, message); }
 export function atField(field, validate, details = {}) {
@@ -20,11 +20,11 @@ export function object(value) {
     return value;
 }
 export function fields(value, required, optional = []) {
-    const missing = required.find(k => !(k in value)), unknown = Object.keys(value).find(k => !required.includes(k) && !optional.includes(k));
-    if (missing !== undefined)
-        atField(missing, () => invalid('INVALID_DATA', 'Required field is missing.'));
-    if (unknown !== undefined)
-        atField(unknown, () => invalid('INVALID_DATA', 'Unsupported field.'));
+    if (required.every(k => Object.hasOwn(value, k)) && Object.keys(value).every(k => required.includes(k) || optional.includes(k)))
+        return;
+    const issue = fieldMismatch(value, required, [...required, ...optional]);
+    const reason = issue.missing.length ? 'Required field is missing.' : 'Unsupported field.';
+    throw new RelayError('INVALID_DATA', issue.field + ': ' + reason, issue);
 }
 export function text(value, max = 4000) {
     if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0'))
