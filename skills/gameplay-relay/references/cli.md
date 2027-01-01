@@ -2,6 +2,8 @@
 
 1.0 M2 开发版使用 `memory-1.0.0` 投影和 `sqlite-v2` 布局。从 M1 或 0.6.x 升级前，请通过 `compatibility` 核对 `target_projection`，再使用 `upgrade-plan` 和授权的 `upgrade`。所有入口都应切到本次构建。旧 SQLite 库可读，升级前新写入返回 `UPGRADE_REQUIRED`。没有新增业务写入时可用 `rollback-upgrade` 回滚。迁移后重新获取上下文和令牌。
 
+`compatibility.supported_history_refs` 列出当前 CLI 支持的历史引用。`array_checksum` 表示整数组摘要，`version_checksums` 表示有序版本摘要列表。混用早期 M2 构建时，即使投影号相同，旧入口也可能误报 `CORRUPT_STORE`。若缺少此字段，先核对构建和入口，保留原库，勿尝试用业务写入补回缺失对象。
+
 使用 `doctor --store DIR --project ID` 只读检查基线、引用、候选重叠与空间。`maintain --store DIR --project ID` 返回计划，按 [诊断与维护](maintenance.md) 核对策略和授权后加 `--run` 执行一个批次。
 
 交接请先看 [交接命令](handoff.md)，含无文件预演、分层恢复、定点验证、工作区和清理策略。以下继续保留 0.5.0 的调用形式。玩法状态集、注册参数、CR 状态写入与 overview 筛选见 [CR 状态参考](cr-status.md)。统一授权、恢复预算、决定替代与字段报错见 [v0.4.2 契约](#v042-当前授权与跨会话契约)。旧版章节保留兼容说明。

@@ -1,8 +1,8 @@
-import { encodeDiscovery, readDiscovery, discoveryChildren } from "./discovery-storage.js";
+import { checkRetainedDiscovery, encodeDiscovery, readDiscovery, discoveryChildren } from "./discovery-storage.js";
 import { PROJECTION_VERSION, PRE_INCREMENTAL_PROJECTION, READABLE_PROJECTIONS } from "./version.js";
 import { batch, maintenanceSchema, maintenanceState, resetMaintenance, upgradeMaintenanceSchema } from "./maintenance.js";
 import { DatabaseSync } from 'node:sqlite';
-import { createHash } from 'node:crypto';
+import { createHash, hash as digest } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { canonical, hash } from "./data.js";
@@ -28,6 +28,11 @@ export function encodeCanonical(value) {
     }
     const checksum = createHash('sha256').update(json).digest('hex');
     return { json, checksum, bytes };
+}
+function blobLookup(size, columns) {
+    const slots = Array(size).fill('(?)').join(',');
+    return `WITH wanted(digest) AS (VALUES ${slots})
+    SELECT ${columns} FROM wanted CROSS JOIN blobs WHERE checksum = wanted.digest`;
 }
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS store_meta (
@@ -299,6 +304,21 @@ export class SqliteProjectStore {
         }
         return row.payload_json;
     }
+    // Ignore retired projections, including any orphan blobs still awaiting
+    // collection. Only v2 stores have discovery edges. The parent graph has
+    // already been checked in full, including the physical row bodies.
+    *retainedDiscoveryRoots(db, parent) {
+        const query = db.prepare(`SELECT CASE WHEN json_valid(derived_map_json)
+      THEN json_extract(derived_map_json,'$.discovery') END AS root
+      FROM revisions WHERE manifest_checksum<>'' AND projection_version=?`);
+        query.setReturnArrays(true);
+        for (const row of query.iterate(PROJECTION_VERSION)) {
+            if (typeof row[0] !== 'string')
+                fail('CORRUPT_STORE', 'Invalid retained discovery pointer.');
+            if (row[0] !== parent)
+                yield row[0];
+        }
+    }
     discoveryReader(db) {
         const get = db.prepare('SELECT payload_json FROM blobs WHERE checksum = ?');
         const read = (key) => {
@@ -313,9 +333,7 @@ export class SqliteProjectStore {
             if (!query) {
                 // Keep the bounded list as the outer loop and use blobs' primary key
                 // for each lookup. No sorting or table scan is required.
-                const slots = keys.map(() => '(?)').join(',');
-                query = db.prepare(`WITH wanted(digest) AS (VALUES ${slots})
-          SELECT checksum, payload_json FROM wanted CROSS JOIN blobs WHERE checksum = wanted.digest`);
+                query = db.prepare(blobLookup(keys.length, 'checksum, payload_json'));
                 query.setReturnArrays(true);
                 queries.set(keys.length, query);
             }
@@ -328,6 +346,34 @@ export class SqliteProjectStore {
             }
         };
         return read;
+    }
+    verifyInherited(db, keys) {
+        if (!keys.size)
+            return;
+        // Run only on the current writer connection. SQLite streams each value
+        // through the digest check and returns one count per batch, without
+        // materializing per-row result arrays or parsing the record JSON.
+        db.function('relay_valid_blob', { directOnly: true, deterministic: true }, (key, raw) => typeof raw === 'string' && Buffer.byteLength(raw) <= FILE_BYTES &&
+            digest('sha256', raw, 'hex') === key ? 1 : 0);
+        const pending = [];
+        let query;
+        function check() {
+            if (!query || pending.length < 128) {
+                query = db.prepare(blobLookup(pending.length, 'sum(relay_valid_blob(checksum, payload_json)) AS verified'));
+            }
+            // The input and the primary key are unique. Missing rows and invalid
+            // payloads both lower the count. An entirely missing batch yields NULL.
+            if (query.get(...pending)?.verified !== pending.length)
+                fail('CORRUPT_STORE', 'Missing or damaged inherited record or history blob.');
+            pending.length = 0;
+        }
+        for (const key of keys) {
+            pending.push(key);
+            if (pending.length === 128)
+                check();
+        }
+        if (pending.length)
+            check();
     }
     verifyDerivedInDb(db, key, name, expected) {
         if (!key || expected[name] === undefined)
@@ -652,6 +698,9 @@ export class SqliteProjectStore {
         const manifestEncoded = encodeCanonical(compiled.compiled.manifest);
         insBlob.run(manifestEncoded.checksum, manifestEncoded.json);
         const derivedMap = Object.create(null);
+        // The empty questions array has the same content address as an empty
+        // discovery bucket. Account for that INSERT even if it precedes the walk.
+        let insertedEmptyList;
         for (const name of DERIVED_INDEXES) {
             if (compiled.compiled[name] !== undefined) {
                 if (name === 'discovery' && compiled.stream.projection_version === PROJECTION_VERSION) {
@@ -662,33 +711,30 @@ export class SqliteProjectStore {
                         if (!root)
                             fail('CORRUPT_STORE', 'Missing parent discovery root.');
                     }
-                    let inserted = 0, lastInserted, reused = false;
-                    const candidate = encodeDiscovery(compiled.compiled.discovery, (key, raw) => {
-                        // A new key relative to the parent may already be in another
-                        // revision. Verify the exact canonical bytes on a pool hit.
+                    const inserted = new Set(), rowBuckets = new Set();
+                    if (insertedEmptyList)
+                        inserted.add(insertedEmptyList);
+                    const candidate = encodeDiscovery(compiled.compiled.discovery, (key, raw, slot) => {
                         if (insBlob.run(key, raw).changes) {
-                            inserted++;
-                            lastInserted = key;
+                            inserted.add(key);
+                            if (slot !== undefined)
+                                rowBuckets.add(slot);
                         }
-                        else {
-                            if (read(key) !== raw)
-                                fail('CORRUPT_STORE', 'Conflicting discovery object in the blob pool.');
-                            reused = true;
+                        else if (read(key) !== raw) {
+                            fail('CORRUPT_STORE', 'Conflicting discovery object in the blob pool.');
                         }
                     }, root ? { root, read } : undefined);
-                    // A returning catalog can reuse an older root whose leaf vanished,
-                    // or all of its children after losing just the root. Never silently
-                    // rebuild a still-referenced graph. Partial *orphan* graphs after
-                    // incremental collection may legitimately be populated again.
-                    const rootCreated = lastInserted === candidate;
-                    const childrenCreated = inserted > Number(rootCreated);
-                    if (reused && rootCreated !== childrenCreated && db.prepare("SELECT 1 FROM revisions WHERE json_extract(derived_map_json, '$.discovery')=? LIMIT 1").get(candidate))
-                        fail('CORRUPT_STORE', 'Incomplete historical discovery graph.');
+                    // Only a live publication can silently repair a retained projection.
+                    // Staging and explicit migrations construct their own verified graphs.
+                    if (options?.verifiedParent && inserted.size) {
+                        checkRetainedDiscovery(this.retainedDiscoveryRoots(db, insertedEmptyList ? undefined : root), inserted, rowBuckets, read, this.projectId);
+                    }
                     derivedMap[name] = candidate;
                     continue;
                 }
                 const enc = encodeCanonical(compiled.compiled[name]);
-                insBlob.run(enc.checksum, enc.json);
+                if (insBlob.run(enc.checksum, enc.json).changes && enc.json === '[]')
+                    insertedEmptyList = enc.checksum;
                 derivedMap[name] = enc.checksum;
             }
         }
@@ -713,6 +759,7 @@ export class SqliteProjectStore {
                     deltaReplacedIds.add(recEv.supersedes);
             }
         }
+        const inherited = new Set();
         const historyMap = Object.create(null);
         const getHistory = db.prepare('SELECT payload_json FROM blobs WHERE checksum=?');
         const changedHistoryIds = new Set();
@@ -724,6 +771,12 @@ export class SqliteProjectStore {
                 versions.some(v => deltaEventIds.has(v.event_id));
             if (!mayHaveChanged) {
                 historyMap[id] = parentCsum;
+                if (Array.isArray(parentCsum)) {
+                    for (const key of parentCsum)
+                        inherited.add(key);
+                }
+                else
+                    inherited.add(parentCsum);
             }
             else {
                 // Recompute identities from the compiled facts. A replacement can
@@ -770,17 +823,19 @@ export class SqliteProjectStore {
                 changedHistoryIds.has(record.id);
             if (!mayHaveChanged) {
                 recordsMap[record.id] = parentCsum;
+                inherited.add(parentCsum);
             }
             else {
                 const enc = encodeCanonical(record);
-                if (parentCsum !== enc.checksum) {
-                    insBlob.run(enc.checksum, enc.json);
-                }
+                if (parentCsum === enc.checksum || !insBlob.run(enc.checksum, enc.json).changes)
+                    inherited.add(enc.checksum);
                 recordsMap[record.id] = enc.checksum;
             }
         }
         const recordsMapEncoded = encodeCanonical(recordsMap);
-        insBlob.run(recordsMapEncoded.checksum, recordsMapEncoded.json);
+        if (!insBlob.run(recordsMapEncoded.checksum, recordsMapEncoded.json).changes)
+            inherited.add(recordsMapEncoded.checksum);
+        this.verifyInherited(db, inherited);
         const derivedMapJson = canonical(derivedMap);
         const modulesMapJson = canonical(modulesMap);
         const existing = db.prepare('SELECT * FROM revisions WHERE revision = ?').get(revision);

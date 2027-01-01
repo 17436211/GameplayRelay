@@ -161,6 +161,9 @@ const reviewCli=process.env.RELAY_REVIEW_CLI;
 if(reviewCli)test('f61b09a whole history arrays coexist with new per-version references after append and compact',async t=>{
   const {Store:OldStore}=await import(pathToFileURL(join(dirname(reviewCli),'store.js')).href);
   const {writer,s,sql,rev,update}=setup(t,OldStore);
+  // Build capabilities distinguish readers even with the same CLI and projection versions.
+  assert.equal('supported_history_refs' in writer.compatibility(id),false);
+  assert.deepEqual(s.compatibility(id).supported_history_refs,['array_checksum','version_checksums']);
   const oldInput=update(rev,1,true);
   const old=writer.append(id,oldInput).revision;
   const other='paper-1';

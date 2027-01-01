@@ -18,7 +18,7 @@ export type DiscoveryReader = {
   (checksum: string): string;
   batch?: (keys: string[], accept: (key: string, raw: string) => void) => void;
 };
-type Put = (checksum: string, json: string) => void;
+type Put = (checksum: string, json: string, rowBucket?: number) => void;
 type Root = Omit<DiscoveryIndex, 'rows'> & { layout: typeof LAYOUT; count: number; buckets: string[] };
 type Parent = { root: string; read: DiscoveryReader };
 
@@ -92,7 +92,11 @@ function checkRow(x: unknown, prior?: string): asserts x is DiscoveryRow {
 
 function readRoot(key: string, read: DiscoveryReader, expectedProjectId?: string): DiscoveryIndex | Root {
   if (!validKey(key)) corrupt('digest');
-  const x = parse(checked(key, read(key), FILE_BYTES));
+  return decodeRoot(checked(key, read(key), FILE_BYTES), expectedProjectId);
+}
+
+function decodeRoot(raw: string, expectedProjectId?: string): DiscoveryIndex | Root {
+  const x = parse(raw);
   if (!isObject(x) || x.schema_version !== '0.1' || !text(x.project_id)) corrupt('root');
   if (expectedProjectId !== undefined && x.project_id !== expectedProjectId) corrupt('project identity');
   if (x.layout === undefined) {
@@ -169,6 +173,55 @@ export function readDiscovery(rootChecksum: string, read: DiscoveryReader, expec
   return { schema_version: root.schema_version, project_id: root.project_id, rows };
 }
 
+// A successful INSERT proves the key was absent at the start of publication.
+// A retained edge to it is corruption even when the candidate root is new.
+// Read only routing metadata for the slots of newly inserted rows. A missing
+// root or routing list cannot prove absence, so fail closed. Never read old
+// leaf bodies or rebuild a historical stream to perform this check.
+export function checkRetainedDiscovery(roots: Iterable<string>, inserted: Set<string>,
+    rowBuckets: Set<number>, read: DiscoveryReader, projectId: string): void {
+  const checkedLists = new Set<string>(), seenRoots = new Set<string>();
+  const pending: string[] = [];
+  // Only a per-transaction optimization. Eviction costs a recheck, never
+  // a missed edge. The two sets do not grow with the entire revision log.
+  function remember(seen: Set<string>, key: string) {
+    if (seen.size >= 4096) seen.clear();
+    seen.add(key);
+  }
+  function checkBatch() {
+    const lists = new Set<string>();
+    loadMany(pending, read, raw => {
+      const root = decodeRoot(raw, projectId);
+      if (!('layout' in root)) corrupt('retained root layout');
+      for (const key of root.buckets) {
+        if (inserted.has(key)) corrupt('missing retained bucket');
+      }
+      for (const slot of rowBuckets) {
+        const key = root.buckets[slot];
+        if (!checkedLists.has(key)) lists.add(key);
+      }
+    });
+    pending.length = 0;
+    const keys = [...lists];
+    loadMany(keys, read, (raw, index) => {
+      const list = parse(raw);
+      if (!Array.isArray(list) || list.length > MAX_ROWS) corrupt('retained bucket');
+      for (const key of list) {
+        if (!validKey(key) || inserted.has(key)) corrupt('missing retained row or invalid digest');
+      }
+      remember(checkedLists, keys[index]);
+    });
+  }
+  for (const root of roots) {
+    if (!validKey(root) || inserted.has(root)) corrupt('missing retained root');
+    if (seenRoots.has(root)) continue;
+    remember(seenRoots, root);
+    pending.push(root);
+    if (pending.length === BATCH_SIZE) checkBatch();
+  }
+  if (pending.length) checkBatch();
+}
+
 export function encodeDiscovery(index: DiscoveryIndex, put: Put, previous?: Parent): string {
   if (index.schema_version !== '0.1' || !text(index.project_id) || !Array.isArray(index.rows)) corrupt('index');
   if (index.rows.length > MAX_ROWS) capacity();
@@ -184,19 +237,20 @@ export function encodeDiscovery(index: DiscoveryIndex, put: Put, previous?: Pare
   }
   const groups = Array.from({ length: BUCKETS }, (): string[] => []);
   let total = 0;
-  const save = (value: unknown, row = false) => {
+  const save = (value: unknown, rowBucket?: number) => {
     const raw = canonical(value);
     const size = Buffer.byteLength(raw);
-    if (row) total += size;
+    if (rowBucket !== undefined) total += size;
     if (size > REQUEST_BYTES || total > MAX_TOTAL_ROW_BYTES) capacity();
     const key = checksum(raw);
-    if (!existing.has(key)) { put(key, raw); existing.add(key); }
+    if (!existing.has(key)) { put(key, raw, rowBucket); existing.add(key); }
     return key;
   };
   let prior: string | undefined;
   for (const row of index.rows) {
     checkRow(row, prior);
-    groups[bucketOf(row.id)].push(save(row, true));
+    const bucket = bucketOf(row.id);
+    groups[bucket].push(save(row, bucket));
     prior = row.id;
   }
   const root: Root = { layout: LAYOUT, schema_version: index.schema_version, project_id: index.project_id,

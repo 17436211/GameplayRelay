@@ -16,7 +16,7 @@
 
 `REQUEST_TOO_LARGE`、`STREAM_TOO_LARGE` 和各投影容量错误均不推进修订。超过完整 write 限额后仍可分批 append 到累计上限。旧投影沿用原编译限制。`handoff context` 遇到超长引用列表时，按 `task.record_refs_offset` 拼接至 `total.record_refs`。`resume` 提示 `recovery.layered` 时按 [交接参考](../skills/gameplay-relay/references/handoff.md) 续读。
 
-新提交在事务中校验 Discovery 复用对象，缺失或被改写时返回 `CORRUPT_STORE`，原修订、事件和回执保持不变。只有业务已提交后回读失败才返回 `COMMITTED_VERIFY_FAILED`。历史查询维持原有的有序版本输出。
+新提交在事务中校验 Discovery 复用对象、保留投影的相关引用，以及沿用的当前记录和历史版本。缺失或被改写时返回 `CORRUPT_STORE`，原修订、事件和回执保持不变。只有业务已提交后回读失败才返回 `COMMITTED_VERIFY_FAILED`。历史查询维持原有的有序版本输出。
 
 `doctor` 和 `maintain` 均需要 `--store DIR --project ID`。`doctor` 只读，支持 `--input FILE` 或 `--cursor C --max-bytes N`，按 `baselines`、`references`、`overlap`、`space` 输出复核项和下一页。`maintain` 默认只读，返回 `base_revision`、`plan_id`、`policy_state`、`budget` 和 `space`。`maintain --run` 在已启用策略下执行一个批次，未配置策略时需 `--input FILE` 提供计划标识、基础修订和 `manage_project` 授权。暂停或撤销返回 `MAINTENANCE_DISABLED`，过期计划或修订分别返回 `STALE_PLAN` 或 `STALE_REVISION`，失效缓存返回 `STALE_MAINTENANCE`。执行结果包含 `maintenance`、`space_after` 与 `business_written=false`。见 [诊断与维护](../skills/gameplay-relay/references/maintenance.md)。
 

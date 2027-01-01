@@ -8,7 +8,7 @@ import { compileStream } from '../src/store.ts';
 import { createHash } from 'node:crypto';
 import { canonical, hash } from '../src/data.ts';
 import { REQUEST_BYTES } from '../src/limits.ts';
-import { discoveryChildren, encodeDiscovery, readDiscovery, type DiscoveryReader } from '../src/discovery-storage.ts';
+import { checkRetainedDiscovery, discoveryChildren, encodeDiscovery, readDiscovery, type DiscoveryReader } from '../src/discovery-storage.ts';
 import type { DiscoveryIndex, DiscoveryRow } from '../src/continuity-model.ts';
 
 function sample(count = 80): DiscoveryIndex {
@@ -476,12 +476,49 @@ test('SQLite reads 512 knowledge rows in bounded SQL batches for both recovery a
     if(this.sourceSQL.includes('WITH wanted(digest)'))batches.push(args.length);
     return Reflect.apply(iterate,this,args);
   });
-  const checkBatches=()=>{
-    assert.deepEqual(batches,[16,128,128,128,128,3]);
-    batches.length=0;
-  };
+  const get=StatementSync.prototype.get;
+  const inherited:number[]=[];
+  t.mock.method(StatementSync.prototype,'get',function(this:StatementSync,...args:SQLInputValue[]){
+    if(this.sourceSQL.includes('relay_valid_blob('))inherited.push(args.length);
+    return Reflect.apply(get,this,args);
+  });
+  const discovery=[16,128,128,128,128,3];
   assert.equal(s.layered(id).ready_for_requested_action,true);
-  checkBatches();
+  assert.deepEqual(batches,discovery);
+  batches.length=0;
   assert.equal(s.append(id,req).changed,true);
-  checkBatches();
+  // Each of the 515 existing IDs also has one current and one history blob.
+  assert.deepEqual(batches,discovery);
+  assert.deepEqual(inherited,[...Array(8).fill(128),6]);
+});
+
+test('retained checks cross batch boundaries, visit only requested slots and never load old row bodies',()=>{
+  const p=pool(),index=sample(40);
+  const slot=(r:DiscoveryRow)=>parseInt(hash(r.id)[0],16);
+  const target=index.rows[0];
+  const independent=index.rows.find(r=>slot(r)!==slot(target))!;
+  const roots:string[]=[];
+  for(let i=0;i<130;i++){
+    independent.summary='TEST ONLY ' + i;
+    if(i===129)target.summary='TEST ONLY retained';
+    roots.push(encodeDiscovery(index,p.put));
+  }
+  const suspect=hash(target);
+  const lists=new Set(roots.map(key=>p.get(key).buckets[slot(target)]));
+  assert.equal(lists.size,2);
+  const batches:number[]=[],seen=new Set<string>();
+  const read:DiscoveryReader=p.read;
+  read.batch=(keys,accept)=>{
+    batches.push(keys.length);
+    for(const key of keys){
+      assert.ok(!seen.has(key));
+      seen.add(key);
+      accept(key,read(key));
+    }
+  };
+  const check=()=>checkRetainedDiscovery([...roots.slice(0,128),roots[0],...roots.slice(128)],
+    new Set([suspect]),new Set([slot(target)]),read,index.project_id);
+  assert.throws(check,corrupt);
+  assert.deepEqual(batches,[128,1,2,1]);
+  assert.deepEqual(seen,new Set([...roots,...lists]));
 });
