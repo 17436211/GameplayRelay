@@ -46,8 +46,8 @@ export function handoffInput(regular,context,oldTask){
  return {authorization,context_token:context.context_token,source_ref:'same_message',review,new_state,
    ...(regular?{set_status,new_question}:{}),checkpoint:{next_action}};
 }
-async function trial(regular,modern,interactive=false){
- const root=mkdtempSync(join(tmpdir(),'m2-bench-')),cli=modern?current:baseline;
+async function trial(regular,modern,interactive=false,compare=false){
+ const root=mkdtempSync(join(tmpdir(),'m2-bench-')),cli=compare?process.env.RELAY_COMPARE_CLI:modern?current:baseline;
  let calls=0,input_bytes=0,output_bytes=0,cli_ms=0,peak_sampled_temp=0,internal_bytes=0,argument_bytes=0;
  let prepare_input_bytes=0,host_prompt_bytes=0,started,phase='setup';
  const stats=()=>({calls,input_bytes,prepare_input_bytes,argument_bytes,output_bytes,internal_bytes,
@@ -135,7 +135,7 @@ async function trial(regular,modern,interactive=false){
  }catch(error){
    // One line per failed attempt, including time and I/O before the failure.
    // Do not retry implicitly or replace failed samples with a successful one.
-   console.error(JSON.stringify({scenario:regular?'R':'S',build:modern?'M2':'0.6.1',phase,failed:true,
+   console.error(JSON.stringify({scenario:regular?'R':'S',build:compare?'reference':modern?'current':'0.6.1',phase,failed:true,
      ...stats(),host_prompt_bytes,reason:error.message.slice(0,500)}));
    throw error;
  }finally{rmSync(root,{recursive:true,force:true});}
@@ -145,6 +145,28 @@ function summarize(rows){
  return Object.fromEntries(Object.keys(rows[0]).filter(k=>k!=='payload').map(k=>[k,{p50:quantile(rows.map(r=>r[k]),.5),p95:quantile(rows.map(r=>r[k]),.95),max:quantile(rows.map(r=>r[k]),1)}]));
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+ if(process.argv[2]==='--compare'){
+   const runs=Number(process.argv[3]??20);
+   assert.ok(Number.isSafeInteger(runs)&&runs>0);
+   assert.ok(process.env.RELAY_COMPARE_CLI&&existsSync(process.env.RELAY_COMPARE_CLI));
+   for(const regular of [false,true]){
+     const scenario=regular?'R':'S',reference=[],candidate=[];
+     for(let i=0;i<runs;i++){
+       for(const compare of i%2?[false,true]:[true,false]){
+         const row=await trial(regular,true,false,compare);
+         (compare?reference:candidate).push(row);
+         const {payload,...stats}=row;
+         console.log(JSON.stringify({type:'trial',scenario,i,side:compare?'reference':'candidate',
+           ...stats,payload_sha256:payloadSha(payload)}));
+         assert.equal(row.calls,4);
+       }
+       assert.deepEqual(reference[i].payload,candidate[i].payload);
+       assert.deepEqual(candidate[i].payload,candidate[0].payload);
+     }
+     console.log(JSON.stringify({type:'summary',scenario,runs,reference:summarize(reference),candidate:summarize(candidate)}));
+   }
+   process.exitCode=0;
+ }else{
  assert.ok(baseline&&existsSync(baseline),'Specify RELAY_BASELINE_CLI pointing to d5c405a/dist/cli.js.');
  assert.equal(once(baseline,['--version']).version,'0.6.1');
  if(process.argv[2]==='--host'){
@@ -169,5 +191,6 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
      const over=rows=>rows.filter(r=>r.elapsed_ms>reference_ms).length;
      console.log(JSON.stringify({scenario:regular?'R':'S',runs,payload_sha256:payloadSha(next[0].payload),reference_ms,over:[over(old),over(next)],first_cli_ms:[old[0].cli_ms,next[0].cli_ms],baseline:a,m2:b,input_drop_pct:pct('input_bytes'),prepare_input_drop_pct:pct('prepare_input_bytes'),cli_drop_pct:pct('cli_ms')}));
    }
+ }
  }
 }

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {cpSync, mkdirSync, mkdtempSync, rmSync, statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {authorization, id, manage, seed, source_ref} from '../tests/handoff-fixture.ts';
 
@@ -19,6 +20,12 @@ assert.ok(['G','H'].includes(workload) && ['off','default','low'].includes(polic
 const timer = profiled ? await import('./bench-m3-profile-timer.mjs') : null;
 timer?.instrument();
 const {Store} = await import('../dist/store.js');
+// The frozen M2 writer predates deep diagnosis. Use the same read-only
+// inspector for both sides. No path to a user database is accepted.
+const inspector = process.env.RELAY_INSPECT_CLI
+  ? pathToFileURL(process.env.RELAY_INSPECT_CLI) : new URL('../dist/cli.js',import.meta.url);
+const {Store:Inspector,compileSnapshot} = await import(new URL('store.js',inspector));
+const {SqliteProjectStore} = await import(new URL('sqlite-store.js',inspector));
 const budget = policy === 'off' ? null : {
   state:'enabled', retain_recent:2, ...(policy === 'low'
     ? {threshold_revisions:1, max_revisions:2, max_blobs:64, max_ms:1}
@@ -37,6 +44,18 @@ function stats(values) {
   const sorted = [...values].sort((a,b)=>a-b);
   const q = p => ms(sorted[Math.ceil(p * sorted.length)-1]);
   return {n:sorted.length, p50:q(.5), p95:q(.95), max:q(1)};
+}
+
+function requireMarkers(timed,checkpoint) {
+  const phases=timed.phases ?? {};
+  for (const key of ['preflight','lock','open','begin','txnChecks','stream','parse','candidate',
+    'compileReplay','compileProject','compileContinuity','compileCR','constraints','newStream',
+    'parentMaps','eventWrite','derived','discoveryParent','discoveryEncode','discoveryRetained','modules','history',
+    'records','inherited','publish','commit','close','daily','unlock']) {
+    assert.ok(Number.isFinite(phases[key]) && phases[key]>=0,'Missing or invalid phase '+key);
+  }
+  assert.equal(Object.hasOwn(phases,'checkpoint'),checkpoint,'Incorrect checkpoint marker');
+  assert.ok(Math.abs(Object.values(phases).reduce((sum,t)=>sum+t,0)-timed.ms)<1e-5);
 }
 
 function observe(memory, action) {
@@ -81,9 +100,12 @@ function summarize(samples) {
   const phases = [...new Set(samples.flatMap(s=>Object.keys(s.phases??{})))];
   return {
     appendMs,
+    checkpointMs: stats(samples.filter(s=>s.checkpoint).map(s=>s.ms)),
+    ordinaryMs: stats(samples.filter(s=>!s.checkpoint).map(s=>s.ms)),
     checkpoints: samples.filter(s=>s.checkpoint).map(s=>[s.i,ms(s.ms)]),
     phaseMs: Object.fromEntries(phases.map(key=>[key,stats(samples.map(s=>s.phases?.[key]??0))])),
     auto: budget ? {elapsedMs:stats(elapsed),over1ms:elapsed.filter(t=>t>1).length,
+      overBudgetByFactor:Object.fromEntries([2,5,10,50,100].map(n=>[n,elapsed.filter(t=>t>n*budget.max_ms).length])),
       overBudget:elapsed.filter(t=>t>budget.max_ms).length,units:sum('units'),pruned:sum('pruned'),
       inspected:sum('inspected'),removed:sum('removed'),exhausted:maintenance.filter(b=>b.status==='budget_exhausted').length,
       belowThreshold:maintenance.filter(b=>b.status==='below_threshold').length} : null
@@ -108,7 +130,30 @@ function verify(memory, writes, receipts, expectedRevision, eventCount) {
     assert.equal(db.prepare('SELECT count(*) AS n FROM audit_log').get().n,writes+1);
     assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
   });
-  return replayed;
+  const report=new Inspector(memory).doctor(id,{checks:['integrity']});
+  assert.equal(report.revision,expectedRevision);
+  assert.equal(report.status,'ok');
+  assert.equal(report.events_intact,true);
+  assert.equal(report.integrity_passed,true);
+  assert.equal(report.complete,true);
+  assert.equal(report.truncated,false);
+  // This fixture has no backup or detached branch. Deep inspection covers
+  // all original deltas and checkpoints. Check both protected projections
+  // independently as CURRENT alone cannot detect a damaged previous view.
+  const pinned=observe(memory,db=>{
+    assert.equal(db.prepare('SELECT count(*) AS n FROM backups').get().n,0);
+    return db.prepare('SELECT revision,manifest_checksum FROM revisions ORDER BY rowid DESC LIMIT ?')
+      .all(budget?.retain_recent ?? 2);
+  });
+  assert.equal(pinned.length,2);
+  assert.equal(pinned[0].revision,expectedRevision);
+  const sql=new SqliteProjectStore(join(memory,'projects',id),id,p=>p,compileSnapshot);
+  for (const row of pinned) {
+    assert.ok(row.manifest_checksum);
+    sql.verifyRevision(row.revision);
+  }
+  return {replayed,integrity:{revision:report.revision,events_intact:true,integrity_passed:true,
+    protectedRevisions:pinned.map(r=>r.revision)}};
 }
 
 // Run all catch-up batches AFTER the write curve on independent, closed
@@ -116,18 +161,41 @@ function verify(memory, writes, receipts, expectedRevision, eventCount) {
 function catchUp({memory,writes,receipts,revision,eventCount}) {
   const store = new Store(memory);
   assert.deepEqual(store.maintenancePolicy(id).policy,budget);
-  const limit = 4*writes+100;
+  // Even two writes may need multiple passes over 512 initial records.
+  // A 1 ms call may complete just the first 16-object packet. These are
+  // external stop conditions only, never increases to a product budget.
+  const objects=observe(memory,db=>db.prepare('SELECT count(*) AS n FROM blobs').get().n);
+  const limit = 4*writes+100+4*Math.ceil(objects/Math.min(16,budget.max_blobs));
+  const progress=()=>observe(memory,db=>db.prepare(`
+    SELECT indexed, retired, swept, rescan,
+      (SELECT through FROM relay_probe WHERE id=1) AS probeThrough
+    FROM relay_gc WHERE id=1`).get());
+  let last=progress(), lastRemoved=0, stalled=false;
+  const samples=[];
   const elapsed = [];
   let removed=0, pruned=0, completed=false;
   const start=performance.now();
   while (elapsed.length<limit) {
+    const t=performance.now();
     const {maintenance:b,business_written} = store.runMaintenance(id);
+    samples.push({i:elapsed.length+1,ms:performance.now()-t,...b});
     assert.equal(business_written,false);
     elapsed.push(b.elapsed_ms);
     removed+=b.removed;
     pruned+=b.pruned;
     if (b.status==='completed') {completed=true;break;}
     assert.equal(b.status,'budget_exhausted');
+    // Counters alone need not indicate progress. Inspect real watermarks,
+    // including the resumable tail probe, in bounded windows.
+    if (elapsed.length%32===0 || elapsed.length===limit) {
+      const now=progress();
+      if (elapsed.length%32===0 && JSON.stringify(last)===JSON.stringify(now) && lastRemoved===removed) {
+        stalled=true;
+        break;
+      }
+      last=now;
+      lastRemoved=removed;
+    }
   }
   const wallMs = ms(performance.now()-start);
   const after=snapshot(memory,writes);
@@ -137,12 +205,14 @@ function catchUp({memory,writes,receipts,revision,eventCount}) {
     assert.equal(after.full,budget.retain_recent);
     assert.equal(after.progress.dirty,0);
   }
-  const replayed=verify(memory,writes,receipts,revision,eventCount);
-  emit('catchup',{writes,completed,limit,batches:elapsed.length,wallMs,elapsedMs:stats(elapsed),
-    overBudget:elapsed.filter(t=>t>budget.max_ms).length,removed,pruned,after,replayed});
+  const verified=verify(memory,writes,receipts,revision,eventCount);
+  const outcome=completed?'completed':stalled?'no_progress':'limit_with_progress';
+  emit('catchup',{writes,completed,outcome,objects,samples,limit,batches:elapsed.length,wallMs,elapsedMs:stats(elapsed),
+    overBudget:elapsed.filter(t=>t>budget.max_ms).length,removed,pruned,after,...verified});
   return completed;
 }
 
+let batchIndex=0;
 function run(root) {
   const memory=join(root,'memory'),workspace=join(root,'work');
   mkdirSync(workspace);
@@ -154,10 +224,14 @@ function run(root) {
   let revision=store.append(id,initial).revision;
   if (budget) assert.deepEqual(store.maintenancePolicy(id,{...budget,authorization:manage}).policy,budget);
   const first=snapshot(memory,0);
-  emit('start',{node:process.version,sqlite:process.versions.sqlite,budget,first});
+  const setupPeakRssBytes=rss();
+  let measuredPeakRssBytes=process.memoryUsage.rss();
+  emit('start',{node:process.version,sqlite:process.versions.sqlite,budget,first,setupPeakRssBytes,
+    rssSampling:'process high-water mark and separate RSS sampled at append boundaries'});
   const samples=[], copies=[], receipts=new Map();
   let offset=0;
   for (let i=1; i<=rounds; i++) {
+    batchIndex=i;
     const k=records[((i-1)*73)%records.length];
     const input={request_id:'paper-batch-'+i,base_revision:revision,authorization,
       events:[{type:'put_knowledge',id:'paper-event-'+i,recorded_at:'2025-02-01T00:00:00Z',
@@ -165,20 +239,35 @@ function run(root) {
     const append=()=>store.append(id,input);
     const start=performance.now();
     const timed=timer ? timer.measure(append) : {value:append(),ms:performance.now()-start};
+    const rssBytes=process.memoryUsage.rss();
+    measuredPeakRssBytes=Math.max(measuredPeakRssBytes,rssBytes);
     const receipt=timed.value;
     assert.equal(receipt.changed,true);
     if (budget) assert.ok(['completed','below_threshold','budget_exhausted'].includes(receipt.maintenance.status),
       JSON.stringify(receipt.maintenance));
     revision=receipt.revision;
     const checkpoint=(first.chain_depth+i)%64===0;
-    samples.push({i,ms:timed.ms,phases:timed.phases,auto:receipt.maintenance,checkpoint});
+    if (profiled) requireMarkers(timed,checkpoint);
+    samples.push({i,ms:timed.ms,phases:timed.phases,auto:receipt.maintenance,checkpoint,rssBytes,revision});
     receipts.set(i,{i,input,revision});
     if (i%50===0 || i===rounds) {
       const peakRssBytes=rss();
       const rows=samples.slice(offset);
       const file=snapshot(memory,i);
       assert.equal(file.chain_depth,(first.chain_depth+i)%64);
-      emit('window',{start:offset+1,writes:i,peakRssBytes,rssBytes:process.memoryUsage.rss(),...summarize(rows),...file});
+      // Bind labels and sizes to the stored revisions, outside the timer.
+      observe(memory,db=>{
+        const lookup=db.prepare(`SELECT event_count,stream_bytes,base_events_checksum IS NOT NULL AS checkpoint
+          FROM revisions WHERE revision=?`);
+        for (const sample of rows) {
+          const r=lookup.get(sample.revision);
+          assert.equal(Boolean(r.checkpoint),sample.checkpoint);
+          assert.equal(r.event_count,first.event_count+sample.i);
+          sample.streamBytes=r.stream_bytes;
+        }
+      });
+      emit('window',{start:offset+1,writes:i,peakRssBytes,measuredPeakRssBytes,rssBytes,
+        samples:rows,...summarize(rows),...file});
       offset=i;
       if (budget && (i%250===0 || i===rounds)) {
         const target=join(root,'copy-'+i);
@@ -190,8 +279,8 @@ function run(root) {
   }
   const peakRssBytes=rss();
   const selected=[...new Set([1,Math.ceil(rounds/2),rounds])].map(i=>receipts.get(i));
-  const replayed=verify(memory,rounds,selected,revision,initial.events.length+rounds);
-  emit('writes',{revision,peakRssBytes,...summarize(samples),replayed});
+  const verified=verify(memory,rounds,selected,revision,initial.events.length+rounds);
+  emit('writes',{revision,peakRssBytes,setupPeakRssBytes,measuredPeakRssBytes,...summarize(samples),...verified});
   let incomplete=0;
   for (const copy of copies) {
     if (!catchUp(copy)) incomplete++;
@@ -204,6 +293,6 @@ function run(root) {
 const root=mkdtempSync(join(tmpdir(),'relay-test-only-m3-long-'));
 try { run(root); }
 catch (error) {
-  emit('error',{code:error.code,message:error.message});
+  emit('error',{i:batchIndex,code:error.code,message:error.message});
   throw error;
 } finally { rmSync(root,{recursive:true,force:true}); }
