@@ -46,6 +46,7 @@ test('TEST ONLY draft schema and empty skeleton confer no authority, write only 
   const missing=join(root,'missing');
   const schema=run(['schema','draft']) as any;
   assert.equal(schema.command,'draft');
+  assert.deepEqual(schema.limits,{max_candidates:100,max_additions:99});
   assert.equal(schema.memory_written,false);
   assert.ok(Buffer.byteLength(JSON.stringify(schema))<1024);
   assert.ok(!('authorization' in schema.template));
@@ -139,6 +140,51 @@ test('TEST ONLY draft rejects incomplete, unknown, duplicate and cyclic selectio
     {candidates:[mark,{...checkpoint,depends_on:['next']}],approved_ids},
     {candidates:[{...mark,depends_on:['next']},checkpoint],approved_ids}
   ])refuse({...batch,...invalid});
+  assert.deepEqual(readFileSync(db),before);
+});
+
+test('TEST ONLY case variants of existing IDs require manual review before selection',t=>{
+  const {db,blank,batch,review,refuse}=setup(t),before=readFileSync(db);
+  const collisions=[
+    {id:'state',change:{type:'record_state',state:{...mark.change.state,id:'Edge-Probe'}}},
+    {id:'question',change:{type:'record_question',question:{id:'LAMP'}}},
+    {id:'note',change:{type:'put_knowledge',knowledge:{id:'PAPER-0'}}},
+    {id:'decision',change:{type:'put_scoped_decision',decision:{id:'Rib-0'}}}
+  ];
+  const candidates=[...collisions,mark];
+  const report=run(review({...blank,candidates})) as any;
+  assert.equal(report.status,'needs_review');
+  assert.deepEqual(report.manual_only_ids,collisions.map(c=>c.id));
+  assert.deepEqual(report.pending_ids,['mark']);
+  for(const c of collisions)assert.equal(refuse({...batch,candidates,approved_ids:[c.id]}).code,'MANUAL_REVIEW_REQUIRED');
+  assert.deepEqual(readFileSync(db),before);
+});
+
+test('TEST ONLY a 100-candidate draft reserves the final export slot for the task checkpoint',t=>{
+  const {db,blank,batch,review,refuse,root,g}=setup(t),before=readFileSync(db);
+  const candidates=Array.from({length:100},(_,i)=>({id:'test-'+i,change:{...mark.change,
+    state:{...mark.change.state,id:'test-state-'+i}}}));
+  const ids=candidates.map(c=>c.id);
+  assert.deepEqual((run(review({...blank,candidates})) as any).pending_ids,ids);
+  const error=refuse({...batch,candidates,approved_ids:ids});
+  assert.equal(error.code,'INVALID_DATA');
+  assert.equal(error.field,'approved_ids');
+  assert.match(error.message,/99/);
+  assert.match(error.next_step,/batch/i);
+  assert.equal(refuse({...blank,candidates:[...candidates,checkpoint]}).field,'candidates');
+  for(const explicit of [false,true]){
+    const selected=explicit?[...candidates.slice(0,99),checkpoint]:candidates;
+    const approved_ids=explicit?[...ids.slice(0,99),checkpoint.id]:ids.slice(0,99);
+    const out=join(root,'delta-'+explicit+'.json'),request=join(root,'request-'+explicit+'.json');
+    const report=run([...review({...batch,candidates:selected,approved_ids}),'--out',out]) as any;
+    assert.deepEqual(report.pending_ids,explicit?[]:[ids[99]]);
+    assert.equal(read(out).changes.length,approved_ids.length);
+    run(['prepare',...g,'--input',out,'--preview-resume','--out',request]);
+    const events=read(request).events;
+    assert.equal(events.length,100);
+    assert.equal(events.at(-1).type,'put_task');
+    assert.equal(events.filter((e:{type:string})=>e.type==='record_state').length,99);
+  }
   assert.deepEqual(readFileSync(db),before);
 });
 
@@ -292,4 +338,36 @@ test('TEST ONLY draft exports only approved facts for real preview, original ver
   assert.deepEqual(readFileSync(db),after);
   // A later export from the original draft must review the new revision.
   rejected(review(selected));
+});
+
+test('TEST ONLY draft maps duplicate, stale and broken State references back through reordered approvals',t=>{
+  const {db,batch,review,refuse}=setup(t),before=readFileSync(db);
+  const old='2024-12-20T00:00:00Z'; // Before rib-0 took effect.
+  const proof={criterion_id:'flat',source_ref:earlier,observed_at:mark.change.state.observed_at,outcome:'failed'};
+  function selection(patch:object){
+    const state={...mark.change.state,id:'draft-next',...patch};
+    const revise={id:'revise',depends_on:['mark'],change:{...mark.change,state}};
+    return {...batch,candidates:[{...checkpoint,depends_on:['revise']},retire,revise,mark],
+      approved_ids:['next','revise','mark']};
+  }
+  // Candidate 2 becomes change 1. Candidate 1 is never selected.
+  const ready=run(review(selection({conflicts_with:['draft-mark']}))) as any;
+  assert.deepEqual(ready.approved_ids,['mark','revise','next']);
+  assert.deepEqual(ready.manual_only_ids,['unconfirmed']);
+  for(const [patch,code,path] of [
+    [{id:'draft-mark'},'DUPLICATE_ID','id'],
+    [{id:'DRAFT-MARK'},'DUPLICATE_ID','id'],
+    [{observed_at:old},'STALE_VERIFICATION','observed_at'],
+    [{verification:[{...proof,observed_at:old}]},'STALE_VERIFICATION','verification[0].observed_at'],
+    [{verification:[{...proof,criterion_id:'missing'}]},'INVALID_REFERENCE','verification[0].criterion_id'],
+    [{requirement_id:null,...scope,verification:[proof]},'INVALID_REFERENCE','requirement_id'],
+    [{module_id:'paint'},'INVALID_REFERENCE','requirement_id'],
+    [{conflicts_with:['draft-mark','missing']},'INVALID_REFERENCE','conflicts_with[1]']
+  ] as const){
+    const error=refuse(selection(patch));
+    assert.equal(error.code,code);
+    assert.equal(error.field,'candidates[2].change.state.'+path);
+    assert.doesNotMatch(error.message,/\b(?:events|changes)\[\d+\]/);
+  }
+  assert.deepEqual(readFileSync(db),before);
 });

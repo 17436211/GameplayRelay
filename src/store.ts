@@ -28,7 +28,7 @@ import { SqliteProjectStore, DERIVED_INDEXES } from './sqlite-store.ts';
 import type { AuditImportRow, BackupImportRow, StageRevisionItem } from './sqlite-store.ts';
 import { randomUUID } from 'node:crypto';
 import { RelayError, moduleKey, fieldMismatch } from './model.ts';
-import { REQUEST_BYTES, STREAM_BYTES, LEGACY_STREAM_BYTES, FULL_REQUEST_BYTES, FILE_BYTES } from './limits.ts';
+import { REQUEST_BYTES, STREAM_BYTES, LEGACY_STREAM_BYTES, FULL_REQUEST_BYTES, FILE_BYTES, MAX_PREPARE_CHANGES } from './limits.ts';
 import type { SourceRef, FeatureDefinition, Requirement, StateRecord, Decision, CodePointer, Stream, Project, Manifest, ModuleMemory, Compiled, Event, AppendRequest, EntryConfirmation } from './model.ts';
 
 export { PROJECTION_VERSION } from './version.ts';
@@ -36,6 +36,15 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 const REVISION = /^[a-f0-9]{64}$/;
 const LIFECYCLE_PROJECTIONS = ['memory-0.3.0', 'memory-0.3.1', 'memory-0.4.0', PRE_STATUS_PROJECTION, PRE_SQLITE_PROJECTION, PRE_INCREMENTAL_PROJECTION, PROJECTION_VERSION];
 function fail(code: string, message: string): never { throw new RelayError(code, message); }
+// Keep the event slot until prepare has excluded the historical prefix and
+// any guard. Delta expansion and draft selection then restore the caller's slot.
+function eventError(index:number,field:string,code:string,message:string):never {
+  const path=`events[${index}].${field}`;
+  throw new RelayError(code,path+': '+message,{field:path});
+}
+function duplicateRecord(index:number,type:string,message:string):never {
+  eventError(index,type==='code_pointer'?'pointer.id':type+'.id','DUPLICATE_ID',message);
+}
 const validId = (value: unknown, label: string): string => {
   if (typeof value !== 'string' || !ID.test(value) || value.endsWith('.') || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value)) fail('INVALID_ID', `${label} must be a portable safe identifier (1–80 ASCII letters, digits, _, -, .).`);
   return value as string;
@@ -145,7 +154,8 @@ function state(value: unknown, eventAt: number, modern = false): StateRecord {
     if (verified !== null && (verified > eventAt || (observed !== null && verified > observed))) fail('FUTURE_OBSERVATION', 'Verification cannot be observed after the enclosing State.');
   }
   unique(verification.map(v => (v as { criterion_id: string }).criterion_id.toLowerCase()), 'verification criterion IDs');
-  if (s.requirement_id === null && verification.length) fail('INVALID_REFERENCE', 'Verification requires an explicit requirement version.');
+  if (s.requirement_id === null && verification.length)
+    throw new RelayError('INVALID_REFERENCE', 'Verification requires an explicit requirement version.',{field:'state.requirement_id'});
   if (['implemented_unverified', 'needs_recheck', 'unknown'].includes(s.verification_status as string) && verification.some(v => (v as { outcome: string }).outcome === 'passed')) fail('INVALID_VERIFICATION', 'Unverified or recheck State cannot declare a passed criterion.');
   if ('conflicts_with' in s) ids(s.conflicts_with, 'state.conflicts_with');
   return s as StateRecord;
@@ -284,13 +294,22 @@ function compile(value: unknown, ownedPrefix = 0): Compilation {
         fields(e, ['id', clock, 'source_ref', 'type', 'state', 'replaces'], ['id', clock, 'source_ref', 'type', 'state'], 'event');
         record = atField('events['+index+']',()=>state(e.state, at, modern)); scoped(record); type = 'state';
         if (record.requirement_id !== null) {
-          const cr = ref(record.requirement_id, record);
-          for (const v of record.verification) if (!cr.acceptance.some(c => c.id === v.criterion_id)) fail('INVALID_REFERENCE', `Unknown criterion ${v.criterion_id} for ${cr.id}.`);
+          const requirementId = record.requirement_id;
+          const cr = atField(`events[${index}].state.requirement_id`,()=>ref(requirementId,record));
+          for (const [i,v] of record.verification.entries()) if (!cr.acceptance.some(c => c.id === v.criterion_id))
+            eventError(index,`state.verification[${i}].criterion_id`,'INVALID_REFERENCE',`Unknown criterion ${v.criterion_id} for ${cr.id}.`);
           const requirementAt = modern ? (cr.effective_at ? date(cr.effective_at, 'requirement.effective_at') : null) : date(history.get(cr.id)![0].at, 'requirement.at');
-          if (requirementAt !== null && ((record.observed_at !== null && date(record.observed_at, 'state.observed_at') < requirementAt) || record.verification.some(v => v.observed_at !== null && date(v.observed_at, 'verification.observed_at') < requirementAt))) fail('STALE_VERIFICATION', 'State and verification observations cannot predate their requirement version.');
+          if (requirementAt !== null) {
+            const message='State and verification observations cannot predate their requirement version.';
+            if (record.observed_at !== null && date(record.observed_at, 'state.observed_at') < requirementAt)
+              eventError(index,'state.observed_at','STALE_VERIFICATION',message);
+            const stale=record.verification.findIndex(v=>v.observed_at!==null&&date(v.observed_at,'verification.observed_at')<requirementAt);
+            if(stale!==-1)eventError(index,`state.verification[${stale}].observed_at`,'STALE_VERIFICATION',message);
+          }
         }
-        for (const id of record.conflicts_with ?? []) {
-          const previous = records.get(id); if (!previous || recordTypes.get(id) !== 'state' || !sameScope(record, previous) || !currentState.has(id)) fail('INVALID_REFERENCE', `State conflict ${id} is missing, inactive, or outside this scope.`);
+        for (const [i,id] of (record.conflicts_with ?? []).entries()) {
+          const previous = records.get(id); if (!previous || recordTypes.get(id) !== 'state' || !sameScope(record, previous) || !currentState.has(id))
+            eventError(index,`state.conflicts_with[${i}]`,'INVALID_REFERENCE',`State conflict ${id} is missing, inactive, or outside this scope.`);
         }
         if ('replaces' in e) {
           const id = validId(e.replaces, 'event.replaces'); const previous = records.get(id);
@@ -357,10 +376,13 @@ function compile(value: unknown, ownedPrefix = 0): Compilation {
       }
       default: fail('INVALID_EVENT', `Unsupported event type ${String(e.type)}.`);
     }
-    if (!records.has(record.id) && historyLowerIds.has(record.id.toLowerCase())) fail('DUPLICATE_ID','Record ID belongs to another lifecycle record.');
+    if (!records.has(record.id) && historyLowerIds.has(record.id.toLowerCase()))
+      duplicateRecord(index,type,'Record ID belongs to another lifecycle record.');
     const caseId = recordCaseIds.get(record.id.toLowerCase());
-    if (caseId && caseId !== record.id) fail('DUPLICATE_ID', `Record IDs may not differ only in case: ${caseId}, ${record.id}.`);
-    if (records.has(record.id) && type !== 'decision') fail('DUPLICATE_ID', `Duplicate record ID ${record.id}.`);
+    if (caseId && caseId !== record.id)
+      duplicateRecord(index,type,`Record IDs may not differ only in case: ${caseId}, ${record.id}.`);
+    if (records.has(record.id) && type !== 'decision')
+      duplicateRecord(index,type,`Duplicate record ID ${record.id}.`);
     recordCaseIds.set(record.id.toLowerCase(), record.id);
     records.set(record.id, record); recordTypes.set(record.id, type);
     const versions = history.get(record.id) ?? [];
@@ -2131,7 +2153,7 @@ export class Store {
     if(current.revision!==input.base_revision)this.revisionConflict(current.revision);
     if(current.stream&&(current.stream.projection_version===PRE_INCREMENTAL_PROJECTION||!supportsContinuityCommands(current.stream.projection_version)))fail('UPGRADE_REQUIRED','Upgrade before preparing current Memory.');
     const auth=this.authorized(input.authorization,projectId,'write_memory');
-    const at=new Date().toISOString(),changes=arr(input.changes,'changes',100);if(!changes.length)fail('INVALID_DATA','At least one change is required.');
+    const at=new Date().toISOString(),changes=arr(input.changes,'changes',MAX_PREPARE_CHANGES);if(!changes.length)fail('INVALID_DATA','At least one change is required.');
     let requiresGuard=false;
     const events=changes.map((value,i)=>atField('changes['+i+']',()=>{
       const change=structuredClone(obj(value,'change'));

@@ -13,7 +13,7 @@
 
 `draft --task-id ID --requested-action edit --out outline.json` 从当前交接上下文取得未授权骨架。按实际动作替换 edit，可限定 `--feature ID [--module ID]`。省略 `--out` 时只在 stdout 的 `draft` 返回。没有当前任务时先用 `tasks` 明确选择。草稿不等于已读上下文，按相同条件核对 `handoff context` 的正文、版本和阻塞，需要时续读。任一修订不一致先停止。
 
-只在 Memory 外、自己控制且无并发改名的已有普通目录中处理 UTF-8 JSON。输入与输出最多 8 MiB，每次输出使用全新 .json 文件。禁止链接、目录别名、覆盖及直接操作数据库。草稿可能含原话和临时令牌，禁止提交仓库或随包分发。
+将草稿和差异保存在自己控制且无并发改名的已有普通目录中，使用 UTF-8 JSON。输出位置必须在 Memory 及其所有已注册项目的主工作区、辅助证据工作区之外。输入与输出最多 8 MiB，每次输出使用全新 .json 文件。禁止链接、目录别名、覆盖及直接操作数据库。草稿可能含原话和临时令牌，禁止提交仓库或随包分发。
 
 保留骨架中的项目、任务、修订、作用范围、动作与 `context_token`。逐轮核对早期确认、后续修订、撤销与未决指代。先仅填写 `candidates`，记录候选 ID、依赖、已回读的记录 ID 和版本、拟写变化。以下是虚构的候选数组示例，不提供授权。
 
@@ -39,6 +39,7 @@
 
 - `draft --input review.json` 按文件中原条件复核，不能混用任务或筛选参数。未选择时 `needs_review` 列出 `pending_ids` 和 `manual_only_ids`。未选中的内容不进入差异。`read_refs` 必须来自同一修订，程序复查范围、版本与记录可读性，不能替代宿主核实证据含义。
 - 可选动作限新增 `record_state`、`record_question`、`put_knowledge`、`put_scoped_decision` 以及当前任务 `put_task.patch` 的 goal、last_completed、in_progress、next_action、preconditions。禁止替代旧版、覆盖和清空引用。`retire_memory` 及其余动作只供人工审阅。已确认的 CR 换版另走 `change-plan`、`change-prepare`，之后重取上下文，旧测试不得继承。
+- 草稿可保留 100 个候选，每批最多 99 条新增，显式或自动补齐的任务检查点另占 1 项。分批时保持依赖闭合，每次提交后重取上下文，重新核对下一批和授权。与现有记录仅大小写不同的 ID 列入人工审阅。
 - 任务进度最后写入，其他候选不能依赖它。每条证据和测试结果都要有原话。若记录也指定来源，须与本项实际使用的来源一致。
 - 逐项展示实际变更与依赖。仅在用户明确批准本批及任务核对后，将批准的 ID 逐一写入 `approved_ids`，把当前真实授权原话填入 `authorization`，把任务事实来源填入 `source_ref`，以 `review` 说明已核对七类信息。不同轮次的事实分别给 `change.source_ref`。没有明确批准、只同意部分且缺依赖、仍有歧义时停止。批准 ID 不代替授权原话，旧授权不可复用。
 

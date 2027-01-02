@@ -47,7 +47,7 @@ Usage: node dist/cli.js <command> [options]
   resume        --store DIR --project ID [--input FILE] [--layered]
   prepare       --store DIR --project ID --input FILE [--preview-resume] [--out FILE]
   draft         --store DIR --project ID [--input FILE | [--task-id ID] [--requested-action ACTION]
-                [--feature ID [--module ID]]] [--out NEW.json] (optional, outside Memory)
+                [--feature ID [--module ID]]] [--out NEW.json] (outside Memory and registered workspaces)
   time-plan     --store DIR --project ID --input FILE
   time-prepare  --store DIR --project ID --input FILE --out FILE
   project-plan  --store DIR --project ID --input FILE
@@ -304,7 +304,7 @@ export function run(argv) {
             return { ...report, file: null, ...(!fromFile ? { draft: document } : {}) };
         if (!document)
             throw new RelayError('INVALID_AUTHORIZATION', 'No approved candidates. Review the original evidence and confirm the selection first.', { field: 'approved_ids' });
-        const file = writeDraftFile(root, required('out'), canonical(document) + '\n');
+        const file = writeDraftFile(store, required('out'), canonical(document) + '\n');
         return { ...report, file };
     }
     if (command === 'handoff') {

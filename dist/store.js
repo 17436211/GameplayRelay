@@ -23,12 +23,21 @@ import { CLI_VERSION, PRE_INCREMENTAL_PROJECTION, PRE_SQLITE_PROJECTION, PRE_STA
 import { SqliteProjectStore, DERIVED_INDEXES } from "./sqlite-store.js";
 import { randomUUID } from 'node:crypto';
 import { RelayError, moduleKey, fieldMismatch } from "./model.js";
-import { REQUEST_BYTES, STREAM_BYTES, LEGACY_STREAM_BYTES, FULL_REQUEST_BYTES, FILE_BYTES } from "./limits.js";
+import { REQUEST_BYTES, STREAM_BYTES, LEGACY_STREAM_BYTES, FULL_REQUEST_BYTES, FILE_BYTES, MAX_PREPARE_CHANGES } from "./limits.js";
 export { PROJECTION_VERSION } from "./version.js";
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 const REVISION = /^[a-f0-9]{64}$/;
 const LIFECYCLE_PROJECTIONS = ['memory-0.3.0', 'memory-0.3.1', 'memory-0.4.0', PRE_STATUS_PROJECTION, PRE_SQLITE_PROJECTION, PRE_INCREMENTAL_PROJECTION, PROJECTION_VERSION];
 function fail(code, message) { throw new RelayError(code, message); }
+// Keep the event slot until prepare has excluded the historical prefix and
+// any guard. Delta expansion and draft selection then restore the caller's slot.
+function eventError(index, field, code, message) {
+    const path = `events[${index}].${field}`;
+    throw new RelayError(code, path + ': ' + message, { field: path });
+}
+function duplicateRecord(index, type, message) {
+    eventError(index, type === 'code_pointer' ? 'pointer.id' : type + '.id', 'DUPLICATE_ID', message);
+}
 const validId = (value, label) => {
     if (typeof value !== 'string' || !ID.test(value) || value.endsWith('.') || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value))
         fail('INVALID_ID', `${label} must be a portable safe identifier (1–80 ASCII letters, digits, _, -, .).`);
@@ -193,7 +202,7 @@ function state(value, eventAt, modern = false) {
     }
     unique(verification.map(v => v.criterion_id.toLowerCase()), 'verification criterion IDs');
     if (s.requirement_id === null && verification.length)
-        fail('INVALID_REFERENCE', 'Verification requires an explicit requirement version.');
+        throw new RelayError('INVALID_REFERENCE', 'Verification requires an explicit requirement version.', { field: 'state.requirement_id' });
     if (['implemented_unverified', 'needs_recheck', 'unknown'].includes(s.verification_status) && verification.some(v => v.outcome === 'passed'))
         fail('INVALID_VERIFICATION', 'Unverified or recheck State cannot declare a passed criterion.');
     if ('conflicts_with' in s)
@@ -403,18 +412,25 @@ function compile(value, ownedPrefix = 0) {
                 scoped(record);
                 type = 'state';
                 if (record.requirement_id !== null) {
-                    const cr = ref(record.requirement_id, record);
-                    for (const v of record.verification)
+                    const requirementId = record.requirement_id;
+                    const cr = atField(`events[${index}].state.requirement_id`, () => ref(requirementId, record));
+                    for (const [i, v] of record.verification.entries())
                         if (!cr.acceptance.some(c => c.id === v.criterion_id))
-                            fail('INVALID_REFERENCE', `Unknown criterion ${v.criterion_id} for ${cr.id}.`);
+                            eventError(index, `state.verification[${i}].criterion_id`, 'INVALID_REFERENCE', `Unknown criterion ${v.criterion_id} for ${cr.id}.`);
                     const requirementAt = modern ? (cr.effective_at ? date(cr.effective_at, 'requirement.effective_at') : null) : date(history.get(cr.id)[0].at, 'requirement.at');
-                    if (requirementAt !== null && ((record.observed_at !== null && date(record.observed_at, 'state.observed_at') < requirementAt) || record.verification.some(v => v.observed_at !== null && date(v.observed_at, 'verification.observed_at') < requirementAt)))
-                        fail('STALE_VERIFICATION', 'State and verification observations cannot predate their requirement version.');
+                    if (requirementAt !== null) {
+                        const message = 'State and verification observations cannot predate their requirement version.';
+                        if (record.observed_at !== null && date(record.observed_at, 'state.observed_at') < requirementAt)
+                            eventError(index, 'state.observed_at', 'STALE_VERIFICATION', message);
+                        const stale = record.verification.findIndex(v => v.observed_at !== null && date(v.observed_at, 'verification.observed_at') < requirementAt);
+                        if (stale !== -1)
+                            eventError(index, `state.verification[${stale}].observed_at`, 'STALE_VERIFICATION', message);
+                    }
                 }
-                for (const id of record.conflicts_with ?? []) {
+                for (const [i, id] of (record.conflicts_with ?? []).entries()) {
                     const previous = records.get(id);
                     if (!previous || recordTypes.get(id) !== 'state' || !sameScope(record, previous) || !currentState.has(id))
-                        fail('INVALID_REFERENCE', `State conflict ${id} is missing, inactive, or outside this scope.`);
+                        eventError(index, `state.conflicts_with[${i}]`, 'INVALID_REFERENCE', `State conflict ${id} is missing, inactive, or outside this scope.`);
                 }
                 if ('replaces' in e) {
                     const id = validId(e.replaces, 'event.replaces');
@@ -529,12 +545,12 @@ function compile(value, ownedPrefix = 0) {
             default: fail('INVALID_EVENT', `Unsupported event type ${String(e.type)}.`);
         }
         if (!records.has(record.id) && historyLowerIds.has(record.id.toLowerCase()))
-            fail('DUPLICATE_ID', 'Record ID belongs to another lifecycle record.');
+            duplicateRecord(index, type, 'Record ID belongs to another lifecycle record.');
         const caseId = recordCaseIds.get(record.id.toLowerCase());
         if (caseId && caseId !== record.id)
-            fail('DUPLICATE_ID', `Record IDs may not differ only in case: ${caseId}, ${record.id}.`);
+            duplicateRecord(index, type, `Record IDs may not differ only in case: ${caseId}, ${record.id}.`);
         if (records.has(record.id) && type !== 'decision')
-            fail('DUPLICATE_ID', `Duplicate record ID ${record.id}.`);
+            duplicateRecord(index, type, `Duplicate record ID ${record.id}.`);
         recordCaseIds.set(record.id.toLowerCase(), record.id);
         records.set(record.id, record);
         recordTypes.set(record.id, type);
@@ -2771,7 +2787,7 @@ export class Store {
         if (current.stream && (current.stream.projection_version === PRE_INCREMENTAL_PROJECTION || !supportsContinuityCommands(current.stream.projection_version)))
             fail('UPGRADE_REQUIRED', 'Upgrade before preparing current Memory.');
         const auth = this.authorized(input.authorization, projectId, 'write_memory');
-        const at = new Date().toISOString(), changes = arr(input.changes, 'changes', 100);
+        const at = new Date().toISOString(), changes = arr(input.changes, 'changes', MAX_PREPARE_CHANGES);
         if (!changes.length)
             fail('INVALID_DATA', 'At least one change is required.');
         let requiresGuard = false;

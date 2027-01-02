@@ -22,7 +22,11 @@ function correction(code:string,details:Record<string,unknown>):Correction {
     return {retry_policy:'stop',next_step:'Run prepare --input DELTA.json --preview-resume --out NEW.json. Review the actual action and effects. Never append a draft or edit a request.'};
   if (code==='INCOMPLETE_DEPENDENCIES'||code==='MANUAL_REVIEW_REQUIRED')
     return {retry_policy:'stop',next_step:'Read the original records and evidence. Ask for a complete, explicit selection. Never infer approval or automatically resolve conflicts.'};
-  if (code==='UNSAFE_PATH'&&['--out','--input'].includes(String(details.field)))
+  if (code==='INVALID_DATA'&&details.field==='approved_ids'&&details.max_additions!==undefined)
+    return {retry_policy:'review_context',next_step:'Split into dependency-closed batches. After each commit, obtain fresh context and confirm the next selection before preview.'};
+  if (code==='UNSAFE_PATH'&&details.field==='--out')
+    return {retry_policy:'stop',next_step:'Create a new .json file in a trusted directory outside Memory and all registered primary and evidence workspaces. Avoid links and aliases.'};
+  if (code==='UNSAFE_PATH'&&details.field==='--input')
     return {retry_policy:'stop',next_step:'Use a regular .json file outside Memory in a trusted directory without aliases. Create a new file for output.'};
   if (details.route==='change-plan')
     return {retry_policy:'review_context',next_step:'Review the current requirement key and exact version. Use change-plan --input PLAN.json with change.operation='+details.operation+'. Review all impacts, then with explicit permission use change-prepare --input APPROVED.json --out NEW.json and append --input NEW.json --verify. Read fresh handoff context before further changes.'};

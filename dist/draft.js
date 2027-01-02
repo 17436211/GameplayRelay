@@ -2,9 +2,11 @@ import { atField, fields, identifier, object, text } from "./continuity.js";
 import { checkedIndexes, covers, handoff, readScope, validateToken } from "./handoff.js";
 import { RelayError } from "./model.js";
 import { canonical } from "./data.js";
+import { MAX_PREPARE_CHANGES } from "./limits.js";
 const common = { memory_written: false, execution_authority: false };
 const additions = { record_state: 'state', record_question: 'question', put_knowledge: 'knowledge', put_scoped_decision: 'decision' };
 export const draftActions = Object.freeze([...Object.keys(additions), 'put_task']);
+export const draftLimits = Object.freeze({ max_candidates: 100, max_additions: MAX_PREPARE_CHANGES - 1 });
 const progress = ['next_action', 'in_progress', 'last_completed', 'preconditions', 'goal'];
 function reject(code, field, message) {
     throw new RelayError(code, message, { field });
@@ -23,14 +25,14 @@ export function outline(v, options) {
     return { document: draft, report: { ...common, status: 'draft', base_revision: v.revision, task_id: ctx.task.id,
             requested_action: ctx.requested_action, blocking_count: ctx.blocking_count, context_has_more: !!ctx.next_cursor } };
 }
-function list(value) {
-    if (!Array.isArray(value) || value.length > 100)
-        throw new RelayError('INVALID_DATA', 'Expected a list of at most 100 entries.');
+function list(value, max) {
+    if (!Array.isArray(value) || value.length > max)
+        throw new RelayError('INVALID_DATA', 'Expected a list of at most ' + max + ' entries.');
     return value;
 }
 function identifiers(value) {
     const seen = new Set();
-    return list(value).map((item, i) => atField('[' + i + ']', () => {
+    return list(value, draftLimits.max_candidates).map((item, i) => atField('[' + i + ']', () => {
         identifier(item);
         if (seen.has(item))
             throw new RelayError('DUPLICATE_ID', 'An ID may appear only once.');
@@ -44,18 +46,18 @@ function evidence(value) {
     for (const [key, limit] of [['uri', 4000], ['anchor', 2000], ['quote', 20000]])
         atField(key, () => text(ref[key], limit));
 }
-function candidate(value, index, rows) {
+function candidate(value, index, existingIds) {
     const c = object(value);
     fields(c, ['id', 'change'], ['depends_on', 'read_refs']);
     const id = atField('id', () => { identifier(c.id); return c.id; });
     const depends = atField('depends_on', () => c.depends_on === undefined ? [] : identifiers(c.depends_on));
     const change = atField('change', () => object(c.change));
     const type = atField('change.type', () => { identifier(change.type); return change.type; });
-    const refs = atField('read_refs', () => c.read_refs === undefined ? [] : list(c.read_refs));
+    const refs = atField('read_refs', () => c.read_refs === undefined ? [] : list(c.read_refs, 100));
     // Unknown or destructive actions may remain visible in the review list.
     // Approval cannot make such an action writable through this route.
     const record = Object.hasOwn(additions, type) ? change[additions[type]] : undefined;
-    const existing = record && typeof record === 'object' && 'id' in record && typeof record.id === 'string' && rows.has(record.id);
+    const existing = record && typeof record === 'object' && 'id' in record && typeof record.id === 'string' && existingIds.has(record.id.toLowerCase());
     const manual = !draftActions.includes(type) || 'replaces' in change || 'supersedes' in change || !!existing ||
         (type === 'put_task' ? ('task' in change || !change.patch || typeof change.patch !== 'object' || Array.isArray(change.patch) ||
             Object.keys(change.patch).some(k => !progress.includes(k))) :
@@ -155,7 +157,11 @@ export function reviewDraft(v, value, authorize) {
     if (o.requested_action !== action)
         reject('STALE_CONTEXT', 'requested_action', 'Review the intended action again.');
     const { rows } = checkedIndexes(v);
-    const items = atField('candidates', () => list(o.candidates).map((item, i) => atField('[' + i + ']', () => candidate(item, i, rows))));
+    // Match the compiler's record namespace. Do not fold user selections or read_refs.
+    const existingIds = new Set();
+    for (const id of rows.keys())
+        existingIds.add(id.toLowerCase());
+    const items = atField('candidates', () => list(o.candidates, draftLimits.max_candidates).map((item, i) => atField('[' + i + ']', () => candidate(item, i, existingIds))));
     const approved = atField('approved_ids', () => identifiers(o.approved_ids));
     const ordered = selection(items, approved);
     const report = { ...common, base_revision: v.revision, task_id: task.id, requested_action: action,
@@ -167,6 +173,9 @@ export function reviewDraft(v, value, authorize) {
         authorize(o.authorization);
     if (!approved.length)
         return { report: { ...report, status: 'needs_review' }, document: null, ordered };
+    // The delta always ends in one checkpoint, explicit or synthesized.
+    if (ordered.filter(c => c.type !== 'put_task').length > draftLimits.max_additions)
+        throw new RelayError('INVALID_DATA', 'Split the selection into batches of at most ' + draftLimits.max_additions + ' additions plus one task checkpoint.', { field: 'approved_ids', max_additions: draftLimits.max_additions });
     atField('source_ref', () => evidence(o.source_ref));
     atField('review', () => text(o.review, 2000));
     const read = new Set();

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { MAX_PREPARE_CHANGES } from "./limits.js";
 import { canonical } from "./data.js";
 import { RelayError } from "./model.js";
 import { atField, fields, identifier, invalid, object, text } from "./continuity.js";
@@ -188,8 +189,8 @@ export function expandDelta(v, input, history) {
             return { type: 'record_question', question: q };
         }));
     }
-    if (!Array.isArray(o.changes) || o.changes.length > 100)
-        invalid('INVALID_DATA', 'Expected at most 100 changes.');
+    if (!Array.isArray(o.changes) || o.changes.length > MAX_PREPARE_CHANGES)
+        invalid('INVALID_DATA', 'Expected at most ' + MAX_PREPARE_CHANGES + ' changes.');
     const aliases = new Map();
     if (o.sources !== undefined) {
         if (!Array.isArray(o.sources) || o.sources.length > 100)

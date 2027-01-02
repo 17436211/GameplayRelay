@@ -154,6 +154,11 @@ test('TEST ONLY expanded shorthand errors identify caller fields, valid options 
   assert.equal(check({new_state:{id:'probe-2',requirement_id:'rib-0',extra:'test'}}).field,'new_state.extra');
   const state={id:'probe-2',requirement_id:'rib-0',fact:'TEST ONLY folded',observed_at:null,verification_status:'user_tested'};
   assert.equal(check({new_state:{...state,fact:[]}}).field,'new_state.fact');
+  writeFileSync(file,JSON.stringify({context_token:ctx.context_token,authorization,source_ref:'same_message',
+    review:'TEST ONLY reviewed',new_state:{...state,observed_at:'2024-01-01T00:00:00Z'}}));
+  const stale=rejected(['prepare','--store',mem,'--project',id,'--input',file,'--preview-resume']);
+  assert.equal(stale.code,'STALE_VERIFICATION');
+  assert.equal(stale.field,'new_state.observed_at');
   const verification=[{criterion_id:'flat',outcome:'broken',source_ref,observed_at:null}];
   const badEvidence=check({new_state:{...state,verification}});
   assert.equal(badEvidence.field,'new_state.verification[0].outcome');

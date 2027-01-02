@@ -1,13 +1,15 @@
 import * as fs from 'node:fs';
 import {basename,dirname,extname,join,parse,resolve,sep} from 'node:path';
 import {REQUEST_BYTES} from './limits.ts';
-import {RelayError} from './model.ts';
+import {RelayError,type Project} from './model.ts';
+import type {Store} from './store.ts';
 
 type Option='--input'|'--out';
 const stat=(file:string)=>fs.lstatSync(file,{bigint:true,throwIfNoEntry:false});
 const same=(a:fs.BigIntStats,b:fs.BigIntStats)=>a.dev===b.dev&&a.ino===b.ino;
 function unsafe(field:Option):never {
-  throw new RelayError('UNSAFE_PATH','Use a regular .json file in an existing directory outside Memory. Links, devices and aliases are not allowed.',{field});
+  const outside=field==='--out'?'Memory and all registered primary and evidence workspaces':'Memory';
+  throw new RelayError('UNSAFE_PATH',`Use a regular .json file in an existing directory outside ${outside}. Links, devices and aliases are not allowed.`,{field});
 }
 function checkSize(bytes:number,field:Option){
   if(!Number.isSafeInteger(bytes)||bytes>REQUEST_BYTES)
@@ -44,21 +46,28 @@ function checkName(raw:string,field:Option){
   }
 }
 
-function location(root:string,raw:string,field:Option){
+function location(root:string,raw:string,field:Option,projects:readonly Project[]=[]){
   checkName(raw,field);
   const file=resolve(raw),parent=dirname(file);
-  const memory=fs.statSync(root,{bigint:true});
+  const identity=(entry:fs.BigIntStats)=>entry.dev+':'+entry.ino;
+  const blocked=new Set([identity(fs.statSync(root,{bigint:true}))]);
+  // Only output is restricted by workspace bindings. An offline workspace
+  // cannot be an ancestor of an existing output parent.
+  for(const project of projects)for(const {workspace} of [project,...(project.evidence_workspaces??[])]){
+    const entry=fs.statSync(workspace,{bigint:true,throwIfNoEntry:false});
+    if(entry)blocked.add(identity(entry));
+  }
   // Walk the original spelling first, before realpath can hide junctions.
   // Directory identity also covers case variants, 8.3 names and bind aliases.
   let dir=parse(parent).root;
   for(const part of ['',...parent.slice(dir.length).split(sep)]){
     if(part)dir=join(dir,part);
     const entry=stat(dir);
-    if(!entry?.isDirectory()||entry.isSymbolicLink()||same(entry,memory))unsafe(field);
+    if(!entry?.isDirectory()||entry.isSymbolicLink()||blocked.has(identity(entry)))unsafe(field);
   }
   const real=fs.realpathSync.native(parent);
   for(dir=real;;dir=dirname(dir)){
-    if(same(fs.statSync(dir,{bigint:true}),memory)||memoryDirectory(dir))unsafe(field);
+    if(blocked.has(identity(fs.statSync(dir,{bigint:true})))||memoryDirectory(dir))unsafe(field);
     if(dirname(dir)===dir)break;
   }
   return join(real,basename(file));
@@ -93,15 +102,18 @@ export function readDraftFile(root:string,input:string):Buffer {
   }finally{fs.closeSync(fd);}
 }
 
-export function writeDraftFile(root:string,output:string,text:string):string {
+export function writeDraftFile(store:Store,output:string,text:string):string {
   checkSize(Buffer.byteLength(text),'--out');
-  const file=location(root,output,'--out'),existing=stat(file);
+  // Re-read active bindings before opening and before writing any bytes.
+  // list() reads registry metadata, never another project's event database.
+  const destination=()=>location(store.root,output,'--out',store.list());
+  const file=destination(),existing=stat(file);
   if(existing&&(!existing.isFile()||existing.nlink!==1n))unsafe('--out');
   if(existing)throw new RelayError('EEXIST','Draft output already exists. Choose a new file.',{field:'--out'});
   const fd=fs.openSync(file,'wx',0o600);
   try{
     verifyOpen(fd,file,'--out');
-    if(location(root,output,'--out')!==file)unsafe('--out');
+    if(destination()!==file)unsafe('--out');
     fs.writeFileSync(fd,text,'utf8');
     fs.fsyncSync(fd);
     return file;

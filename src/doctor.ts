@@ -1,5 +1,5 @@
 import {checkBaseline} from './code-baseline.ts';
-import {fields,invalid,object} from './continuity.ts';
+import {DISCOVERY_SUMMARY_CODE_POINTS,fields,invalid,object} from './continuity.ts';
 import type {DiscoveryRow} from './continuity-model.ts';
 import {canonical,hash} from './data.ts';
 import {binding,checkedIndexes} from './handoff.ts';
@@ -48,7 +48,10 @@ function overlaps(v:View,report:Report){
   }
   for(const r of v.index.rows)if(selectable(r)){
     const scope=canonical(r.scopes.map(s=>s.feature_id+'/'+(s.module_id??'')).sort());
-    add(r.kind,r.summary,r.id,scope);
+    // Discovery has no truncation flag. At the cap, normalize the full
+    // record from this pinned view. Short summaries need no extra read.
+    const capped=r.summary.length>=DISCOVERY_SUMMARY_CODE_POINTS&&[...r.summary].length>=DISCOVERY_SUMMARY_CODE_POINTS;
+    add(r.kind,capped?v.read(r.id).summary:r.summary,r.id,scope);
   }
 }
 

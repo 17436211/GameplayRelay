@@ -5,7 +5,8 @@ import { RelayError } from "./model.js";
 const stat = (file) => fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
 const same = (a, b) => a.dev === b.dev && a.ino === b.ino;
 function unsafe(field) {
-    throw new RelayError('UNSAFE_PATH', 'Use a regular .json file in an existing directory outside Memory. Links, devices and aliases are not allowed.', { field });
+    const outside = field === '--out' ? 'Memory and all registered primary and evidence workspaces' : 'Memory';
+    throw new RelayError('UNSAFE_PATH', `Use a regular .json file in an existing directory outside ${outside}. Links, devices and aliases are not allowed.`, { field });
 }
 function checkSize(bytes, field) {
     if (!Number.isSafeInteger(bytes) || bytes > REQUEST_BYTES)
@@ -49,10 +50,19 @@ function checkName(raw, field) {
             unsafe(field);
     }
 }
-function location(root, raw, field) {
+function location(root, raw, field, projects = []) {
     checkName(raw, field);
     const file = resolve(raw), parent = dirname(file);
-    const memory = fs.statSync(root, { bigint: true });
+    const identity = (entry) => entry.dev + ':' + entry.ino;
+    const blocked = new Set([identity(fs.statSync(root, { bigint: true }))]);
+    // Only output is restricted by workspace bindings. An offline workspace
+    // cannot be an ancestor of an existing output parent.
+    for (const project of projects)
+        for (const { workspace } of [project, ...(project.evidence_workspaces ?? [])]) {
+            const entry = fs.statSync(workspace, { bigint: true, throwIfNoEntry: false });
+            if (entry)
+                blocked.add(identity(entry));
+        }
     // Walk the original spelling first, before realpath can hide junctions.
     // Directory identity also covers case variants, 8.3 names and bind aliases.
     let dir = parse(parent).root;
@@ -60,12 +70,12 @@ function location(root, raw, field) {
         if (part)
             dir = join(dir, part);
         const entry = stat(dir);
-        if (!entry?.isDirectory() || entry.isSymbolicLink() || same(entry, memory))
+        if (!entry?.isDirectory() || entry.isSymbolicLink() || blocked.has(identity(entry)))
             unsafe(field);
     }
     const real = fs.realpathSync.native(parent);
     for (dir = real;; dir = dirname(dir)) {
-        if (same(fs.statSync(dir, { bigint: true }), memory) || memoryDirectory(dir))
+        if (blocked.has(identity(fs.statSync(dir, { bigint: true }))) || memoryDirectory(dir))
             unsafe(field);
         if (dirname(dir) === dir)
             break;
@@ -107,9 +117,12 @@ export function readDraftFile(root, input) {
         fs.closeSync(fd);
     }
 }
-export function writeDraftFile(root, output, text) {
+export function writeDraftFile(store, output, text) {
     checkSize(Buffer.byteLength(text), '--out');
-    const file = location(root, output, '--out'), existing = stat(file);
+    // Re-read active bindings before opening and before writing any bytes.
+    // list() reads registry metadata, never another project's event database.
+    const destination = () => location(store.root, output, '--out', store.list());
+    const file = destination(), existing = stat(file);
     if (existing && (!existing.isFile() || existing.nlink !== 1n))
         unsafe('--out');
     if (existing)
@@ -117,7 +130,7 @@ export function writeDraftFile(root, output, text) {
     const fd = fs.openSync(file, 'wx', 0o600);
     try {
         verifyOpen(fd, file, '--out');
-        if (location(root, output, '--out') !== file)
+        if (destination() !== file)
             unsafe('--out');
         fs.writeFileSync(fd, text, 'utf8');
         fs.fsyncSync(fd);

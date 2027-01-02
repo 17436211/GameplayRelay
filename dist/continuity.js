@@ -1,5 +1,6 @@
 import { RelayError, bytes, fieldMismatch } from "./model.js";
 import { dateValue } from "./evidence.js";
+export const DISCOVERY_SUMMARY_CODE_POINTS = 500;
 export function invalid(code, message) { throw new RelayError(code, message); }
 export function atField(field, validate, details = {}) {
     try {
@@ -340,7 +341,7 @@ export class Continuity {
             for (const c of codeRefs)
                 searchParts.push(`${c.path} ${c.symbol}`);
             const searchText = searchParts.join(' ');
-            return { ...record, summary: capCodePoints(record.summary, 500), source_ref: { uri: record.source_ref.uri, anchor: record.source_ref.anchor }, search_text: capCodePoints(searchText, 8000), terms, status: String(data.status ?? data.evidence?.kind ?? ''), code_refs: codeRefs, refs: (data.record_refs ?? []), ...(data.version_changed === true ? { version_changed: true } : {}) };
+            return { ...record, summary: capCodePoints(record.summary, DISCOVERY_SUMMARY_CODE_POINTS), source_ref: { uri: record.source_ref.uri, anchor: record.source_ref.anchor }, search_text: capCodePoints(searchText, 8000), terms, status: String(data.status ?? data.evidence?.kind ?? ''), code_refs: codeRefs, refs: (data.record_refs ?? []), ...(data.version_changed === true ? { version_changed: true } : {}) };
         });
         const discovery = { schema_version: '0.1', project_id: compiled.manifest.project_id, rows };
         if (!this.incrementalViews && (bytes(discovery) > 8 * 1024 * 1024 || bytes(records) > 16 * 1024 * 1024))

@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {run} from '../src/cli.ts';
-import type {ReviewReport} from '../src/doctor.ts';
+import {diagnose,type ReviewReport} from '../src/doctor.ts';
+import type {View} from '../src/handoff.ts';
 import {authorization,delta,fixture,id,scope,seed,source_ref} from './handoff-fixture.ts';
 
 const flags=(mem:string)=>['doctor','--store',mem,'--project',id,'--checks','review'];
@@ -13,6 +14,47 @@ const knowledge=(key:string,summary:string,scopes=[scope],expected_version:numbe
   type:'put_knowledge',source_ref,expected_version,knowledge:{...paper,id:key,summary,scopes}
 });
 const size=(v:unknown)=>Buffer.byteLength(JSON.stringify(v));
+
+const edge='x'.repeat(499)+'尾',prefix='x'.repeat(500),wide='🏮'.repeat(250)+'折'.repeat(250);
+for(const [name,left,right,expected] of [
+  ['different endings after the same 500 points',prefix+'允许',prefix+'禁止',false],
+  ['leading whitespace shifts the 500th point',edge,' '+edge,true],
+  ['NFKC and case folding beyond a supplementary prefix',wide+'Ａ',wide+'b',false],
+  ['identical full labels after folding a shifted suffix',wide+'Ａ','　'+wide+'a ',true]
+] as const)test('TEST ONLY review compares full labels: '+name,t=>{
+  const {s,db,rev}=fixture(t);
+  const changes=[knowledge('left',left),knowledge('right',right)];
+  const {revision}=s.append(id,s.prepare(id,{authorization,base_revision:rev,request_id:'test-only-labels',changes}));
+  const before=readFileSync(db),page=s.doctor(id,{checks:['review']});
+  assert.equal(page.revision,revision);
+  assert.equal(page.status,expected?'needs_review':'ok');
+  assert.equal(page.total,Number(expected));
+  assert.equal(page.counts.overlap,Number(expected));
+  const flat=s.doctor(id,{checks:['overlap']});
+  assert.equal(flat.total,page.total);
+  if(expected){
+    const label=[...left].slice(0,120).join('');
+    assert.equal(page.items[0].label,label);
+    assert.equal(flat.items[0].label,label);
+    assert.deepEqual(page.items[0].members.map(m=>m.id).sort(),['left','right']);
+  }
+  assert.deepEqual(readFileSync(db),before);
+});
+
+test('TEST ONLY review reads only capped labels from the pinned revision, counting code points',t=>{
+  const {s,rev}=fixture(t);
+  const changes=[knowledge('exact',wide),knowledge('shifted',' '+wide),knowledge('short','🏮'.repeat(499))];
+  const {revision}=s.append(id,s.prepare(id,{authorization,base_revision:rev,request_id:'test-only-pinned',changes}));
+  const sample=s.doctor(id,{checks:['space']}).space!;
+  const v=(s as any).handoffView(id) as View;
+  s.append(id,s.prepare(id,{authorization,base_revision:revision,request_id:'test-only-newer',
+    changes:[knowledge('shifted','TEST ONLY distinct',[scope],1)]}));
+  const page=diagnose(v.project,v.root,{checks:['review']},sample,()=>v);
+  assert.equal(page.revision,revision);
+  assert.equal(page.total,1);
+  assert.deepEqual(v.logical_reads.filter(k=>k.startsWith('record:')).sort(),['record:exact','record:shifted']);
+  assert.equal(s.doctor(id,{checks:['review']}).total,0);
+});
 
 test('TEST ONLY review is a separate read-only doctor mode, never a permission or default write step',t=>{
   const {s,db,root,mem,rev}=fixture(t);

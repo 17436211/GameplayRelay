@@ -9,7 +9,7 @@ import {authorization,fixture,id,source_ref} from './handoff-fixture.ts';
 
 const cli=fileURLToPath(new URL('../dist/cli.js',import.meta.url));
 test('TEST ONLY bundled CLI respects Memory from the environment, draft provenance, review and preview gates',t=>{
-  const {db,root,mem,rev}=fixture(t,1,1);
+  const {db,root,mem,rev,work}=fixture(t,1,1);
   const initial=readFileSync(db),listing=readdirSync(mem,{recursive:true}).sort();
   function call(args:string[],exit=0){
     const p=spawnSync(process.execPath,[cli,'--project',id,...args],{encoding:'utf8',cwd:root,
@@ -27,6 +27,7 @@ test('TEST ONLY bundled CLI respects Memory from the environment, draft provenan
   const refuse=(args:string[],code:string)=>{
     const {error}=call(['draft',...args],1);
     assert.equal(error.code,code);assert.equal(error.retry_policy,'stop');
+    if(code==='UNSAFE_PATH'&&args.includes('--out'))assert.match(error.next_step,/primary and evidence workspaces/);
   };
   refuse(['--out',bad],'UNSAFE_PATH');
   refuse(['--input',join(mem,'projects',id,'binding.json')],'UNSAFE_PATH');
@@ -45,6 +46,9 @@ test('TEST ONLY bundled CLI respects Memory from the environment, draft provenan
   writeFileSync(input,JSON.stringify(selected));
   refuse(['--input',input,'--out',bad],'UNSAFE_PATH');
   assert.ok(!existsSync(bad));
+  const unsafeDelta=join(work,'delta.json');
+  refuse(['--input',input,'--out',unsafeDelta],'UNSAFE_PATH');
+  assert.ok(!existsSync(unsafeDelta));
   const ready=call(['draft','--input',input,'--out',out]);
   assert.equal(ready.status,'ready_for_preview');
   assert.equal(ready.checked_records,1);

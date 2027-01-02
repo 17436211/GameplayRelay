@@ -4,6 +4,8 @@ import type {Compiled, Decision, FeatureDefinition, SourceRef} from './model.ts'
 import type {Lifecycle} from './lifecycle.ts';
 import type {CodeBaseline, ContinuityData, ContinuityRecord, CurrentRecord, DiscoveryIndex, Knowledge, RecordRef, RequirementRef, Scope, TaskCheckpoint} from './continuity-model.ts';
 
+export const DISCOVERY_SUMMARY_CODE_POINTS = 500;
+
 export function invalid(code: string, message: string): never {throw new RelayError(code, message);}
 export function atField<T>(field: string, validate: () => T, details: Record<string, unknown> = {}): T {
   try { return validate(); }
@@ -245,7 +247,7 @@ export class Continuity {
       const codeRefs = (data.code_refs ?? []) as CodeBaseline[];
       for (const c of codeRefs) searchParts.push(`${c.path} ${c.symbol}`);
       const searchText = searchParts.join(' ');
-      return {...record, summary: capCodePoints(record.summary, 500), source_ref: {uri: record.source_ref.uri, anchor: record.source_ref.anchor}, search_text: capCodePoints(searchText, 8000), terms, status: String(data.status ?? (data.evidence as Knowledge['evidence'] | undefined)?.kind ?? ''), code_refs: codeRefs, refs: (data.record_refs ?? []) as RecordRef[], ...(data.version_changed===true?{version_changed:true}:{})};
+      return {...record, summary: capCodePoints(record.summary, DISCOVERY_SUMMARY_CODE_POINTS), source_ref: {uri: record.source_ref.uri, anchor: record.source_ref.anchor}, search_text: capCodePoints(searchText, 8000), terms, status: String(data.status ?? (data.evidence as Knowledge['evidence'] | undefined)?.kind ?? ''), code_refs: codeRefs, refs: (data.record_refs ?? []) as RecordRef[], ...(data.version_changed===true?{version_changed:true}:{})};
     });
     const discovery: DiscoveryIndex = {schema_version: '0.1', project_id: compiled.manifest.project_id, rows};
     if (!this.incrementalViews && (bytes(discovery) > 8 * 1024 * 1024 || bytes(records) > 16 * 1024 * 1024)) invalid('CONTINUITY_CAPACITY', 'Derived memory indexes exceed capacity.');

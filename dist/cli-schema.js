@@ -1,6 +1,6 @@
 import { RelayError } from "./model.js";
 import { CLI_VERSION } from "./version.js";
-import { draftActions } from "./draft.js";
+import { draftActions, draftLimits } from "./draft.js";
 // Small advisory examples, independent of projects. Incomplete slots are
 // intentionally null so that verbatim templates cannot authorize a write.
 const page = { limit: [1, 20], max_bytes: [512, 65536], continuation: 'Repeat the filters with next_cursor as cursor. Restart after a revision change.' };
@@ -9,8 +9,8 @@ const topics = {
     draft: { usage: 'draft [--task-id ID] [--requested-action ACTION] [--feature ID [--module ID]] [--out NEW.json] | draft --input FILE [--out DELTA.json]',
         template: { draft_version: '1', project_id: null, base_revision: null, task_id: null, requested_action: null, scope: null,
             context_token: null, source_ref: null, review: null, candidates: [], approved_ids: [] },
-        candidate: { id: null, depends_on: [], read_refs: [], change: { type: null } }, actions: draftActions,
-        note: 'Use a fresh draft outside Memory. Check original records and evidence. Only after explicit selection add exact authorization, source_ref and review. Exported deltas require prepare --preview-resume, never append a draft.' },
+        candidate: { id: null, depends_on: [], read_refs: [], change: { type: null } }, actions: draftActions, limits: draftLimits,
+        note: 'Save outside Memory and registered workspaces. Read originals and evidence. After explicit approval add exact authorization, source_ref and review. Use prepare --preview-resume on the delta. Never append a draft.' },
     discover: { usage: 'discover --query TEXT [--kinds CSV] [--limit N]', template: { query: null }, optional: ['kinds', 'scopes', 'limit', 'cursor', 'max_bytes'], page },
     records: { usage: 'records --ids CSV [--limit N]', template: { ids: [null] }, optional: ['limit', 'cursor', 'max_bytes'], max_ids: 100, page },
     tasks: { usage: 'tasks [--status active|paused|completed|all] [--limit N]', template: {}, optional: ['status', 'limit', 'cursor', 'max_bytes'], page },
