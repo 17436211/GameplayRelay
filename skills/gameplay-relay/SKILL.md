@@ -43,7 +43,9 @@ try {
 
 - **新时间戳**用 UTC（`Z`，最多 3 位小数）。取当前时间推荐 Node `new Date().toISOString()`，禁用 PowerShell `-Format o` 七位小数原值。证据保留实际观察时间，未知仅在契约允许时填 `null`，禁止用当前时间代替。
 - **按写入契约组装**，勿复制查询对象。`record_state`、`new_state`、`set_status`、`set_cr_status` 禁传 `requirement_key`。引用当前 `version_id`，不用稳定 key。
-- **需求先行**。新需求用 `changes[]` 的 `record_requirement` 单独预演、提交并核验。CR 换版走 `change-plan` → `change-prepare` → `append --verify`。核验通过后重取 `handoff context` 和令牌，核对最新 `version_id` 再写关联 State 和 CR 状态。禁止同批试写或引用旧版。旧证据和验证结论留在原版。
+- 新需求用 `changes[]` 的 `record_requirement` 单独预演、提交并核验。
+- **CR 换版前**，若有已授权且尚未入库的旧版实测，先按[交接参考](references/handoff.md)单独补录并核验通过。再按最新修订走 `change-plan` → `change-prepare` → `append --verify`。旧证据不得用于新版验证。
+- 需求核验通过后重取 `handoff context` 和令牌，核对最新 `version_id` 再写关联 State 和 CR 状态。禁止同批试写。
 - `context_token` 原样传递，CLI 派生版本前置条件。令牌不授权。`scope` 可省，限定时读写范围一致。
 - `authorization` 填 `action: "write_memory"`、`project_id` 和 `source_ref`（真实 `uri`、`anchor`、`quote`）。逐字核对 `quote` 与授权原话，不得编造。`user_text` 可省，填写须完全一致。TEST ONLY 授权仅限隔离测试。
 - 顶层 `source_ref` 指向事实来源。仅授权与事实同消息可写 `"same_message"`。保留新增证据、时间、来源与缺口。
@@ -62,7 +64,7 @@ try {
 
 跨轮用 `changes[].source_ref` 逐项引用原话，内层证据一致。早期未测试的 `record_state` 引早期消息，填 `verification: []`。本轮 `put_task` 引本轮消息。
 
-新问题用新 ID，已有问题用 `transition_question`，换版后须复核并显式填 `current_version_id`。不擅自合并、退役或裁决冲突。见[交接参考](references/handoff.md)。
+新问题用新 ID，已有问题用 `transition_question`，换版后须复核并显式填 `current_version_id`。不擅自合并、退役或裁决冲突。
 
 ## 出错时禁止盲目重试
 
