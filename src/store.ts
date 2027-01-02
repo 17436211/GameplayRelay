@@ -4,7 +4,7 @@ import {historyCompatibility} from './integrity.ts';
 import {diagnose,integrityBudget,spaceReport,type QuickChecks} from './doctor.ts';
 import {handoff,compiledView,binding,checkGuard,preconditions} from './handoff.ts';
 import type {Prepared,View,HandoffGuard} from './handoff.ts';
-import {expandDelta,checkBoundaries} from './prepare-delta.ts';
+import {expandDelta,checkBoundaries,requireChangePlan} from './prepare-delta.ts';
 import {layered,previewPlan} from './recovery-plan.ts';
 import { planSessionReview, prepareReviewChange, prepareReviewWithdrawal } from './session-review.ts';
 import {discover as discoverMemory, candidate} from './discovery.ts';
@@ -128,15 +128,17 @@ function state(value: unknown, eventAt: number, modern = false): StateRecord {
   if ('summary' in s && !('fact' in s)) fail('INVALID_DATA', 'state.summary is not supported in raw events; use state.fact (resume folds identical fact into envelope summary, and prepare normalizes state.summary to state.fact).');
   fields(s, ['id', 'feature_id', 'module_id', 'requirement_id', 'fact', 'source_ref', 'observed_at', 'valid_until', 'verification_status', 'verification', 'conflicts_with'], ['id', 'feature_id', 'module_id', 'requirement_id', 'fact', 'source_ref', 'observed_at', 'verification_status', 'verification'], 'state');
   validId(s.id, 'state.id'); validId(s.feature_id, 'state.feature_id'); validId(s.module_id, 'state.module_id'); if (s.requirement_id !== null) validId(s.requirement_id, 'state.requirement_id');
-  str(s.fact, 'state.fact'); source(s.source_ref, 'state.source_ref'); const observed = modern && s.observed_at === null ? null : date(s.observed_at, 'state.observed_at');
+  atField('state.fact',()=>str(s.fact, 'state.fact')); source(s.source_ref, 'state.source_ref'); const observed = modern && s.observed_at === null ? null : date(s.observed_at, 'state.observed_at');
   if (observed !== null && observed > eventAt) fail('FUTURE_OBSERVATION', 'State cannot be observed after its recording event.');
   if ('valid_until' in s && (observed === null || date(s.valid_until, 'state.valid_until') <= observed)) fail('INVALID_DATE', 'valid_until must be later than observed_at.');
   member(s.verification_status, ['user_tested', 'code_verified', 'implemented_unverified', 'needs_recheck', 'unknown'], 'state.verification_status');
-  const verification = arr(s.verification, 'state.verification', 100);
-  for (const value of verification) {
-    const v = obj(value, 'verification'); fields(v, ['criterion_id', 'outcome', 'source_ref', 'observed_at'], ['criterion_id', 'outcome', 'source_ref', 'observed_at'], 'verification');
-    validId(v.criterion_id, 'verification.criterion_id'); member(v.outcome, ['passed', 'failed', 'not_run', 'blocked'], 'verification.outcome'); source(v.source_ref, 'verification.source_ref');
-    const verified = modern && v.observed_at === null ? null : date(v.observed_at, 'verification.observed_at');
+  const verification = atField('state.verification',()=>arr(s.verification, 'state.verification', 100));
+  for (const [i,entry] of verification.entries()) {
+    const slot='state.verification['+i+']';
+    const v = obj(entry, slot); fields(v, ['criterion_id', 'outcome', 'source_ref', 'observed_at'], ['criterion_id', 'outcome', 'source_ref', 'observed_at'], slot);
+    atField(slot+'.criterion_id',()=>validId(v.criterion_id, 'verification.criterion_id'));
+    member(v.outcome, ['passed', 'failed', 'not_run', 'blocked'], slot+'.outcome'); source(v.source_ref, slot+'.source_ref');
+    const verified = modern && v.observed_at === null ? null : atField(slot+'.observed_at',()=>date(v.observed_at, 'verification.observed_at'));
     if (verified !== null && (verified > eventAt || (observed !== null && verified > observed))) fail('FUTURE_OBSERVATION', 'Verification cannot be observed after the enclosing State.');
   }
   unique(verification.map(v => (v as { criterion_id: string }).criterion_id.toLowerCase()), 'verification criterion IDs');
@@ -160,8 +162,17 @@ type HistoryVersion = { event_id: string; at: string; type: string; lifecycle: s
 type TimeEvidence = { event_id: string; effective_at: string; source_ref: SourceRef };
 type CommitReceipt = {
   revision:string; changed:boolean; committed_revision?:string;
+  unlock_error?: {code:string; lock:string};
   maintenance?: ReturnType<SqliteProjectStore['maintain']> | {status:string;code:string};
 };
+function unlockFailure(error:unknown) {
+  const details=error instanceof RelayError?error.details:undefined;
+  return {lock:String(details?.lock??'unknown'),code:String(details?.code??'unknown')};
+}
+function committedUnlock(details:Record<string,unknown>){
+  return new RelayError('COMMITTED_UNLOCK_FAILED','Write committed but lock release failed. Preserve the original receipt.',
+    {...details,phase:'unlock',retry:'stop'});
+}
 type Compilation = { stream: Stream; compiled: Compiled; history: Map<string, HistoryVersion[]>; time_evidence: Map<string, TimeEvidence> };
 function compile(value: unknown, ownedPrefix = 0): Compilation {
   const raw = obj(value, 'stream'); fields(raw, ['schema_version', 'project_id', 'events', 'projection_version'], ['schema_version', 'project_id', 'events'], 'stream');
@@ -247,7 +258,7 @@ function compile(value: unknown, ownedPrefix = 0): Compilation {
       }
     }
     if(continuityStream && atField('events['+index+']',()=>continuity.handle(e,features,index<ownedPrefix,at)))continue;
-    if(questionStream && questions.handle(e,features))continue;
+    if(questionStream && atField('events['+index+']',()=>questions.handle(e,features)))continue;
     if (lifecycleStream && lifecycle.handle(e)) continue;
     let record: Requirement | StateRecord | Decision | CodePointer; let type: string;
     switch (e.type) {
@@ -268,7 +279,7 @@ function compile(value: unknown, ownedPrefix = 0): Compilation {
       }
       case 'record_state': {
         fields(e, ['id', clock, 'source_ref', 'type', 'state', 'replaces'], ['id', clock, 'source_ref', 'type', 'state'], 'event');
-        record = state(e.state, at, modern); scoped(record); type = 'state';
+        record = atField('events['+index+']',()=>state(e.state, at, modern)); scoped(record); type = 'state';
         if (record.requirement_id !== null) {
           const cr = ref(record.requirement_id, record);
           for (const v of record.verification) if (!cr.acceptance.some(c => c.id === v.criterion_id)) fail('INVALID_REFERENCE', `Unknown criterion ${v.criterion_id} for ${cr.id}.`);
@@ -401,10 +412,12 @@ export function normalizeAuthorization(value:unknown,projectId:string,action:str
   fields(auth,['action','project_id','user_text','source_ref'],['action','project_id','source_ref'],'authorization');
   if(auth.action!==action||auth.project_id!==projectId)throw new RelayError('INVALID_AUTHORIZATION',`Authorization must bind ${action} to this project.`,
     {field:auth.action!==action?'authorization.action':'authorization.project_id'});
+  const {quote}=obj(auth.source_ref,'authorization.source_ref');
+  if(typeof quote!=='string'||!quote.trim()||quote.length>20000||quote.includes('\0'))
+    throw new RelayError('INVALID_DATA','An exact current authorization quote is required.',
+      {field:'authorization.source_ref.quote',...(quote===undefined?{missing:['quote']}:{})});
   source(auth.source_ref,'authorization.source_ref');
-  if(auth.user_text===undefined)auth.user_text=obj(auth.source_ref,'authorization.source_ref').quote;
-  if (auth.user_text===undefined) throw new RelayError('INVALID_DATA','An exact current authorization quote is required.',
-    {field:'authorization.source_ref.quote',missing:['quote']});
+  if(auth.user_text===undefined)auth.user_text=quote;
   str(auth.user_text,'authorization.user_text');
   matchAuthorizationQuote(auth);
   return auth;
@@ -779,7 +792,7 @@ export class Store {
     const token=randomUUID();
     const unlock=this.acquireLocks(projectId,needsRegistry,token,true);
     let staging: string | undefined; let pointerTemp: string | undefined; let tempDb: string | undefined;
-    try {
+    const publish=():CommitReceipt=>{
       const state = this.storageState(projectId, dir);
       const requestDigest = normalizedInputJson !== undefined
         ? hash(input)
@@ -956,13 +969,39 @@ export class Store {
       this.beforeCommit?.();
       fs.renameSync(pointerTemp, path.join(dir, 'CURRENT')); pointerTemp = undefined; flushDir(dir);
       return { revision, changed: true };
-    } finally {
-      try {
+    };
+    // Keep the actual receipt (including an older replay target) before
+    // releasing the lock. An unlock failure cannot undo publication.
+    let receipt:CommitReceipt|undefined,primary:unknown;
+    try {
+      try { receipt=publish(); }
+      finally {
         if (tempDb && fs.existsSync(tempDb)) fs.unlinkSync(safePath(tempDb));
         if (staging && fs.existsSync(staging)) fs.rmSync(safePath(staging), { recursive: true });
         if (pointerTemp && fs.existsSync(pointerTemp)) fs.unlinkSync(safePath(pointerTemp));
-      } finally {unlock();}
+      }
+    } catch (error) {
+      primary=error;
+      throw error;
+    } finally {
+      try { unlock(); }
+      catch (error) {
+        const unlock_error=unlockFailure(error);
+        if(!receipt){
+          // A failed unlock is not evidence of a successful or failed COMMIT.
+          const e=primary as Error & {code?:string};
+          throw new RelayError(e?.code??'internal_error',e?.message??'Write failed.',{
+            ...(primary instanceof RelayError?primary.details:{}),unlock_error,retry:'stop'});
+        }
+        if(!onCompiled)throw committedUnlock({...receipt,unlock_error,commit_state:'committed',
+          committed_revision:receipt.committed_revision??receipt.revision,
+          ...(incremental?{request_id:input.request_id,replayed:!receipt.changed}:{}),
+          verification:{status:'not_requested'}});
+        // Verified append still performs its original pinned readback.
+        receipt={...receipt,unlock_error};
+      }
     }
+    return receipt;
   }
   private persistRevision(dir: string, compiled: Compilation, token: string): void {
     let staging: string | undefined;
@@ -997,7 +1036,19 @@ export class Store {
     const acquired: string[] = [];
     const locks = [...(registry ? [path.join(this.root, 'registry.lock')] : []), path.join(this.projectDir(projectId), 'writer.lock')];
     const release=()=>{
-      for (const lock of acquired.reverse()) if (fs.existsSync(lock) && (readJSON(lock) as { token?: string }).token === token) fs.unlinkSync(safePath(lock));
+      let failure:RelayError|undefined;
+      for (const lock of acquired.reverse()) {
+        try {
+          if (fs.existsSync(lock) && (readJSON(lock) as { token?: string }).token === token)
+            fs.unlinkSync(safePath(lock));
+        } catch (error) {
+          // Do not retry a failed unlink. Still release any other lock
+          // held by this exact owner so one project cannot strand the registry.
+          failure??=new RelayError('LOCK_RELEASE_FAILED','Cannot release owned lock.',{
+            lock:path.basename(lock),code:(error as NodeJS.ErrnoException).code??'unknown'});
+        }
+      }
+      if(failure)throw failure;
     };
     try {
       for (const lock of locks) {
@@ -1991,10 +2042,7 @@ export class Store {
     try{
       request=this.prepare(projectId,delta?.request??legacy,{current,project,baselines,compiled:c=>{compiled=c;}});
     }catch(error){
-      if(delta&&error instanceof RelayError&&typeof error.details?.field==='string'){
-        const field=error.details.field.replace(/^changes\[(\d+)\]/,(_,i)=>delta.indices[+i]===-1?'checkpoint':'changes['+delta.indices[+i]+']');
-        throw new RelayError(error.code,error.message.replace(error.details.field,field),{...error.details,field});
-      }
+      if(delta)delta.rethrow(error);
       throw error;
     }
     const candidate_revision=hash(compiled.stream);
@@ -2023,14 +2071,17 @@ export class Store {
     const receipt=this.commit(projectId,value,true,c=>{expected=c;});
     const committed_revision=receipt.committed_revision??receipt.revision;
     const base={...receipt,committed_revision,request_id:input.request_id,replayed:!receipt.changed,commit_state:'committed'};
+    let verification;
     try{
       this.beforeVerify?.();
-      const verification=this.sqliteStore(projectId).verifyReceipt(committed_revision,input.request_id as string,digest,input.events as Event[],expected);
-      return {...base,verification};
+      verification=this.sqliteStore(projectId).verifyReceipt(committed_revision,input.request_id as string,digest,input.events as Event[],expected);
     }catch(err){
       throw new RelayError('COMMITTED_VERIFY_FAILED','The write committed. Check the original request, do not prepare another.',{
-        ...base,phase:'verify',verification:{status:'failed',code:(err as RelayError).code??'unavailable'},retry:'same_request_only'});
+        ...base,phase:'verify',verification:{status:'failed',code:(err as RelayError).code??'unavailable'},
+        retry:receipt.unlock_error?'stop':'same_request_only'});
     }
+    if(receipt.unlock_error)throw committedUnlock({...base,verification});
+    return {...base,verification};
   }
   prepare(projectId:string,request:unknown,options?:{
     current:{revision:string|null;stream:Stream|null};project:Project;baselines:CodeBaseline[];compiled:(c:Compilation)=>void
@@ -2042,15 +2093,13 @@ export class Store {
     if(current.stream&&(current.stream.projection_version===PRE_INCREMENTAL_PROJECTION||!supportsContinuityCommands(current.stream.projection_version)))fail('UPGRADE_REQUIRED','Upgrade before preparing current Memory.');
     const auth=this.authorized(input.authorization,projectId,'write_memory');
     const at=new Date().toISOString(),changes=arr(input.changes,'changes',100);if(!changes.length)fail('INVALID_DATA','At least one change is required.');
-    const checkedEvents=new Map<string, string>();
     let requiresGuard=false;
     const events=changes.map((value,i)=>atField('changes['+i+']',()=>{
-      const change=structuredClone(obj(value,'change'));if(['id','recorded_at','at'].some(k=>k in change))fail('INVALID_DATA','prepare generates event IDs and recorded_at; supply actual observed/effective dates inside records only.');
+      const change=structuredClone(obj(value,'change'));
+      requireChangePlan(change,true);
+      if(['id','recorded_at','at'].some(k=>k in change))fail('INVALID_DATA','prepare generates event IDs and recorded_at; supply actual observed/effective dates inside records only.');
       if (!('type' in change) && 'operation' in change) {
         atField('type', () => fail('INVALID_DATA', `prepare changes require "type" (not change-plan's "operation"; e.g. use "type": ${JSON.stringify(change.operation)}).`));
-      }
-      if (change.type === 'revise_requirement' || change.type === 'amend_routing') {
-        atField('type', () => fail('INVALID_EVENT', `Use change-plan and change-prepare for ${String(change.type)}, then append the prepared file.`));
       }
       source(change.source_ref,'change.source_ref');
       if (change.type === 'record_state' && change.state && typeof change.state === 'object' && !Array.isArray(change.state)) {
@@ -2114,25 +2163,26 @@ export class Store {
         },{record_id:record.id});
       }
       const id = `capture-${hash({request:input.request_id,index:i}).slice(0,40)}`;
-      if (isCrStatusEvent(change.type)) checkedEvents.set(`events[${(current.stream?.events.length ?? 0) + i}]`, `changes[${i}]`);
       return {...change,id,recorded_at:at} as unknown as Event;
     }));
     if(requiresGuard&&!current.stream?.events.some(e=>e.type==='compatibility_guard'&&compareVersions(e.minimum_cli_version,'1.0.0')>=0)){
       events.unshift({id:'workspace-guard-'+hash(input.request_id).slice(0,32),type:'compatibility_guard',minimum_cli_version:'1.0.0',source_ref:{uri:'relay:compatibility',anchor:'workspace-identity'}});
-    }
-    if(options||events.length!==changes.length){
-      checkedEvents.clear();
-      const shift=events.length-changes.length;
-      for(let i=0;i<changes.length;i++)checkedEvents.set('events['+((current.stream?.events.length??0)+shift+i)+']','changes['+i+']');
     }
     const candidate={...(current.stream??{schema_version:'0.3',projection_version:PROJECTION_VERSION,project_id:projectId}),events:[...(current.stream?.events??[]),...events]};
     if (Buffer.byteLength(canonical(candidate), 'utf8') > STREAM_BYTES) fail('STREAM_TOO_LARGE', 'Prepared change exceeds cumulative event capacity.');
     try { const result=compile(candidate);options?.compiled(result); }
     catch (error) {
       if (error instanceof RelayError && typeof error.details?.field === 'string') {
-        const prefix = error.details.field.split('.')[0];
-        const change = checkedEvents.get(prefix);
-        if (change) throw new RelayError(error.code, error.message.replace(prefix, change), {...error.details, field: error.details.field.replace(prefix, change)});
+        // The last N events are exactly the N submitted changes. Exclude
+        // historical events and a possible prepended workspace guard.
+        const prefix = /^events\[(\d+)\]/.exec(error.details.field);
+        if(prefix){
+          const index=Number(prefix[1])-(candidate.events.length-changes.length);
+          if(index>=0&&index<changes.length){
+            const change='changes['+index+']';
+            throw new RelayError(error.code,error.message.replace(prefix[0],change),{...error.details,field:error.details.field.replace(prefix[0],change)});
+          }
+        }
       }
       throw error;
     }

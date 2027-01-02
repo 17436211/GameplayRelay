@@ -1,5 +1,6 @@
 // TEST ONLY. Independent paper lantern projects, one temporary Memory per test.
 import test from 'node:test';
+import {cliError} from '../src/cli-errors.ts';
 import assert from 'node:assert/strict';
 import type {Store} from '../src/store.ts';
 import {fixture,id,scope,delta,seed,authorization,source_ref} from './handoff-fixture.ts';
@@ -33,7 +34,10 @@ for(const {field,refs,visible,added,changed} of [
     assert.deepEqual(seen,visible);
     const input=delta(view.context_token);
     for(const replacement of [seen,[...visible,changed]]){
-      assert.throws(()=>s.prepareHandoff(id,{...delta(view.context_token,{[field]:replacement}),scope}),outOfScope(field));
+      assert.throws(()=>s.prepareHandoff(id,{...delta(view.context_token,{[field]:replacement}),scope}),error=>{
+        assert.equal(cliError(error).error.field,'changes[0].patch.'+field);
+        return outOfScope(field)(error);
+      });
     }
     // A complete, internally consistent candidate prepared without a scope must
     // still be rejected by the locked boundary check if submitted with a scoped token.

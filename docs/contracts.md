@@ -1,5 +1,13 @@
 # 数据与 CLI 契约
 
+## 1.0 M3-B 输入与提交结果
+
+授权原话 `authorization.source_ref.quote` 缺失、null、空串或纯空白时，CLI 指向该字段并给出 `retry_policy=stop`。即使传入 `user_text` 也不能替代缺失的来源原话。
+
+解锁故障与提交结果独立。`write` 或 `append` 已取得回执但解锁失败时，CLI 非零退出，返回 `COMMITTED_UNLOCK_FAILED`。`error.details` 保留 `commit_state=committed`、`committed_revision`、`unlock_error={lock,code}` 和 `verification.status`。追加另保留 `request_id` 与 `replayed`，旧回执指向原修订。未要求核验时标记 `not_requested`，`append --verify` 仍定点回读。若同时回读失败，保持 `COMMITTED_VERIFY_FAILED` 并另列解锁错误。遇到 `unlock_error` 一律停止写入，不自行清锁或重试。仅凭锁释放失败不能推断提交成功，前置失败或 `COMMIT_UNKNOWN` 保留原错误。由操作者确认锁归属、进程和原回执后，必要时才用原追加文件核验。
+
+普通 `prepare` 收到换版补丁时，先按 `change-plan` 核对影响，再以同一 `change`、`plan_id`、`base_revision` 和明确授权执行 `change-prepare`，最后用原文件 `append --verify`。继续保留完整旧式底层事件兼容。纠错字段指向简写或原数组下标。限定范围拒绝变更外部引用时，`error.details.field` 仍表示受保护对象，`error.field` 标明输入位置。
+
 ## 1.0 M3-A 完整性诊断
 
 `doctor --checks space` 在空闲页达到 16 MiB 且占库文件至少 25% 时报告 `reusable_free_pages`，附带字节数、整百分比及 `compact-plan` 入口。页可供后续写入复用，检查不会执行压缩，也不改变 `auto_vacuum`。仅在确需向系统归还空间时审阅压缩计划和授权。

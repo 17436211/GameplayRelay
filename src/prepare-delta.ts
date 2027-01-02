@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {canonical} from './data.ts';
+import {RelayError} from './model.ts';
 import {atField,fields,identifier,invalid,object,text} from './continuity.ts';
 import {covers,readScope,validateToken} from './handoff.ts';
 import type {View} from './handoff.ts';
@@ -17,6 +18,44 @@ const patchFields:Record<string,string[]>={
  put_knowledge:['summary','body','applies_when','not_for','aliases','evidence','code_refs'],
  put_scoped_decision:['summary','status','rationale','alternatives','code_refs']
 };
+// A lifecycle plan allocates the new CR identity and previews dependencies.
+// Keep fully specified, raw legacy replacement events backwards compatible.
+export function requireChangePlan(change:Record<string,unknown>,legacy=false){
+ const field='type' in change?'type':'operation';
+ const kind=change[field];
+ if(legacy&&change.type==='replace_requirement'&&'requirement' in change&&'replaces' in change)return;
+ if(kind!=='revise_requirement'&&kind!=='replace_requirement'&&kind!=='amend_routing'&&
+    !(kind==='record_requirement'&&'replaces' in change))return;
+ const operation=kind==='amend_routing'?'amend_routing':'revise_requirement';
+ throw new RelayError('INVALID_EVENT','Use change-plan and change-prepare for '+operation+', then append --verify.',
+   {field,route:'change-plan',operation});
+}
+// Store.prepare checks expanded events after no-op removal and moving the
+// checkpoint to the end. Map its diagnostics back to the caller's slots.
+const containers:Record<string,string>={checkpoint:'task',new_question:'question',new_state:'state'};
+const statusFields=['requirement_version_id','status_id','reason','remaining_work','source_ref'];
+function inputError(error:unknown,indices:number[],short:string[],submitted:unknown[]):never{
+ if(!(error instanceof RelayError)||typeof error.details?.field!=='string')throw error;
+ const original=error.details.field;
+ const match=/^changes\[(\d+)\](.*)$/.exec(original);
+ if(!match)throw error;
+ const index=indices[Number(match[1])];
+ if(index===undefined)throw error;
+ const name=index===-1?'checkpoint':short[index];
+ const container='.'+containers[name];
+ let suffix=match[2];
+ if(containers[name]&&(suffix===container||suffix.startsWith(container+'.')))suffix=suffix.slice(container.length);
+ const originalChange=submitted[index];
+ if(!name&&originalChange&&typeof originalChange==='object'&&'patch' in originalChange)
+   suffix=suffix.replace(/^\.(task|knowledge|decision)(?=\.|$)/,'.patch');
+ const field=(name??'changes['+index+']')+suffix;
+ // The scope guard identifies the protected task array in both prepare
+ // and append. Keep that contract and also identify the submitted patch.
+ if(error.code==='INVALID_SCOPE'&&!name&&field!==original)
+   throw new RelayError(error.code,error.message,{...error.details,input_field:field});
+ const details={...error.details,field,...(name==='set_status'?{allowed:statusFields}:{})};
+ throw new RelayError(error.code,error.message.replace(original,()=>field),details);
+}
 export function checkBoundaries(v:View,scope:Scope|null,taskId:string|null,changes:Record<string,unknown>[]){
  const rows=new Map(v.index.rows.map(r=>[r.id,r]));
  const created=new Set<string>();
@@ -101,11 +140,11 @@ export function expandDelta(v:View,input:unknown,history:Event[]){
      const value=object(o[k]);
      if(k==='checkpoint')return {type:'put_task',patch:value};
      if(k==='new_state')return {type:'record_state',state:{verification:[],...value}};
-     if(k==='set_status'){if('type' in value)invalid('INVALID_DATA','Omit type.');return {type:'set_cr_status',...value};}
+     if(k==='set_status'){fields(value,[],statusFields);return {type:'set_cr_status',...value};}
      const q={...value};
      if(typeof q.requirement_version_id==='string'){
        const r=v.index.rows.find(r=>r.id===q.requirement_version_id&&r.kind==='requirement');
-       if(!r)invalid('INVALID_REFERENCE','Specify the current requirement version.');
+       if(!r)throw new RelayError('INVALID_REFERENCE','Specify the current requirement version.',{field:'requirement_version_id'});
        return {type:'record_question',question:{...r.scopes[0],requirement_key:r.requirement_refs[0].key,...q}};
      }
      return {type:'record_question',question:q};
@@ -156,7 +195,7 @@ export function expandDelta(v:View,input:unknown,history:Event[]){
     return [obj.task,obj.knowledge,obj.decision].some(r=>(r as {id:string}|undefined)?.id===key);
  })?.source_ref;
  for(const [i,raw] of o.changes.entries())atField(short[i]??'changes['+i+']',()=>{
-   let c=object(resolve(raw));const type=c.type;text(type,64);
+   let c=object(resolve(raw));requireChangePlan(c);const type=c.type;text(type,64);
    if(type!=='put_task'&&!Object.hasOwn(category,type))invalid('INVALID_EVENT','Unsupported delta change.');
    if(c.source_ref===undefined)c.source_ref=source;
    if(!c.source_ref)invalid('INVALID_DATA','Provide a change source.');
@@ -184,7 +223,7 @@ export function expandDelta(v:View,input:unknown,history:Event[]){
      if(old&&old.lifecycle==='active'&&Object.keys(c).every(k=>['type','expected_version','source_ref',key].includes(k))&&unchanged(r,v.read(r.id).data)&&unchanged(c.source_ref,priorSource(r.id)??null)){noops.push(i);return;}
    }
    if(type==='set_cr_status'){
-     const key=c.requirement_version_id;identifier(key);
+     const key=atField('requirement_version_id',()=>{identifier(c.requirement_version_id);return c.requirement_version_id;});
      if(seen.has('status:'+key))invalid('DUPLICATE_ID','Repeated status assignment.');
      seen.add('status:'+key);
      const prev=history.findLast(e=>e.type==='set_cr_status'&&e.requirement_version_id===key||
@@ -216,7 +255,7 @@ export function expandDelta(v:View,input:unknown,history:Event[]){
      const state=object(c.state);state.source_ref??=c.source_ref;
      if(typeof state.requirement_id==='string'){
        const row=rows.get(state.requirement_id);
-       if(!row||row.kind!=='requirement')invalid('INVALID_REFERENCE','Use an exact current requirement ID.');
+       if(!row||row.kind!=='requirement')throw new RelayError('INVALID_REFERENCE','Use an exact current requirement ID.',{field:short[i]?'requirement_id':'state.requirement_id'});
        for(const [k,val] of Object.entries(row.scopes[0]))if(!(k in state))state[k]=val;
      }
      // An independent ID is never folded into another observation. Compare
@@ -244,6 +283,8 @@ export function expandDelta(v:View,input:unknown,history:Event[]){
  if(!changes.length&&task&&unchanged(data,task.data)&&unchanged(cp.source_ref,priorSource(task.id)??null)){
    if(taskIndex>=0)noops.push(taskIndex);
  }else{changes.push(cp);indices.push(taskIndex);}
- checkBoundaries(v,scope,taskId,changes);
- return {scope,taskId,action,noops,indices,request:{base_revision:v.revision,authorization:o.authorization,request_id:o.request_id??randomUUID(),changes,capture_code_baselines:o.capture_code_baselines??false}};
+ const submitted=o.changes;
+ const rethrow=(error:unknown)=>inputError(error,indices,short,submitted);
+ try{checkBoundaries(v,scope,taskId,changes);}catch(error){rethrow(error);}
+ return {scope,taskId,action,noops,rethrow,request:{base_revision:v.revision,authorization:o.authorization,request_id:o.request_id??randomUUID(),changes,capture_code_baselines:o.capture_code_baselines??false}};
 }

@@ -2,6 +2,8 @@ import { RelayError } from "./model.js";
 // Advice is descriptive. The CLI never retries, refreshes a token or grants
 // permission on behalf of a caller. Commit outcomes take precedence.
 function correction(code, details) {
+    if (details.unlock_error)
+        return { retry_policy: 'stop', next_step: 'Stop. Preserve the original request and any receipt. Only commit_state=committed confirms publication. Check verification separately. Do not remove locks or resubmit. Have the operator check lock ownership and the original receipt.' };
     if (code === 'COMMITTED_VERIFY_FAILED')
         return { retry_policy: 'same_request_only', next_step: 'Already committed. Preserve committed_revision. Inspect verification first. Only recheck with append --verify --input <original-file> using the same project and store. Never prepare a replacement.' };
     if (details.commit_state === 'committed')
@@ -10,6 +12,8 @@ function correction(code, details) {
         return { retry_policy: 'same_request_only', next_step: 'Check the original receipt first. If retry is necessary use only the identical original request, authorization and request_id. Never create a replacement.' };
     if (code === 'REQUEST_ID_REUSED')
         return { retry_policy: 'stop', next_step: 'Review the original request and receipt. Do not change the ID to bypass a mismatch.' };
+    if (details.route === 'change-plan')
+        return { retry_policy: 'review_context', next_step: 'Review the current requirement key and exact version. Use change-plan --input PLAN.json with change.operation=' + details.operation + '. Review all impacts, then with explicit permission use change-prepare --input APPROVED.json --out NEW.json and append --input NEW.json --verify. Read fresh handoff context before further changes.' };
     if (details.format === 'inline_json')
         return { retry_policy: 'correct_input', next_step: 'Save a UTF-8 file and supply its path to --input. For reads, see schema discover, schema records or schema tasks for inline flags.' };
     if (details.format === 'powershell_object')
@@ -52,7 +56,7 @@ export function cliError(error) {
     const details = error instanceof RelayError ? error.details : undefined;
     const fields = Object.fromEntries(['field', 'missing', 'unknown', 'allowed'].flatMap(k => details?.[k] === undefined ? [] : [[k, details[k]]]));
     return { error: { code, message: e?.message ?? 'Command failed.', ...(details ? { details } : {}),
-            ...fields, ...correction(code, details ?? {}) } };
+            ...fields, ...(details?.input_field ? { field: details.input_field } : {}), ...correction(code, details ?? {}) } };
 }
 export function parseInput(raw) {
     const bom = raw.length >= 2 ? raw.readUInt16BE(0) : 0;
@@ -70,8 +74,7 @@ export function parseInput(raw) {
         value = JSON.parse(text);
     }
     catch {
-        // V8 syntax messages can include private input fragments. Retain only
-        // the parser position, never the original request or a quote.
+        // V8 syntax messages can include private input fragments.
         if (isPowerShellObject(text.trim()))
             truncated('--input', 'invalid_json');
         throw new RelayError('invalid_json', 'Malformed JSON input.', { field: '--input' });
@@ -80,27 +83,35 @@ export function parseInput(raw) {
     // Inspect only slots where this placeholder could never be a valid value.
     if (isPowerShellObject(value))
         truncated('--input', 'INVALID_DATA');
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-        const o = value;
-        for (const key of ['authorization', 'changes', 'checkpoint', 'new_question', 'new_state', 'set_status', 'events', 'source_ref', 'capture_groups', 'sources', 'scope', 'preview'])
-            if (isPowerShellObject(o[key]))
-                truncated(key, 'INVALID_DATA');
-        if (o.authorization && typeof o.authorization === 'object' &&
-            isPowerShellObject(o.authorization.source_ref))
-            truncated('authorization.source_ref', 'INVALID_DATA');
-        if (Array.isArray(o.changes))
-            for (const [i, c] of o.changes.entries()) {
-                if (isPowerShellObject(c))
-                    truncated('changes[' + i + ']', 'INVALID_DATA');
-                if (c && typeof c === 'object')
-                    for (const key of ['task', 'knowledge', 'patch', 'source_ref', 'decision', 'state', 'question', 'pointer', 'requirement'])
-                        if (isPowerShellObject(c[key]))
-                            truncated('changes[' + i + '].' + key, 'INVALID_DATA');
-            }
-    }
+    // Skip traversal on ordinary large event files, but also check JSON escapes.
+    if (text.includes('System.') || text.includes('\\u'))
+        checkSlots(value, '', 0);
     return value;
 }
-const isPowerShellObject = (v) => v === 'System.Collections.Hashtable' || v === 'System.Collections.Specialized.OrderedDictionary';
+const isPowerShellObject = (v) => v === 'System.Collections.Hashtable' || v === 'System.Collections.Specialized.OrderedDictionary' || v === 'System.Object[]';
+const slots = new Set([
+    'authorization', 'changes', 'checkpoint', 'new_question', 'new_state', 'set_status', 'events', 'source_ref', 'capture_groups', 'sources', 'scope', 'preview',
+    'change', 'stream', 'task', 'knowledge', 'patch', 'decision', 'state', 'question', 'pointer', 'requirement', 'authority', 'acceptance', 'effective_source_ref',
+    'evidence', 'code_refs', 'scopes', 'requirement_refs', 'record_refs', 'verification', 'from', 'categories', 'blocks_actions', 'capture'
+]);
+// Arrays of free text can lose their container, but their string elements
+// are real content. Do not inspect them for type names.
+const textLists = new Set(['last_completed', 'preconditions', 'applies_when', 'not_for', 'aliases', 'alternatives']);
+function checkSlots(value, path, depth) {
+    if (isPowerShellObject(value))
+        truncated(path, 'INVALID_DATA');
+    if (depth >= 40 || !value || typeof value !== 'object')
+        return;
+    if (Array.isArray(value)) {
+        for (const [i, item] of value.entries())
+            checkSlots(item, path + '[' + i + ']', depth + 1);
+        return;
+    }
+    for (const [key, item] of Object.entries(value)) {
+        if (slots.has(key) || path.endsWith('.capture') || textLists.has(key) && !Array.isArray(item))
+            checkSlots(item, path ? path + '.' + key : key, depth + 1);
+    }
+}
 function truncated(field, code) {
     throw new RelayError(code, 'PowerShell object serialized as a type name.', { field, format: 'powershell_object' });
 }

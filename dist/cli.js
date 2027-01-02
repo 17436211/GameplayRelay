@@ -79,13 +79,11 @@ function readJSON(path, maxBytes = REQUEST_BYTES) {
     return parseInput(readFileSync(path));
 }
 export function run(argv) {
-    if (!argv.length || argv.includes('--help') || argv[0] === 'help')
+    if (!argv.length || argv[0] === 'help')
         return HELP;
-    if (argv[0] === '--version')
-        return { version: CLI_VERSION, node: process.version,
-            capabilities: ['inline_queries', 'handoff_flags', 'schema', 'error_guidance'] };
     const pageFlags = ['limit', 'cursor', 'max-bytes'];
     const commands = {
+        '--version': ['store', 'project'],
         schema: ['store', 'project'],
         register: ['store', 'project', 'workspace', 'input'], list: ['store', 'include-unregistered'],
         compatibility: ['store', 'project'], 'ensure-ready': ['store', 'project', 'cr-statuses'], 'upgrade-plan': ['store', 'project'],
@@ -109,6 +107,12 @@ export function run(argv) {
     // Allow global flags before the command, as well as flags after it.
     let commandIndex = -1;
     for (let i = 0; i < argv.length; i++) {
+        if (argv[i] === '--help')
+            return HELP;
+        if (argv[i] === '--version') {
+            commandIndex = i;
+            break;
+        }
         if (argv[i].startsWith('--')) {
             if (!BOOLEAN_FLAGS.includes(argv[i].slice(2)))
                 i++;
@@ -122,11 +126,15 @@ export function run(argv) {
         throw new RelayError('invalid_command', 'Unknown command. Use --help.', { field: 'command', allowed: Object.keys(commands) });
     const command = argv[commandIndex];
     const args = argv.filter((_, i) => i !== commandIndex);
+    if (command === 'handoff' && args[commandIndex] === '--help')
+        return HELP;
     if (command === 'handoff' && args.splice(commandIndex, 1)[0] !== 'context')
         throw new RelayError('invalid_command', 'Expected handoff context.', { field: 'handoff', allowed: ['context'] });
     const topics = [];
     const flags = {};
     for (let i = 0; i < args.length; i++) {
+        if (args[i] === '--help')
+            return HELP;
         if (command === 'schema' && !args[i].startsWith('--')) {
             topics.push(args[i]);
             continue;
@@ -141,7 +149,10 @@ export function run(argv) {
             flags[key] = 'true';
         else {
             const value = args[++i];
-            if (value === undefined || value.startsWith('--'))
+            // A quoted literal is indistinguishable from an unquoted argument.
+            // Only free-text queries can consume help/version as search terms.
+            const literal = key === 'query' && command !== 'build' && (value === '--help' || value === '--version');
+            if (value === undefined || value.startsWith('--') && !literal)
                 throw new RelayError('invalid_arguments', `Missing value for --${key}`, { field: '--' + key, missing: ['--' + key] });
             flags[key] = value;
         }
@@ -150,6 +161,9 @@ export function run(argv) {
         throw new RelayError('invalid_arguments', `--${key} is required.`, { field: '--' + key, missing: ['--' + key] }); return flags[key]; };
     // Global arguments are often attached by a host wrapper. A template
     // must work with them without resolving any path or opening the store.
+    if (command === '--version')
+        return { version: CLI_VERSION, node: process.version,
+            capabilities: ['inline_queries', 'handoff_flags', 'schema', 'error_guidance'] };
     if (command === 'schema')
         return schema(topics);
     if (command === 'review-import') {
