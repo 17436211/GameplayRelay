@@ -4,6 +4,7 @@ import { historyCompatibility } from "./integrity.js";
 import { diagnose, integrityBudget, spaceReport } from "./doctor.js";
 import { handoff, compiledView, binding, checkGuard, preconditions } from "./handoff.js";
 import { expandDelta, checkBoundaries, requireChangePlan } from "./prepare-delta.js";
+import { draftError, outline, reviewDraft } from "./draft.js";
 import { layered, previewPlan } from "./recovery-plan.js";
 import { planSessionReview, prepareReviewChange, prepareReviewWithdrawal } from "./session-review.js";
 import { discover as discoverMemory, candidate } from "./discovery.js";
@@ -1662,7 +1663,7 @@ export class Store {
         if (paused)
             readEnvelope(pausePath);
         return { revision, supported_history_refs: ['array_checksum', 'version_checksums'],
-            history_compatibility: { ...historyCompatibility, checked: false }, capabilities: ['doctor_integrity'],
+            history_compatibility: { ...historyCompatibility, checked: false }, capabilities: ['doctor_integrity', 'doctor_review', 'draft'],
             memory_schema: manifest?.schema_version ?? null, projection_version: manifest?.projection_version ?? null, target_schema: '0.3', target_projection: PROJECTION_VERSION, upgrade_required: !!needsUpgrade, cr_status_upgrade_required: !supportsStatus, automatic: policy?.automatic === true, entry_confirmation_present: !!policy?.entry_confirmation, required_entry: this.cliEntry(), paused, read_only: true };
     }
     recoverSqliteUnderLock(projectId) {
@@ -2649,8 +2650,38 @@ export class Store {
         this.sameBinding(v.project);
         return result;
     }
+    draft(projectId, options = {}, input) {
+        const v = this.handoffView(projectId);
+        if (input === undefined) {
+            const result = outline(v, options);
+            this.sameBinding(v.project);
+            return result;
+        }
+        fields(obj(options, 'draft options'), [], [], 'draft options');
+        const { report, document, ordered } = reviewDraft(v, input, auth => this.authorized(auth, projectId, 'write_memory'));
+        if (document) {
+            // Validate with the native compiler and token checks. The temporary
+            // request and its IDs are never exposed, saved or submitted.
+            try {
+                const result = this.prepareHandoff(projectId, document, true);
+                if (!result.request || result.report.noops.length)
+                    throw new RelayError('INVALID_DATA', 'Review unchanged candidates before exporting the selection.', { field: 'approved_ids' });
+            }
+            catch (error) {
+                draftError(error, ordered);
+            }
+        }
+        this.sameBinding(v.project);
+        return { report, document };
+    }
     prepareHandoff(projectId, value, preview = true) {
-        const input = obj(value, 'prepare');
+        const input = { ...obj(value, 'prepare') };
+        const fromDraft = 'require_preview' in input;
+        if (fromDraft) {
+            if (!preview || input.require_preview !== true || !('context_token' in input))
+                throw new RelayError('PREVIEW_REQUIRED', 'Use the original draft delta with prepare --preview-resume.', { field: 'require_preview' });
+            delete input.require_preview;
+        }
         this.authorized(structuredClone(input.authorization), projectId, 'write_memory');
         const isDelta = 'context_token' in input;
         const v = isDelta ? this.handoffView(projectId) : undefined;
@@ -2662,6 +2693,8 @@ export class Store {
         const { preview: previewInput, ...legacy } = input;
         const pv = previewInput === undefined ? {} : obj(previewInput, 'preview');
         fields(pv, ['task_id', 'requested_action', 'max_bytes', 'as_of'], [], 'preview');
+        if (fromDraft && pv.requested_action !== undefined && pv.requested_action !== delta?.action)
+            throw new RelayError('INVALID_ACTION', 'Preserve the draft’s original action for preview.', { field: 'preview.requested_action' });
         if (delta && pv.task_id !== undefined && pv.task_id !== delta.taskId)
             fail('INVALID_TASK', 'Preview task differs from checkpoint.');
         const opts = { ...pv, ...(delta ? { task_id: delta.taskId, scope: delta.scope, requested_action: pv.requested_action ?? delta.action } : {}) };

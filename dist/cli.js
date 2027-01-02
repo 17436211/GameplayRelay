@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { CLI_VERSION } from "./version.js";
 import { cliError, parseInput } from "./cli-errors.js";
 import { schema } from "./cli-schema.js";
+import { readDraftFile, writeDraftFile } from "./draft-file.js";
 import { RelayError } from "./model.js";
 import { Store, canonical } from "./store.js";
 import { REQUEST_BYTES, FULL_REQUEST_BYTES } from "./limits.js";
@@ -14,7 +15,7 @@ import { candidateDigest, prepareWrite, reviewMarkdown, validateCandidates } fro
 const BOOLEAN_FLAGS = ['run', 'preview-resume', 'layered', 'verify', 'no-vacuum', 'context-only', 'include-unregistered', 'cr-statuses'];
 const HELP = `GameplayRelay ${CLI_VERSION} — CLI + Skill (Node.js 24+)
 Usage: node dist/cli.js <command> [options]
-  schema        discover|records|tasks|handoff|prepare|append (read-only, no store)
+  schema        discover|records|tasks|handoff|prepare|append|draft (read-only, no store)
   register      --store DIR --project ID --workspace DIR [--input FILE]
   list          --store DIR [--include-unregistered]
   compatibility --store DIR --project ID
@@ -24,6 +25,7 @@ Usage: node dist/cli.js <command> [options]
   upgrade-policy --store DIR --project ID --input FILE
   rollback-upgrade --store DIR --project ID --input FILE
   doctor --store DIR --project ID [--input FILE | [--checks LIST] [--cursor C] [--max-bytes N]]
+                Use --checks review alone for up to five review clusters per page.
                 Use --checks integrity alone for a read-only replay of the current revision.
                 A failed integrity report exits 1. Read status, truncated and omitted_count.
   maintain --store DIR --project ID [--run [--input FILE]]
@@ -44,6 +46,8 @@ Usage: node dist/cli.js <command> [options]
                 Paging flags (without --input): --limit 1..20 --cursor CURSOR --max-bytes 512..65536
   resume        --store DIR --project ID [--input FILE] [--layered]
   prepare       --store DIR --project ID --input FILE [--preview-resume] [--out FILE]
+  draft         --store DIR --project ID [--input FILE | [--task-id ID] [--requested-action ACTION]
+                [--feature ID [--module ID]]] [--out NEW.json] (optional, outside Memory)
   time-plan     --store DIR --project ID --input FILE
   time-prepare  --store DIR --project ID --input FILE --out FILE
   project-plan  --store DIR --project ID --input FILE
@@ -91,6 +95,7 @@ export function run(argv) {
         doctor: ['store', 'project', 'input', 'checks', 'max-bytes', 'cursor'], maintain: ['store', 'project', 'input', 'run'],
         'maintenance-policy': ['store', 'project', 'input', 'run'], 'compact-plan': ['store', 'project', 'input', 'no-vacuum'], compact: ['store', 'project', 'input', 'no-vacuum'],
         handoff: ['store', 'project', 'input', 'task-id', 'requirement-keys', 'requested-action', 'cursor', 'max-bytes', 'query'],
+        draft: ['store', 'project', 'input', 'out', 'task-id', 'requested-action', 'feature', 'module'],
         discover: ['store', 'project', 'input', 'query', 'kinds', 'feature', 'module', ...pageFlags],
         records: ['store', 'project', 'input', 'ids', ...pageFlags], tasks: ['store', 'project', 'input', 'status', ...pageFlags],
         resume: ['store', 'project', 'input', 'layered'], prepare: ['store', 'project', 'input', 'out', 'preview-resume'],
@@ -163,7 +168,7 @@ export function run(argv) {
     // must work with them without resolving any path or opening the store.
     if (command === '--version')
         return { version: CLI_VERSION, node: process.version,
-            capabilities: ['inline_queries', 'handoff_flags', 'schema', 'error_guidance'] };
+            capabilities: ['inline_queries', 'handoff_flags', 'schema', 'error_guidance', 'draft', 'doctor_review'] };
     if (command === 'schema')
         return schema(topics);
     if (command === 'review-import') {
@@ -283,6 +288,24 @@ export function run(argv) {
         else if (flags.status !== undefined)
             request.status = flags.status;
         return store[command](projectId, request);
+    }
+    if (command === 'draft') {
+        const fromFile = flags.input !== undefined;
+        if (fromFile && ['task-id', 'requested-action', 'feature', 'module'].some(k => flags[k] !== undefined))
+            throw new RelayError('invalid_arguments', 'Use the original draft selection without other filters.', { field: '--input' });
+        if (flags.module !== undefined && flags.feature === undefined)
+            throw new RelayError('invalid_arguments', '--module requires --feature.', { field: '--feature', missing: ['--feature'] });
+        const options = { ...(flags['task-id'] !== undefined ? { task_id: required('task-id') } : {}),
+            ...(flags['requested-action'] !== undefined ? { requested_action: required('requested-action') } : {}),
+            ...(flags.feature !== undefined ? { scope: { feature_id: required('feature'), module_id: flags.module ?? null } } : {}) };
+        const input = fromFile ? parseInput(readDraftFile(root, required('input'))) : undefined;
+        const { document, report } = store.draft(projectId, options, input);
+        if (flags.out === undefined)
+            return { ...report, file: null, ...(!fromFile ? { draft: document } : {}) };
+        if (!document)
+            throw new RelayError('INVALID_AUTHORIZATION', 'No approved candidates. Review the original evidence and confirm the selection first.', { field: 'approved_ids' });
+        const file = writeDraftFile(root, required('out'), canonical(document) + '\n');
+        return { ...report, file };
     }
     if (command === 'handoff') {
         const inline = Object.keys(flags).filter(k => !['store', 'project', 'input'].includes(k));

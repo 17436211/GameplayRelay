@@ -221,7 +221,7 @@ import * as fs from 'node:fs';
 import {basename,dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {canonical} from './dist/data.js';
-const blocked=['register','list','upgrade-plan','upgrade','upgrade-policy','rollback-upgrade','doctor',
+const blocked=['register','list','upgrade-plan','upgrade','upgrade-policy','rollback-upgrade','doctor','draft',
   'maintain','maintenance-policy','compact-plan','compact','time-plan','time-prepare','project-plan',
   'project-apply','build','write','inspect','export','get-history','session-source','session-review',
   'session-review-prepare','session-review-withdraw','review-import','promote'];

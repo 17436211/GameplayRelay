@@ -2,6 +2,26 @@
 
 ## 1.0 M3-B 输入与提交结果
 
+### B2 按需草稿与审阅
+
+`draft` 和 `doctor_review` 由 `--version` 的 `capabilities` 标识。下面的接口不改动存储格式，不加入普通四调用路径。`schema draft` 无需项目，实操见[草稿与整理](../skills/gameplay-relay/references/review.md)。
+
+| 输入 | 输出与边界 |
+|---|---|
+| `draft [--task-id ID] [--requested-action ACTION] [--feature ID [--module ID]] [--out NEW.json]` | 仅对已选任务生成 `draft_version="1"` 的未授权骨架。返回 `status=draft`。无文件时响应含 `draft`，否则只给文件位置和摘要 |
+| `draft --input FILE [--out NEW.json]` | 不混用筛选项。核对原项目、修订、任务、动作、作用范围和原令牌。空选择只列 `pending_ids` 与 `manual_only_ids`，`status=needs_review`，不能导出。非空选择要求现行授权、带原话的来源与七类 review |
+| `doctor --checks review [--cursor C] [--max-bytes N]` | 单独运行，也可用 `--input` 提供同名下划线参数和 `checks:["review"]`。只读分簇，不返回写入授权，不替代深检 |
+
+草稿最多 100 项。每项使用唯一 `id`、`change`，可加 `depends_on` 和同修订 `read_refs:[{id,version}]`。`approved_ids` 必须逐项显式选择。按依赖排序，重复、未知、缺项、循环或包含手动动作均不导出，错误指向原候选下标。单批最多复查 100 个不同记录。未批准项不参与输出。程序不能自行判定批准原话的语义或确认宿主已阅读原文。
+
+任务进度固定排在最后，不能作为其他候选的前置依赖。知识证据、测试结果的独立来源均需提供原话。记录与所属变化同时标注来源时必须一致。
+
+已批准的差异仍经现有验证器核对。`ready_for_preview` 表示可交给 `prepare`，不表示用户授权由 CLI 生成、动作就绪或已提交。导出文件含原授权与 `require_preview:true`，不含事件流或追加回执。原件必须使用 `prepare --preview-resume`，禁止修改预演动作。审核预演后，`append --verify` 只接受准备好的追加请求。草稿读写限 Memory 外的普通 JSON 文件，父目录必须已存在，输出独占新建。每份最多 8 MiB。
+
+审阅检查按完整归一化标签、范围、记录种类和显式冲突信息先分组再取页。对当前需求同一验收项的最新矛盾结果使用与 overview 一致的有效性规则。`items` 每页最多 5 簇、20 个成员。`counts` 统计各类原始线索，`total` 是簇数。按 `cluster_id`、`member_offset`、`member_count`、`complete` 还原大簇。游标绑定修订、项目、目录绑定及相关观测，变化后从头读取。预算为 512 至 65,536 B，默认 16,384 B。完整读取、人工核实和明确授权分别进行，不自动消除冲突。
+
+### B1 输入与提交
+
 授权原话 `authorization.source_ref.quote` 缺失、null、空串或纯空白时，CLI 指向该字段并给出 `retry_policy=stop`。即使传入 `user_text` 也不能替代缺失的来源原话。`authorization.source_ref.uri`、`authorization.source_ref.anchor` 和显式提供的 `authorization.user_text` 无效时同样定位到具体字段并停止。只有省略 `user_text` 才沿用授权原话。
 
 `handoff context` 的游标绑定 `max_bytes`。预算不足时增大预算，去掉游标，保留其余条件，从第一页重读。`set_status.status_id` 报 `UNKNOWN_CR_STATUS` 时，`allowed` 给出当前 Feature 生效的状态 ID。对照 `status_sets` 确认状态含义后再修正。

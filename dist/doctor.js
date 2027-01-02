@@ -4,6 +4,7 @@ import { canonical, hash } from "./data.js";
 import { binding, checkedIndexes } from "./handoff.js";
 import { LEGACY_STREAM_BYTES, REQUEST_BYTES, STREAM_BYTES } from "./limits.js";
 import { boundedPage } from "./overview.js";
+import { reviewClusters } from "./review-clusters.js";
 import { PROJECTION_VERSION } from "./version.js";
 const checks = ['baselines', 'references', 'overlap', 'space'];
 const excerpt = (s) => [...s].slice(0, 120).join('');
@@ -25,7 +26,7 @@ function overlaps(v, report) {
         if (!prior)
             first.set(key, owner);
         else if (prior !== owner)
-            report('overlap', 'candidate_overlap', { kind, label: excerpt(label), candidate: owner, other_candidate: prior });
+            report('overlap', 'candidate_overlap', { kind, label: excerpt(label), candidate: owner, other_candidate: prior }, key);
     }
     const unique = (terms) => new Set(terms.map(t => t.normalize('NFKC').trim().toLowerCase()));
     for (const f of v.manifest.features) {
@@ -45,8 +46,7 @@ function overlaps(v, report) {
             add(r.kind, r.summary, r.id, scope);
         }
 }
-function inspect(v, selected, report) {
-    const { rows, questions } = checkedIndexes(v);
+function inspect(v, selected, report, { rows, questions } = checkedIndexes(v)) {
     const observed = new Map();
     const current = new Map(v.manifest.active_requirements.map(r => [r.requirement_key ?? r.id, r.id]));
     for (const row of rows.values()) {
@@ -99,6 +99,21 @@ export function integrityBudget(input) {
 export function diagnose(project, root, input, space, read) {
     const o = object(input);
     fields(o, [], ['checks', 'max_bytes', 'cursor']);
+    const identity = binding(project, root);
+    function view() {
+        const v = read();
+        if (space.revision !== v.revision)
+            invalid('STALE_REVISION', 'Memory changed during diagnosis. Restart doctor.');
+        if (identity !== binding(v.project, root))
+            invalid('STALE_BINDING', 'Workspace binding changed during diagnosis.');
+        return v;
+    }
+    if (Array.isArray(o.checks) && o.checks.includes('review')) {
+        if (o.checks.length !== 1)
+            invalid('INVALID_DATA', 'Run review as a separate check.');
+        const v = view(), indexes = checkedIndexes(v);
+        return reviewClusters(v, identity, o, indexes.rows, report => inspect(v, new Set(['baselines', 'references', 'overlap']), report, indexes));
+    }
     if (o.checks !== undefined && (!Array.isArray(o.checks) || !o.checks.length || o.checks.length > checks.length ||
         new Set(o.checks).size !== o.checks.length || o.checks.some(c => !checks.includes(c))))
         invalid('INVALID_DATA', 'Choose distinct checks from baselines, references, overlap and space.');
@@ -106,16 +121,10 @@ export function diagnose(project, root, input, space, read) {
     const findings = [];
     const counts = { baselines: 0, references: 0, overlap: 0, space: 0 };
     const report = (check, code, details) => { counts[check]++; findings.push({ check, code, ...details }); };
-    const identity = binding(project, root);
     let observations = [];
     // A space-only probe never loads discovery or opens workspace files.
     if (selected.size > 1 || !selected.has('space')) {
-        const v = read();
-        if (space.revision !== v.revision)
-            invalid('STALE_REVISION', 'Memory changed during diagnosis. Restart doctor.');
-        if (identity !== binding(v.project, root))
-            invalid('STALE_BINDING', 'Workspace binding changed during diagnosis.');
-        observations = inspect(v, selected, report);
+        observations = inspect(view(), selected, report);
     }
     const storage = selected.has('space') ? spaceReport(space) : undefined;
     if (storage?.maintenance_dirty)

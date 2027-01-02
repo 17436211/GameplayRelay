@@ -18,6 +18,12 @@ function correction(code:string,details:Record<string,unknown>):Correction {
     return {retry_policy:'same_request_only',next_step:'Check the original receipt first. If retry is necessary use only the identical original request, authorization and request_id. Never create a replacement.'};
   if (code==='REQUEST_ID_REUSED')
     return {retry_policy:'stop',next_step:'Review the original request and receipt. Do not change the ID to bypass a mismatch.'};
+  if (code==='PREVIEW_REQUIRED')
+    return {retry_policy:'stop',next_step:'Run prepare --input DELTA.json --preview-resume --out NEW.json. Review the actual action and effects. Never append a draft or edit a request.'};
+  if (code==='INCOMPLETE_DEPENDENCIES'||code==='MANUAL_REVIEW_REQUIRED')
+    return {retry_policy:'stop',next_step:'Read the original records and evidence. Ask for a complete, explicit selection. Never infer approval or automatically resolve conflicts.'};
+  if (code==='UNSAFE_PATH'&&['--out','--input'].includes(String(details.field)))
+    return {retry_policy:'stop',next_step:'Use a regular .json file outside Memory in a trusted directory without aliases. Create a new file for output.'};
   if (details.route==='change-plan')
     return {retry_policy:'review_context',next_step:'Review the current requirement key and exact version. Use change-plan --input PLAN.json with change.operation='+details.operation+'. Review all impacts, then with explicit permission use change-prepare --input APPROVED.json --out NEW.json and append --input NEW.json --verify. Read fresh handoff context before further changes.'};
   if (details.format==='inline_json')
@@ -93,13 +99,14 @@ export function parseInput(raw:Buffer):unknown {
 }
 const isPowerShellObject=(v:unknown)=>v==='System.Collections.Hashtable'||v==='System.Collections.Specialized.OrderedDictionary'||v==='System.Object[]';
 const slots=new Set([
+  'candidates','read_refs',
   'authorization','changes','checkpoint','new_question','new_state','set_status','events','source_ref','capture_groups','sources','scope','preview',
   'change','stream','task','knowledge','patch','decision','state','question','pointer','requirement','authority','acceptance','effective_source_ref',
   'evidence','code_refs','scopes','requirement_refs','record_refs','verification','from','categories','blocks_actions','capture'
 ]);
 // Arrays of free text can lose their container, but their string elements
 // are real content. Do not inspect them for type names.
-const textLists=new Set(['last_completed','preconditions','applies_when','not_for','aliases','alternatives']);
+const textLists=new Set(['last_completed','preconditions','applies_when','not_for','aliases','alternatives','approved_ids','depends_on']);
 function checkSlots(value:unknown,path:string,depth:number){
   if(isPowerShellObject(value))truncated(path,'INVALID_DATA');
   if(depth>=40||!value||typeof value!=='object')return;

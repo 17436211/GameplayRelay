@@ -5,6 +5,7 @@ import {diagnose,integrityBudget,spaceReport,type QuickChecks} from './doctor.ts
 import {handoff,compiledView,binding,checkGuard,preconditions} from './handoff.ts';
 import type {Prepared,View,HandoffGuard} from './handoff.ts';
 import {expandDelta,checkBoundaries,requireChangePlan} from './prepare-delta.ts';
+import {draftError,outline,reviewDraft} from './draft.ts';
 import {layered,previewPlan} from './recovery-plan.ts';
 import { planSessionReview, prepareReviewChange, prepareReviewWithdrawal } from './session-review.ts';
 import {discover as discoverMemory, candidate} from './discovery.ts';
@@ -1169,7 +1170,7 @@ export class Store {
     const paused = fs.existsSync(safePath(pausePath));
     if (paused) readEnvelope(pausePath);
     return { revision, supported_history_refs: ['array_checksum','version_checksums'],
-      history_compatibility:{...historyCompatibility, checked:false}, capabilities:['doctor_integrity'],
+      history_compatibility:{...historyCompatibility, checked:false}, capabilities:['doctor_integrity','doctor_review','draft'],
       memory_schema: manifest?.schema_version ?? null, projection_version: manifest?.projection_version ?? null, target_schema: '0.3', target_projection: PROJECTION_VERSION, upgrade_required: !!needsUpgrade, cr_status_upgrade_required: !supportsStatus, automatic: policy?.automatic === true, entry_confirmation_present:!!policy?.entry_confirmation, required_entry:this.cliEntry(), paused, read_only: true };
   }
   private recoverSqliteUnderLock(projectId: string): void {
@@ -1957,7 +1958,8 @@ export class Store {
       }};
   }
   doctor(projectId:string,input:{checks:readonly ['integrity'];max_bytes?:number}):ReturnType<SqliteProjectStore['diagnoseIntegrity']>;
-  doctor(projectId:string,input?:QuickChecks):ReturnType<typeof diagnose>;
+  doctor(projectId:string,input:{checks:readonly ['review'];max_bytes?:number;cursor?:string}):import('./doctor.ts').ReviewReport;
+  doctor(projectId:string,input?:QuickChecks):import('./doctor.ts').QuickReport;
   doctor(projectId:string,input:unknown):ReturnType<typeof diagnose> | ReturnType<SqliteProjectStore['diagnoseIntegrity']>;
   doctor(projectId:string,input:unknown={}){
     const project=this.project(projectId),state=this.storageState(projectId);
@@ -2025,8 +2027,35 @@ export class Store {
     const v=this.handoffView(projectId),result=layered(v,input);
     this.sameBinding(v.project);return result;
   }
+  draft(projectId:string,options:unknown={},input?:unknown){
+    const v=this.handoffView(projectId);
+    if(input===undefined){
+      const result=outline(v,options);
+      this.sameBinding(v.project);
+      return result;
+    }
+    fields(obj(options,'draft options'),[],[],'draft options');
+    const {report,document,ordered}=reviewDraft(v,input,auth=>this.authorized(auth,projectId,'write_memory'));
+    if(document){
+      // Validate with the native compiler and token checks. The temporary
+      // request and its IDs are never exposed, saved or submitted.
+      try{
+        const result=this.prepareHandoff(projectId,document,true);
+        if(!result.request||result.report.noops.length)
+          throw new RelayError('INVALID_DATA','Review unchanged candidates before exporting the selection.',{field:'approved_ids'});
+      }catch(error){draftError(error,ordered);}
+    }
+    this.sameBinding(v.project);
+    return {report,document};
+  }
   prepareHandoff(projectId:string,value:unknown,preview=true){
-    const input=obj(value,'prepare');
+    const input={...obj(value,'prepare')};
+    const fromDraft='require_preview' in input;
+    if(fromDraft){
+      if(!preview||input.require_preview!==true||!('context_token' in input))
+        throw new RelayError('PREVIEW_REQUIRED','Use the original draft delta with prepare --preview-resume.',{field:'require_preview'});
+      delete input.require_preview;
+    }
     this.authorized(structuredClone(input.authorization),projectId,'write_memory');
     const isDelta='context_token' in input;
     const v=isDelta?this.handoffView(projectId):undefined;
@@ -2037,6 +2066,8 @@ export class Store {
     const {preview:previewInput,...legacy}=input;
     const pv=previewInput===undefined?{}:obj(previewInput,'preview');
     fields(pv,['task_id','requested_action','max_bytes','as_of'],[],'preview');
+    if(fromDraft&&pv.requested_action!==undefined&&pv.requested_action!==delta?.action)
+      throw new RelayError('INVALID_ACTION','Preserve the draft’s original action for preview.',{field:'preview.requested_action'});
     if(delta&&pv.task_id!==undefined&&pv.task_id!==delta.taskId)fail('INVALID_TASK','Preview task differs from checkpoint.');
     const opts={...pv,...(delta?{task_id:delta.taskId,scope:delta.scope,requested_action:pv.requested_action??delta.action}:{})};
     if(delta&&!delta.request.changes.length){

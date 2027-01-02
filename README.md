@@ -1,10 +1,12 @@
-# GameplayRelay 1.0（M2 开发分支）
+# GameplayRelay 1.0（开发分支）
 
 为持续开发中的 Gameplay 任务恢复当前有效事实，生成有界 Task Context，并通过 Context Trace 解释信息选择。部署形式为 CLI + Skill。`ready` 表示资料足以开始当前任务；实际完成条件由 Requirement 的 Verification Contract 定义。
 
 已初始化 SQLite 项目的常规交接使用 `ensure-ready --cr-statuses` → `handoff context` → `prepare --preview-resume --out` → `append --verify`。只读预演省略 `--out`。恢复大任务用 `resume --layered`，未读齐时保持未就绪。详见 [交接与恢复](skills/gameplay-relay/references/handoff.md)。
 
 M2 按记录保存检索索引，未变化的行跨修订复用。用 `doctor` 检查基线漂移、引用、候选重叠和空间，用 `maintain` 查看只读维护计划。只有执行 `maintain --run` 才会按授权处理一批历史投影和孤立对象。详见 [诊断与维护](skills/gameplay-relay/references/maintenance.md)。
+
+需要整理长会话或审阅冲突时，`doctor --checks review` 每页列出至多五组线索，`draft` 可在 Memory 外生成未授权草稿。核对原文和证据、取得明确批准后，再按[草稿与整理](skills/gameplay-relay/references/review.md)生成待预演差异。常规交接无需这些步骤。
 
 此分支仍在分阶段验收，尚未发布 1.0。首次记录新工作区身份后，原有入口必须升级到支持该格式的 CLI。
 

@@ -76,4 +76,4 @@ CR 换版走 `change-plan` → `change-prepare` → `append --verify`，重取�
 - 搜索用 `discover --query "原始问题"`，可加 `--kinds "knowledge,decision"` 和 `--limit 3`。用 `records --ids "ID1,ID2"` 回读正文及证据。轻量参数与 `--input` 二选一。见[任务与知识](references/continuity.md)。
 - 开发范围、`build`、`overview`、需求修订与问题复核见[路由与复核](references/routing.md)。[CR 状态](references/cr-status.md)须按玩法定义记录，区分实现进度与验证结果。
 - 仅按显式 `workspace_alias` 使用已登记的辅助证据目录，不能借此跨项目写入。`code_origin_unknown` 须核实归属。诊断用 `doctor`，管理操作另核对授权，见[诊断与维护](references/maintenance.md)。
-- 用户指定会话时按[手动回顾](references/session-review.md)核对原文和证据。逐项展示冲突、重复和遗漏，只有本轮明确批准且依赖闭合的候选可提交。
+- 指定会话用[手动回顾](references/session-review.md)。整理或长会话可按需用 [draft 与 doctor --checks review](references/review.md)。回读原文和证据，只有本轮明确批准且依赖闭合的候选可提交。

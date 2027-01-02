@@ -6,6 +6,7 @@ import {binding,checkedIndexes} from './handoff.ts';
 import type {View} from './handoff.ts';
 import {LEGACY_STREAM_BYTES,REQUEST_BYTES,STREAM_BYTES} from './limits.ts';
 import {boundedPage} from './overview.ts';
+import {reviewClusters} from './review-clusters.ts';
 import type {SqliteProjectStore} from './sqlite-store.ts';
 import {PROJECTION_VERSION} from './version.ts';
 
@@ -14,7 +15,7 @@ type Check=typeof checks[number];
 export type QuickChecks = {checks?: Check[]; max_bytes?:number; cursor?:string|null};
 type Sample=ReturnType<SqliteProjectStore['maintenanceSnapshot']>;
 type Details=Record<string,string|number|null>;
-type Report=(check:Check,code:string,details:Details)=>void;
+export type Report=(check:Check,code:string,details:Details,overlapKey?:string)=>void;
 const excerpt=(s:string)=>[...s].slice(0,120).join('');
 const selectable=(r:DiscoveryRow)=>r.lifecycle==='open'||(r.lifecycle==='active'&&r.status!=='completed');
 
@@ -34,7 +35,7 @@ function overlaps(v:View,report:Report){
     const prior=first.get(key);
     if(!prior)first.set(key,owner);
     else if(prior!==owner)report('overlap','candidate_overlap',
-      {kind,label:excerpt(label),candidate:owner,other_candidate:prior});
+      {kind,label:excerpt(label),candidate:owner,other_candidate:prior},key);
   }
   const unique=(terms:string[])=>new Set(terms.map(t=>t.normalize('NFKC').trim().toLowerCase()));
   for(const f of v.manifest.features){
@@ -51,8 +52,7 @@ function overlaps(v:View,report:Report){
   }
 }
 
-function inspect(v:View,selected:Set<Check>,report:Report){
-  const {rows,questions}=checkedIndexes(v);
+function inspect(v:View,selected:Set<Check>,report:Report,{rows,questions}=checkedIndexes(v)){
   const observed=new Map<string,ReturnType<typeof checkBaseline>>();
   const current=new Map(v.manifest.active_requirements.map(r=>[r.requirement_key??r.id,r.id]));
   for(const row of rows.values()){
@@ -101,6 +101,19 @@ export function integrityBudget(input: unknown) {
 export function diagnose(project:View['project'],root:string,input:unknown,space:Sample,read:()=>View){
   const o=object(input);
   fields(o,[],['checks','max_bytes','cursor']);
+  const identity=binding(project,root);
+  function view(){
+    const v=read();
+    if(space.revision!==v.revision)invalid('STALE_REVISION','Memory changed during diagnosis. Restart doctor.');
+    if(identity!==binding(v.project,root))invalid('STALE_BINDING','Workspace binding changed during diagnosis.');
+    return v;
+  }
+  if(Array.isArray(o.checks)&&o.checks.includes('review')){
+    if(o.checks.length!==1)invalid('INVALID_DATA','Run review as a separate check.');
+    const v=view(),indexes=checkedIndexes(v);
+    return reviewClusters(v,identity,o,indexes.rows,
+      report=>inspect(v,new Set(['baselines','references','overlap']),report,indexes));
+  }
   if(o.checks!==undefined&&(!Array.isArray(o.checks)||!o.checks.length||o.checks.length>checks.length||
     new Set(o.checks).size!==o.checks.length||o.checks.some(c=>!checks.includes(c))))
     invalid('INVALID_DATA','Choose distinct checks from baselines, references, overlap and space.');
@@ -108,14 +121,10 @@ export function diagnose(project:View['project'],root:string,input:unknown,space
   const findings:Array<{check:Check;code:string}&Details>=[];
   const counts={baselines:0,references:0,overlap:0,space:0};
   const report:Report=(check,code,details)=>{counts[check]++;findings.push({check,code,...details});};
-  const identity=binding(project,root);
   let observations:(string|null)[]=[];
   // A space-only probe never loads discovery or opens workspace files.
   if(selected.size>1||!selected.has('space')){
-    const v=read();
-    if(space.revision!==v.revision)invalid('STALE_REVISION','Memory changed during diagnosis. Restart doctor.');
-    if(identity!==binding(v.project,root))invalid('STALE_BINDING','Workspace binding changed during diagnosis.');
-    observations=inspect(v,selected,report);
+    observations=inspect(view(),selected,report);
   }
   const storage=selected.has('space')?spaceReport(space):undefined;
   if(storage?.maintenance_dirty)report('space','stale_maintenance',{next_step:'compact-plan'});
@@ -133,3 +142,5 @@ export function diagnose(project:View['project'],root:string,input:unknown,space
   const key=hash(['doctor',identity,summary,findings,observations]);
   return boundedPage(findings,summary,o,key);
 }
+export type ReviewReport=ReturnType<typeof reviewClusters>;
+export type QuickReport=Exclude<ReturnType<typeof diagnose>,ReviewReport>;
