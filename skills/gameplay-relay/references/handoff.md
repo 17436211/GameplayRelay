@@ -9,6 +9,12 @@ prepare --input delta.json --preview-resume --out prepared.json
 append --input prepared.json --verify
 ```
 
+## 按实际动作判定就绪
+
+`requested_action` 默认 `analyze`。准备编辑就用 `handoff context --requested-action edit`，准备验证就传 `verify`，走文件入口时把动作填在 JSON 中。令牌绑定读取时的动作。`prepare --preview-resume` 默认沿用该动作，检查 `preview.requested_action` 与本次目标相同，再检查 `preview.ready_for_requested_action`。不要把分析就绪当作编辑就绪。预演未就绪时检查阻塞和未读项，可以如实交接已获授权的未完成事实，不能据此执行受阻动作。
+
+后续恢复用 `resume --layered --input resume.json`，例如 `{"requested_action":"edit"}`。续读保留动作和范围。只在最终页动作匹配、`ready_for_requested_action=true` 且权限已核实时执行相应工作。若换动作，从新动作的第一页重新检查。
+
 ## 读取和范围
 
 对已初始化的 SQLite 项目，`handoff context [--input F]` 默认读取项目内选中的任务。可提供 `requirement_keys`、`task_id`、`scope:{feature_id,module_id?}`、`query`、`requested_action`（analyze / propose / edit / verify）、`max_bytes` 和 `cursor`。显式范围过滤记录，写入还要核对目标和被引用记录。限定范围时后续准备也传相同 scope。数据属于 --project。项目工作区和取证目录都不能授予写权限。
@@ -62,6 +68,44 @@ append --input prepared.json --verify
 - 完成全部核对才可用 `review` 提供统一原因。CLI 根据实际事件记录 requirements、states、cr_statuses、decisions、questions、knowledge、pointers 七类的 changed / unchanged。若有不同原因、未完成或不适用，改用 `capture_groups:[{categories,reason,status}]` 覆盖每类恰好一次，允许 incomplete 和 not_applicable。七类结果随任务保存。新来源、验收项、日期、剩余工作或缺口均不能只因状态名未变而忽略。
 - `prepare --preview-resume` 无 --out 时仅预测，不生成文件。带 --out 时同一候选编译一次并独占创建新文件。可用 `preview:{requested_action,max_bytes,as_of}` 指定预演。查看 noops、effects、candidate_revision 及 preview。status 为 noop 时 file 为空，不执行 append。只对本次输出的原文件提交。纯预演与另一次准备可能产生不同时间和修订。
 
+### 跨轮 State 和真实需求换版
+
+早期观察与本轮授权分开时，用 `changes[]` 逐项保留原话。下面的 TEST ONLY 跨轮示例中，已实现但未测试的完整 State 必须显式写 `"verification": []`。授权只覆盖本轮明确批准的内容。若更换来源或提交后继续工作，应基于相应的新上下文审阅。
+
+```json
+{
+  "context_token": "<context_token>",
+  "authorization": {
+    "action": "write_memory",
+    "project_id": "test-lantern",
+    "source_ref": {"uri":"fixture:lantern","anchor":"later","quote":"TEST ONLY 记录早期纸灯观察，下一步检查灯罩。"}
+  },
+  "source_ref": "same_message",
+  "review": "TEST ONLY 核对七类，仅实现观察有变化。",
+  "changes": [
+    {
+      "type": "record_state",
+      "source_ref": {"uri":"fixture:lantern","anchor":"earlier","quote":"TEST ONLY 折线已画好，尚未测试。"},
+      "state": {
+        "id": "line-marked",
+        "requirement_id": "rib-0",
+        "fact": "折线已画好，尚未测试。",
+        "observed_at": null,
+        "verification_status": "implemented_unverified",
+        "verification": []
+      }
+    },
+    {"type":"put_task","patch":{"next_action":"检查灯罩"}}
+  ]
+}
+```
+
+已确认的需求正文、行为或验收变更另走[需求修订](cli.md)。不要把 `revise_requirement` 放进普通 `prepare`。
+
+1. 先核对旧版精确 ID。若有已授权且尚未记录的旧版测试，先在该版仍有效时按普通差异预演并提交核验，逐项标明验收项、观察时间和来源。
+2. 基于最新修订用 `change-plan` 预览 `operation:"revise_requirement"`，读齐影响页，核对 `expected_version_id` 和新版本。确认后以同一份变更、计划 ID、基础修订及真实授权执行 `change-prepare --out FILE`。用 `append --input FILE --verify` 提交原文件，核对请求 ID、提交修订和回读状态。旧测试不能证明新版已通过。
+3. 重新获取 `handoff context` 和令牌，复核任务引用后再交接。独立新需求用 `record_requirement`，按真实来源、独立 ID 和完整验收条件填写。明确反馈按证据绑定，指代不明的先列给用户，不猜版本。多事务分别报告已提交和待处理的变化。
+
 ## 恢复和提交
 
 `resume --layered [--input F]` 接受 task_id、requested_action、scope、max_bytes、as_of 和 continuation。默认 65,536 B，按紧凑 JSON 计 UTF-8 字节，不含行尾。budget.by_section 分列核心、记录、证据、共享来源和封装开销。分段文本计入 records。预演的 first_page_bytes 是实际恢复页大小，full_required_bytes 是未分段必读数组大小，无法完整计量时为 null。预演不返回正文和未提交修订的游标。
@@ -83,8 +127,9 @@ append --input prepared.json --verify
 | CORRUPT_STORE | 停止交接，保留当前库，核查索引与正文一致性 |
 | CAPTURE_MISMATCH、INVALID_REFERENCE | 检查核对类别和精确目标 |
 | REQUEST_ID_REUSED | 同 ID 已绑定其他内容，查明原提交状态 |
-| COMMIT_UNKNOWN、响应丢失 | 使用原请求文件原样重试，不能重做 prepare |
-| COMMITTED_VERIFY_FAILED | 已提交，保留 committed_revision，仍只用原文件重试验证 |
+| COMMIT_UNKNOWN、响应丢失 | 先查明原回执，只能使用原请求文件原样重试，不能重做 prepare |
+| COMMITTED_UNLOCK_FAILED 或 details.unlock_error | 一律停写，禁止自行删锁或重试。仅 commit_state=committed 时报告已提交，保留 request_id 和 committed_revision，单列 unlock_error 和 verification。提交结果未知时保留原请求并核对回执 |
+| 仅 COMMITTED_VERIFY_FAILED | 已提交，保留 committed_revision，查明原因后只用原文件重试验证 |
 
 ## 工作区与空间
 

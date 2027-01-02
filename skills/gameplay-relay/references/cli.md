@@ -12,7 +12,43 @@
 
 从本 SKILL.md 的实际路径自定位：便携版同级有 dist/cli.js 与 runtime/node.exe，该目录即产品根；仓库版位于 skills/gameplay-relay 时向上两级定位产品根。不要用调用时的工作目录推断位置。以下 `<relay>` 必须替换为该产品根的绝对路径，其他占位符替换为当前环境的实际路径或 ID。
 
-以下是 PowerShell 中的调用形式；relay.cmd 使用包内运行时，不要求 node/npm 已安装。
+### PowerShell 5.1 捕获中文 JSON
+
+Windows PowerShell 5.1 在代码页 936 下捕获 UTF-8 stdout 时，可能退出码为 0 但中文原话损坏，或 JSON 无法解析。`$OutputEncoding` 控制发往外部程序的管道输入，仅设置它无法解决这个问题。捕获前临时切换 `[Console]::OutputEncoding`，在 `finally` 中恢复。不要改执行策略。
+
+将 `$relay` 设为产品根，`$store` 和 `$project` 取已确认的 Memory 路径和项目 ID。按实际动作填写 `--requested-action`。以下两种启动方式只选一种。
+
+```powershell
+$program = Join-Path $relay 'relay.cmd'
+$argv = @('handoff', 'context', '--requested-action', 'edit', '--store', $store, '--project', $project)
+```
+
+或使用内置 Node，入口文件作为第一个参数。
+
+```powershell
+$program = Join-Path $relay 'runtime\node.exe'
+$argv = @((Join-Path $relay 'dist\cli.js'), 'handoff', 'context', '--requested-action', 'edit', '--store', $store, '--project', $project)
+```
+
+两种启动方式共用以下捕获步骤。stdout 和 stderr 分开，避免把警告混入 JSON。
+
+```powershell
+$old = [Console]::OutputEncoding
+try {
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $raw = & $program @argv
+    $code = $LASTEXITCODE
+    $result = ($raw -join "`n") | ConvertFrom-Json -ErrorAction Stop
+} finally {
+    [Console]::OutputEncoding = $old
+}
+```
+
+立即检查 `$code` 和 `$result`。非零退出时先看 `$result.error` 或诊断报告。核对中文原文、实际动作及业务状态后再继续。解析失败或输出缺失时停止，不能继续使用上一次结果。如果已调用提交命令，先查明原请求的回执，禁止重建请求或盲重试。`--help` 返回纯文本，不使用 JSON 解析。
+
+### PowerShell 命令形式
+
+下列示例展示参数顺序。捕获 JSON 时按上面的方法运行。relay.cmd 使用包内运行时，不要求安装 node/npm。
 
 ```powershell
 & "<relay>\relay.cmd" list --store "<store>"
@@ -355,7 +391,7 @@ Context 0.2 的可选 `lifecycle` 为 `{items,total,shown,pending,query}`。item
 
 业务修订用 `operation:"revise_requirement"`，同样给出 key、expected_version_id、reason、source_ref。patch 必须含 statement、完整 acceptance、authority、source_ref、effective_at；可含 concept_groups、min_groups 和 effective_source_ref。不含 id、范围或派生身份字段，版本 ID 由工具分配。有效日期未知填 null，已知日期必须附真实 effective_source_ref。未提供路由字段时保留原值。正文哪怕只改标点也产生新业务版本；reason 写入替代历史。
 
-`change-prepare --input prepare.json --out append.json` 输入为 `{change,request_id,base_revision,plan_id,authorization}`，authorization 沿用 write_memory。它只输出新增事件文件及路径/事件数摘要，不写 Memory，不覆盖现有文件。核对计划和已有授权后用 append 原子提交。结果未知时原文件重试；过期计划或 CAS 冲突必须重新核对，禁止仅刷新 revision。直接 append 仍由编译器派生相同影响，不能绕过复核规则。多个已确认处置事件可组成一个 append 原子批次；change-prepare 每次生成一个操作。
+`change-prepare --input prepare.json --out append.json` 输入为 `{change,request_id,base_revision,plan_id,authorization}`，authorization 沿用 write_memory。它只输出新增事件文件及路径/事件数摘要，不写 Memory，不覆盖现有文件。核对计划与已有授权后，用 `append --verify` 原样提交该文件。确认 request_id 与准备结果一致，保留 committed_revision，核对 verification.status。按新修订重取交接上下文，复核生成的新版本和关联状态。结果未知时先查回执，只能原文件重试。过期计划或 CAS 冲突必须重新核对，禁止仅刷新 revision。直接 append 仍由编译器派生相同影响，不能绕过复核规则。多个已确认处置事件可组成一个 append 原子批次；change-prepare 每次生成一个操作。
 
 ### 结构化关系与复核操作
 

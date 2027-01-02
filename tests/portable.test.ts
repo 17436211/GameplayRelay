@@ -103,8 +103,8 @@ test('Windows portable product survives relocation without installed Node, npm o
   environment.npm_config_offline = 'true';
   const neutralDirectory = join(temporary, '中立 调用目录');
   mkdirSync(neutralDirectory);
-  const execute = (program: string, args: string[], cwd = neutralDirectory, windowsVerbatimArguments = false): Child => {
-    const result = spawnSync(program, args, { cwd, env: environment, encoding: 'utf8', windowsHide: true, windowsVerbatimArguments, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
+  const execute = (program: string, args: string[], cwd = neutralDirectory, windowsVerbatimArguments = false, windowsHide = true): Child => {
+    const result = spawnSync(program, args, { cwd, env: environment, encoding: 'utf8', windowsHide, windowsVerbatimArguments, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
     assert.equal(result.error, undefined, `${program}: ${result.error?.message}`);
     assert.equal(result.signal, null, `${program} was interrupted`);
     return { status: result.status, stdout: result.stdout, stderr: result.stderr };
@@ -168,6 +168,64 @@ test('Windows portable product survives relocation without installed Node, npm o
       assert.equal(error.status, 1, `${launcher.name} must propagate CLI exit code 1`);
       assert.equal(JSON.parse(error.stdout.replace(/^\uFEFF/u, '')).error.code, 'invalid_command');
     });
+
+    if (launcher.name !== 'powershell-5.1') {
+      await t.test(`${launcher.name}: Windows PowerShell 5.1 code page 936 captures UTF-8 JSON and restores encoding`, () => {
+        // TEST ONLY. Use the packaged instructions verbatim. Invoke the
+        // native program directly, so a blocked .ps1 does not skip this case.
+        const core = readFileSync(join(product, 'SKILL.md'), 'utf8').replaceAll('\r\n', '\n');
+        const reference = readFileSync(join(product, 'references', 'cli.md'), 'utf8').replaceAll('\r\n', '\n');
+        const capture = core.match(/```powershell\n([\s\S]*?)\n```/u)?.[1];
+        assert.ok(capture && reference.includes(capture), 'Expected matching PowerShell capture examples.');
+        const root = join(temporary, `${launcher.name} 编码场景`);
+        const memory = join(root, '独立记忆');
+        const workspace = join(root, '测试 工作区');
+        mkdirSync(workspace, { recursive: true });
+        const write = join(product, 'examples', 'synthetic-write.json');
+        const query = join(product, 'examples', 'query-layout.json');
+        const project = JSON.parse(readFileSync(write, 'utf8')).stream.project_id;
+        const original = JSON.parse(readFileSync(query, 'utf8')).raw_task;
+        assert.match(original, /\p{Script=Han}/u);
+        const common = ['--store', memory, '--project', project];
+        successJSON(launcher.invoke(['register', ...common, '--workspace', workspace]));
+        successJSON(launcher.invoke(['write', ...common, '--input', write]));
+        const before = snapshotFiles(memory);
+        const ps = (s: string) => "'" + s.replaceAll("'", "''") + "'";
+        const bundled = launcher.name === 'bundled-node';
+        const argv = (...args: string[]) => '@(' + [...(bundled ? [cli] : []), ...args].map(ps).join(', ') + ')';
+        const probe = `
+$ErrorActionPreference = 'Stop'
+$program = ${ps(bundled ? runtime : commandLauncher)}
+$initial = [Console]::OutputEncoding
+try {
+    [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(936)
+    if ([Console]::OutputEncoding.CodePage -ne 936) { throw 'Expected CP936' }
+    $argv = ${argv('build', ...common, '--query', query)}
+    ${capture}
+    if ($code -ne 0 -or $result.context.task_constraints -cne ${ps(original)}) { throw 'Unexpected Chinese JSON' }
+    if ([Console]::OutputEncoding.CodePage -ne 936) { throw 'Success path lost CP936' }
+    $argv = ${argv('unknown-portable-command')}
+    ${capture}
+    if ($code -ne 1 -or $result.error.code -cne 'invalid_command') { throw 'Unexpected error JSON' }
+    if ([Console]::OutputEncoding.CodePage -ne 936) { throw 'Error path lost CP936' }
+    $argv = ${argv('--help')}
+    $parseFailed = $false
+    try {
+        ${capture}
+    } catch { $parseFailed = $true }
+    if (!$parseFailed -or $code -ne 0 -or [Console]::OutputEncoding.CodePage -ne 936) { throw 'Parse failure lost CP936' }
+    'TEST_ONLY_936_OK'
+} finally {
+    [Console]::OutputEncoding = $initial
+}`;
+        // Windows PowerShell 5.1 uses the console for OutputEncoding even
+        // when stdout is piped. Allow a console, preserving argument quoting.
+        const result = execute(windowsPowerShell, ['-NoProfile', '-NonInteractive', '-Command', probe], neutralDirectory, false, false);
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.equal(result.stdout.trim(), 'TEST_ONLY_936_OK');
+        assert.equal(snapshotFiles(memory), before);
+      });
+    }
 
     await t.test(`${launcher.name}: Chinese/space paths, Unicode JSON and readonly round trip`, { skip: launcherSkip }, () => {
       const base = join(temporary, `${launcher.name} 独立场景`);
