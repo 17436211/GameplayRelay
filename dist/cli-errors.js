@@ -44,6 +44,10 @@ function correction(code, details) {
         return { retry_policy: 'correct_input', next_step: 'Review all seven categories. Use review or complete capture_groups. Keep unverified results explicit.' };
     if (code === 'INVALID_ACTION')
         return { retry_policy: 'correct_input', next_step: 'Use analyze, propose, edit or verify for requested_action. It never grants write permission.' };
+    if (code === 'UNKNOWN_CR_STATUS' && Array.isArray(details.allowed))
+        return { retry_policy: 'correct_input', next_step: 'Check the current Feature in handoff context status_sets. Use a status_id from its allowed IDs only after confirming the intended status.' };
+    if (code === 'BUDGET_TOO_SMALL' && details.command === 'handoff context')
+        return { retry_policy: 'correct_input', next_step: 'Increase max_bytes within the command limit. Restart handoff context from the first page without the cursor, keeping all other conditions unchanged.' };
     if (code === 'BUDGET_TOO_SMALL')
         return { retry_policy: 'correct_input', next_step: 'Increase max_bytes within the command limit and keep the same filters and cursor. Do not skip a required page.' };
     if (code === 'INVALID_DATA' || code === 'invalid_input' || code === 'INVALID_ID' || code === 'INVALID_BUDGET')

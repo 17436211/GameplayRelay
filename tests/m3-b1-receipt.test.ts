@@ -36,7 +36,37 @@ test('TEST ONLY authorization never falls back to user_text for missing or empty
   assert.deepEqual(readFileSync(db),initial);
 });
 
-for(const mode of ['plain','verified','both','prior','replay','write','registry','unknown']){
+test('TEST ONLY invalid authorization text identifies its original field and stops before preparing a file',t=>{
+  const {s,db,root,mem}=fixture(t);
+  const before=readFileSync(db);
+  const ctx=s.handoff(id);assert.ok('context_token' in ctx);
+  const input=join(root,'input.json'),out=join(root,'out.json');
+  for(const [key,example,max] of [['uri',null,4000],['anchor','  \t',2000],['user_text',null,20000]] as const){
+    const field=key==='user_text'?'authorization.user_text':'authorization.source_ref.'+key;
+    const withValue=(value:unknown)=>key==='user_text'?{...authorization,user_text:value}:
+      {...authorization,source_ref:{...authorization.source_ref,[key]:value}};
+    for(const value of [null,'','  \t',0,'\0','x'.repeat(max+1)]){
+      assert.throws(()=>normalizeAuthorization(withValue(value),id,'write_memory'),e=>{
+        const {error}=cliError(e);
+        assert.equal(error.field,field);
+        assert.equal(error.retry_policy,'stop');return true;
+      });
+    }
+    writeFileSync(input,JSON.stringify({...delta(ctx.context_token!),authorization:withValue(example)}));
+    const child=spawnSync(process.execPath,['dist/cli.js','prepare','--preview-resume','--input',input,'--out',out,
+      '--store',mem,'--project',id],{encoding:'utf8'});
+    assert.equal(child.status,1);
+    const {error}=JSON.parse(child.stdout);
+    assert.equal(error.field,field);
+    assert.equal(error.retry_policy,'stop');
+    assert.equal(existsSync(out),false);
+  }
+  assert.deepEqual(normalizeAuthorization(authorization,id,'write_memory'),
+    {...authorization,user_text:authorization.source_ref.quote});
+  assert.deepEqual(readFileSync(db),before);
+});
+
+for(const mode of ['plain','verified','both','prior','replay','write','unchanged','registry','unknown']){
   test('TEST ONLY EPERM releasing writer.lock preserves publication and verification: '+mode,t=>{
     const {s,mem,db,root,rev}=fixture(t);
     const ctx=s.handoff(id);assert.ok('context_token' in ctx);
@@ -52,7 +82,7 @@ for(const mode of ['plain','verified','both','prior','replay','write','registry'
       assert.notEqual(s.snapshot(id).revision,target);
     }
     const stream=s.exportStream(id).stream!;
-    writeFileSync(input,JSON.stringify(mode==='write'?
+    writeFileSync(input,JSON.stringify(mode==='unchanged'?{authorization,base_revision:rev,stream}:mode==='write'?
       {authorization,base_revision:rev,stream:{...stream,events:[...stream.events,...request.events]}}:
       mode==='prior'?{...request,base_revision:'b'.repeat(64)}:request));
     const hook=join(root,'inject.mjs');
@@ -81,8 +111,9 @@ for(const mode of ['plain','verified','both','prior','replay','write','registry'
       }
       if(${mode==='both'})SqliteProjectStore.prototype.verifyReceipt=()=>{throw Object.assign(Error(),{code:'TEST_ONLY_READBACK'});};
     `);
-    const cmd=[mode==='write'?'write':'append','--store',mem,'--project',id,'--input',input];
-    if(!['plain','write'].includes(mode))cmd.push('--verify');
+    const full=mode==='write'||mode==='unchanged';
+    const cmd=[full?'write':'append','--store',mem,'--project',id,'--input',input];
+    if(!full&&mode!=='plain')cmd.push('--verify');
     const before=readFileSync(db);
     const child=spawnSync(process.execPath,['--import',pathToFileURL(hook).href,'dist/cli.js',...cmd],{encoding:'utf8'});
     assert.equal(child.status,1,child.stderr+child.stdout);
@@ -91,6 +122,20 @@ for(const mode of ['plain','verified','both','prior','replay','write','registry'
     assert.deepEqual(error.details.unlock_error,{lock:'writer.lock',code:'EPERM'});
     assert.equal(existsSync(lock),true);
     assert.equal(existsSync(join(mem,'registry.lock')),false);
+    if(mode==='unchanged'){
+      assert.equal(error.code,'LOCK_RELEASE_FAILED');
+      assert.equal(error.details.phase,'unlock');
+      assert.equal(error.details.commit_state,'not_committed');
+      assert.equal(error.details.changed,false);
+      assert.equal(error.details.revision,rev);
+      assert.equal(error.details.verification.status,'not_requested');
+      for(const key of ['committed_revision','request_id','replayed'])assert.equal(Object.hasOwn(error.details,key),false);
+      assert.deepEqual(readFileSync(db),before);
+      const d=new DatabaseSync(db,{readOnly:true});
+      try {assert.deepEqual(d.prepare('SELECT request_id FROM audit_log').all().map(a=>a.request_id),['seed']);}
+      finally {d.close();}
+      return;
+    }
     if(mode==='prior'){
       assert.equal(error.code,'STALE_REVISION');
       assert.notEqual(error.details.commit_state,'committed');

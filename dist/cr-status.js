@@ -1,5 +1,5 @@
 import { atField, fields, identifier, invalid, object, text } from "./continuity.js";
-import { bytes } from "./model.js";
+import { bytes, RelayError } from "./model.js";
 export const DEFAULT_STATUS_TEMPLATE = '1';
 export const isCrStatusEvent = (type) => type === 'configure_cr_status_set' || type === 'set_cr_status';
 export function pinDefaultStatusTemplate(change) {
@@ -179,7 +179,7 @@ export class CrStatuses {
             identifier(event.status_id);
             const definition = definitions.find(state => state.id === event.status_id);
             if (!definition)
-                invalid('UNKNOWN_CR_STATUS', 'Status is outside this Feature’s effective set.');
+                throw new RelayError('UNKNOWN_CR_STATUS', 'Status is outside this Feature’s effective set.', { allowed: definitions.map(state => state.id) });
             return definition;
         });
         atField('reason', () => text(event.reason, 500));

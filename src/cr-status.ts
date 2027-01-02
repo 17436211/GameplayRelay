@@ -1,7 +1,7 @@
 import {atField, fields, identifier, invalid, object, text} from './continuity.ts';
 import {hash} from './data.ts';
 import type {Lifecycle} from './lifecycle.ts';
-import {bytes} from './model.ts';
+import {bytes, RelayError} from './model.ts';
 import type {FeatureDefinition, OverviewIndex, OverviewRequirement, SourceRef} from './model.ts';
 
 type StatusDefinition = {id: string; label: string; description: string; unfinished: boolean};
@@ -204,7 +204,8 @@ export class CrStatuses {
       if (event.status_id === null) return undefined;
       identifier(event.status_id);
       const definition = definitions.find(state => state.id === event.status_id);
-      if (!definition) invalid('UNKNOWN_CR_STATUS', 'Status is outside this Feature’s effective set.');
+      if (!definition) throw new RelayError('UNKNOWN_CR_STATUS', 'Status is outside this Feature’s effective set.',
+        {allowed: definitions.map(state => state.id)});
       return definition;
     });
     atField('reason', () => text(event.reason, 500));

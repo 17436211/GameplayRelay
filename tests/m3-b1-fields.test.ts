@@ -35,6 +35,60 @@ test('TEST ONLY version accepts prefix and suffix globals; query values cannot t
   assert.deepEqual(readFileSync(db),before);
 });
 
+test('TEST ONLY handoff budget correction restarts at page one without weakening cursor binding',t=>{
+  const {mem,db}=fixture(t),before=readFileSync(db);
+  const query=['handoff','context','--store',mem,'--project',id,'--task-id','lamp','--max-bytes'];
+  // Find the smallest first segment. The opening brace fits, but the next
+  // character is a quote and requires an extra byte when JSON-escaped.
+  let low=512,high=1200;
+  while(low<high){
+    const mid=Math.floor((low+high)/2);
+    try{run([...query,String(mid)]);high=mid;}
+    catch(e){assert.equal(cliError(e).error.code,'BUDGET_TOO_SMALL');low=mid+1;}
+  }
+  const first=run([...query,String(low)]) as {next_cursor:string;segment:{part:string}};
+  assert.equal(first.segment.part,'{');
+  const cursor=['--cursor',first.next_cursor];
+  const error=rejected([...query,String(low),...cursor]);
+  assert.equal(error.code,'BUDGET_TOO_SMALL');
+  assert.equal(error.field,'max_bytes');
+  assert.equal(error.retry_policy,'correct_input');
+  assert.match(error.next_step,/Increase max_bytes.*first page without the cursor.*other conditions unchanged/);
+  assert.equal(rejected([...query,'65536',...cursor]).code,'STALE_CURSOR');
+  const restarted=run([...query,'65536']) as {next_cursor:null;requirements:{key:string}[]};
+  assert.equal(restarted.next_cursor,null);
+  assert.equal(restarted.requirements[0].key,'rib-0');
+  assert.deepEqual(readFileSync(db),before);
+});
+
+test('TEST ONLY set_status distinguishes effective Feature IDs from shorthand fields',t=>{
+  const {s,mem,root,rev,db}=fixture(t);
+  const states=[{id:'folded',label:'TEST ONLY folded'},{id:'creased',label:'TEST ONLY creased'}];
+  s.append(id,s.prepare(id,{request_id:'test-status',authorization,base_revision:rev,changes:[
+    {type:'configure_cr_status_set',feature_id:scope.feature_id,mode:'replace',states,source_ref}
+  ]}));
+  const ctx=s.handoff(id,{});
+  assert.ok('context_token' in ctx);
+  const before=readFileSync(db),file=join(root,'status.json');
+  const args=['prepare','--store',mem,'--project',id,'--input',file,'--preview-resume'];
+  const input=(set_status:object)=>writeFileSync(file,JSON.stringify({context_token:ctx.context_token,authorization,
+    source_ref:'same_message',review:'TEST ONLY reviewed',set_status:{requirement_version_id:'rib-0',...set_status}}));
+  input({status_id:'implemented',reason:'TEST ONLY checked'});
+  const error=rejected(args);
+  assert.equal(error.code,'UNKNOWN_CR_STATUS');
+  assert.equal(error.field,'set_status.status_id');
+  assert.deepEqual(error.allowed,['folded','creased']);
+  assert.equal(error.retry_policy,'correct_input');
+  assert.match(error.next_step,/handoff context status_sets/);
+  input({status_id:'folded'});
+  const missing=rejected(args);
+  assert.deepEqual(missing.missing,['reason']);
+  assert.deepEqual(missing.allowed,['requirement_version_id','status_id','reason','remaining_work','source_ref']);
+  input({status_id:'folded',reason:'TEST ONLY checked'});
+  assert.equal((run(args) as {status:string}).status,'prepared');
+  assert.deepEqual(readFileSync(db),before);
+});
+
 test('TEST ONLY PowerShell loss identifies only structural slots and preserves evidence and free text',t=>{
   const {mem,root,db}=fixture(t);
   const before=readFileSync(db),file=join(root,'delta.json'),out=join(root,'append.json');

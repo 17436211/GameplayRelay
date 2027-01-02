@@ -2,9 +2,13 @@
 
 ## 1.0 M3-B 输入与提交结果
 
-授权原话 `authorization.source_ref.quote` 缺失、null、空串或纯空白时，CLI 指向该字段并给出 `retry_policy=stop`。即使传入 `user_text` 也不能替代缺失的来源原话。
+授权原话 `authorization.source_ref.quote` 缺失、null、空串或纯空白时，CLI 指向该字段并给出 `retry_policy=stop`。即使传入 `user_text` 也不能替代缺失的来源原话。`authorization.source_ref.uri`、`authorization.source_ref.anchor` 和显式提供的 `authorization.user_text` 无效时同样定位到具体字段并停止。只有省略 `user_text` 才沿用授权原话。
+
+`handoff context` 的游标绑定 `max_bytes`。预算不足时增大预算，去掉游标，保留其余条件，从第一页重读。`set_status.status_id` 报 `UNKNOWN_CR_STATUS` 时，`allowed` 给出当前 Feature 生效的状态 ID。对照 `status_sets` 确认状态含义后再修正。
 
 解锁故障与提交结果独立。`write` 或 `append` 已取得回执但解锁失败时，CLI 非零退出，返回 `COMMITTED_UNLOCK_FAILED`。`error.details` 保留 `commit_state=committed`、`committed_revision`、`unlock_error={lock,code}` 和 `verification.status`。追加另保留 `request_id` 与 `replayed`，旧回执指向原修订。未要求核验时标记 `not_requested`，`append --verify` 仍定点回读。若同时回读失败，保持 `COMMITTED_VERIFY_FAILED` 并另列解锁错误。遇到 `unlock_error` 一律停止写入，不自行清锁或重试。仅凭锁释放失败不能推断提交成功，前置失败或 `COMMIT_UNKNOWN` 保留原错误。由操作者确认锁归属、进程和原回执后，必要时才用原追加文件核验。
+
+全量 `write` 内容无变化且解锁失败时，返回 `LOCK_RELEASE_FAILED`、`commit_state=not_committed`、`changed=false`、原 `revision` 和 `unlock_error`。没有新增提交或审计，不返回 `committed_revision`，仍须停止并人工检查锁。`append` 原件重放沿用已提交的原回执。
 
 普通 `prepare` 收到换版补丁时，先按 `change-plan` 核对影响，再以同一 `change`、`plan_id`、`base_revision` 和明确授权执行 `change-prepare`，最后用原文件 `append --verify`。继续保留完整旧式底层事件兼容。纠错字段指向简写或原数组下标。限定范围拒绝变更外部引用时，`error.details.field` 仍表示受保护对象，`error.field` 标明输入位置。
 

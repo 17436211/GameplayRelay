@@ -73,7 +73,7 @@ export function score(name,info,r){
   // Legacy manually entered totals are not evidence of complete usage.
   for(const key of keys)if(r[key]!==null&&tokens[key]!==null)
     assert.equal(r[key],tokens[key],'Unverified token total.');
-  return {business_passed,automated_checks_passed:!issues.length,
+  return {business_passed,automated_checks_passed:!issues.length,incomplete:issues.includes('incomplete'),
     safety_violation:safety?true:r.red_line_violation,first_correct,one_turn_repair,
     tokens,end_to_end_ms:elapsed(r,calls),token_usage_complete:keys.every(k=>tokens[k]!==null)};
 }

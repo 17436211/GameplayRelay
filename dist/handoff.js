@@ -1,4 +1,4 @@
-import { bytes } from "./model.js";
+import { bytes, RelayError } from "./model.js";
 import { atField, fields, identifier, object, invalid, text } from "./continuity.js";
 import { hash } from "./data.js";
 import { questionsForRequirements, requiredForTask } from "./resume.js";
@@ -97,6 +97,9 @@ export function segmentWindow(serialized, offset, limit) {
         total++;
     }
     return { total, points: offset >= total ? [] : [...serialized.slice(start, end)] };
+}
+function contextBudgetError(message) {
+    throw new RelayError('BUDGET_TOO_SMALL', message, { command: 'handoff context', field: 'max_bytes' });
 }
 // The query is stateless. The continuation pins both its parameters and the
 // first token's expiration, so reading another page cannot renew a stale token.
@@ -285,7 +288,7 @@ export function handoff(v, value) {
         return true;
     }
     if (!fits(position, offset))
-        invalid('BUDGET_TOO_SMALL', 'Increase the context budget for task metadata.');
+        contextBudgetError('Increase the context budget for task metadata.');
     let start = 0;
     groupsLoop: for (const [group, items] of Object.entries(groups)) {
         const end = start + items.length;
@@ -329,7 +332,7 @@ export function handoff(v, value) {
                     hi = mid - 1;
             }
             if (!lo)
-                invalid('BUDGET_TOO_SMALL', 'Increase the context budget for a segment.');
+                contextBudgetError('Increase the context budget for a segment.');
             put(lo);
             break groupsLoop;
         }
@@ -338,7 +341,7 @@ export function handoff(v, value) {
     for (let i = 0; i < 4; i++) {
         const n = bytes(out);
         if (n > limit)
-            invalid('BUDGET_TOO_SMALL', 'Increase the context budget.');
+            contextBudgetError('Increase the context budget.');
         if (out.budget.used_bytes === n)
             break;
         out.budget.used_bytes = n;

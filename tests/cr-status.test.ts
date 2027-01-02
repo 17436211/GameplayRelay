@@ -115,7 +115,7 @@ test('new and existing Features support default, extend, rename and replacement 
   assert.equal(definitions().total, 5);
   assert.equal(definitions(second.feature_id).status_set, 'default');
   assert.throws(() => prepare(s, 'cross-feature', [setStatus('alchemy-dialog', custom.id)]), {
-    code: 'UNKNOWN_CR_STATUS', details: {field: 'changes[0].status_id'},
+    code: 'UNKNOWN_CR_STATUS', details: {field: 'changes[0].status_id', allowed: definitions(second.feature_id).items.map(item => item.id)},
   });
 
   save(s, 'rename-then-extend', [configure('rename', [{id: custom.id, label: '等待 UI'}]),

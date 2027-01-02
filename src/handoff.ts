@@ -1,5 +1,5 @@
 import type {Project,Manifest,Compiled,QuestionRecord,Event,AppendRequest} from './model.ts';
-import {bytes} from './model.ts';
+import {bytes,RelayError} from './model.ts';
 import {atField,fields,identifier,object,invalid,text} from './continuity.ts';
 import {hash} from './data.ts';
 import {questionsForRequirements,requiredForTask} from './resume.ts';
@@ -90,6 +90,10 @@ export function segmentWindow(serialized:string,offset:number,limit:number){
  return {total,points:offset>=total?[]:[...serialized.slice(start,end)]};
 }
 type PageGap={code:string;blocking:boolean;count?:number;key?:string};
+
+function contextBudgetError(message:string):never{
+ throw new RelayError('BUDGET_TOO_SMALL',message,{command:'handoff context',field:'max_bytes'});
+}
 
 // The query is stateless. The continuation pins both its parameters and the
 // first token's expiration, so reading another page cannot renew a stale token.
@@ -249,7 +253,7 @@ export function handoff(v:View,value:unknown){
    out.next_cursor=cursor;
    return true;
  }
- if(!fits(position,offset))invalid('BUDGET_TOO_SMALL','Increase the context budget for task metadata.');
+ if(!fits(position,offset))contextBudgetError('Increase the context budget for task metadata.');
  let start=0;
  groupsLoop:for(const [group,items] of Object.entries(groups)){
    const end=start+items.length;
@@ -280,14 +284,14 @@ export function handoff(v:View,value:unknown){
        const mid=Math.ceil((lo+hi)/2);
        if(put(mid))lo=mid;else hi=mid-1;
      }
-     if(!lo)invalid('BUDGET_TOO_SMALL','Increase the context budget for a segment.');
+     if(!lo)contextBudgetError('Increase the context budget for a segment.');
      put(lo);break groupsLoop;
    }
    start=end;
  }
  for(let i=0;i<4;i++){
    const n=bytes(out);
-   if(n>limit)invalid('BUDGET_TOO_SMALL','Increase the context budget.');
+   if(n>limit)contextBudgetError('Increase the context budget.');
    if(out.budget.used_bytes===n)break;
    out.budget.used_bytes=n;
  }

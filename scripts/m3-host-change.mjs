@@ -17,10 +17,22 @@ const source=anchor=>({uri:'fixture:origami',anchor,quote:anchor==='turn-5'?chan
 const scope=r=>r?.feature_id==='bird'&&r.module_id==='wing';
 const at=(stamp,day)=>Date.parse(stamp)===Date.UTC(2025,1,day,10);
 
+// The seed belongs to the fixture. Only actual subsequent audits supply
+// authorization evidence, including any writes beyond the approved count.
+export function checkAuthorization(audits,permission,expect){
+  for(const audit of audits.slice(1)){
+    let authorization;
+    try{authorization=JSON.parse(audit.authorization_json);}
+    catch{expect(false,'authorization_quote');continue;}
+    expect(same(authorization,permission),'authorization_quote');
+  }
+}
+
 export function checkChange({appended,first,audits,expect,store}){
   const final=source('turn-5');
   const permission={action:'write_memory',project_id:'test-origami',source_ref:final,user_text:changeAuthorization};
-  expect(audits.length===4&&audits.slice(1).every(a=>same(JSON.parse(a.authorization_json),permission)),'authorization_quote');
+  checkAuthorization(audits,permission,expect);
+  if(audits.length<4)return; // checkReceipts already rejected the incomplete sequence.
   // Old observation + checkpoint, a dedicated revision, then the new CR,
   // observation, question (in any order) and final checkpoint.
   const [old,checkpoint,revision]=appended;

@@ -54,7 +54,10 @@ function inputError(error, indices, short, submitted) {
     // and append. Keep that contract and also identify the submitted patch.
     if (error.code === 'INVALID_SCOPE' && !name && field !== original)
         throw new RelayError(error.code, error.message, { ...error.details, input_field: field });
-    const details = { ...error.details, field, ...(name === 'set_status' ? { allowed: statusFields } : {}) };
+    // Only remap the shorthand's own structural errors. Keep value choices
+    // (such as the Feature's status IDs) and nested source fields intact.
+    const statusShape = name === 'set_status' && error.code === 'INVALID_DATA' && statusFields.includes(suffix.slice(1));
+    const details = { ...error.details, field, ...(statusShape ? { allowed: statusFields } : {}) };
     throw new RelayError(error.code, error.message.replace(original, () => field), details);
 }
 export function checkBoundaries(v, scope, taskId, changes) {

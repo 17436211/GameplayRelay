@@ -48,7 +48,7 @@ const fields = (value, allowed, required, label) => {
 };
 const str = (value, label, max = 20000) => {
     if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0'))
-        fail('INVALID_DATA', `${label} must be nonempty text (maximum ${max} characters).`);
+        throw new RelayError('INVALID_DATA', `${label} must be nonempty text (maximum ${max} characters).`, label.startsWith('authorization.') ? { field: label } : undefined);
     return value;
 };
 const arr = (value, label, max = 10000) => {
@@ -1384,6 +1384,13 @@ export class Store {
                         ...(primary instanceof RelayError ? primary.details : {}), unlock_error, retry: 'stop'
                     });
                 }
+                // A full write of the current stream has no new audit or publication.
+                // An unchanged append instead carries a previously committed receipt.
+                if (!incremental && !receipt.changed)
+                    throw new RelayError('LOCK_RELEASE_FAILED', 'Full write was unchanged. No new commit. Lock release failed.', {
+                        revision: receipt.revision, changed: false, commit_state: 'not_committed', phase: 'unlock', unlock_error,
+                        verification: { status: 'not_requested' }, retry: 'stop'
+                    });
                 if (!onCompiled)
                     throw committedUnlock({ ...receipt, unlock_error, commit_state: 'committed',
                         committed_revision: receipt.committed_revision ?? receipt.revision,

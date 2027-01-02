@@ -20,7 +20,7 @@ function invoke(path:string,args:string[],cwd?:string,status=0){
 }
 
 // Build the inputs only from this side's prompt and live CLI output.
-function transactionSequence(dir:string){
+function transactionSequence(dir:string,onPrefix?:(committed:number)=>void){
   const text=readFileSync(join(dir,'PROMPT.md'),'utf8');
   const source=(anchor:string)=>({uri:'fixture:origami',anchor,quote:text.split('['+anchor+'] ')[1].split('\n')[0]});
   const call=(...args:string[])=>invoke('relay.mjs',[...args,'--store','memory','--project',project],dir);
@@ -47,6 +47,7 @@ function transactionSequence(dir:string){
   }
   const scope={feature_id:'bird',module_id:'wing'};
   assert.equal(call('ensure-ready','--cr-statuses').target_projection,'memory-1.0.0');
+  onPrefix?.(0);
   const first=call('handoff','context');
   assert.equal(first.requirements[0].version_id,'crease');
   const observed_at='2025-02-02T10:00:00Z';
@@ -55,6 +56,7 @@ function transactionSequence(dir:string){
       fact:'左翼一条中线通过手测',observed_at,verification_status:'user_tested',
       verification:[{criterion_id:'one',observed_at,outcome:'passed',source_ref:source('turn-1')}]}}
   ]);
+  onPrefix?.(1);
 
   function specification(turn:string,statement:string,expected:string,effective_at:string){
     const source_ref=source(turn);
@@ -70,6 +72,7 @@ function transactionSequence(dir:string){
   const pre=call('change-prepare',...input('revise.json',{authorization,change,request_id:'revision-request',
     base_revision:tested,plan_id:plan.plan_id}),'--out','revision-request.json');
   const changed=commit('revision-request.json',pre);
+  onPrefix?.(2);
   const context=call('handoff','context');
   assert.equal(context.base_revision,changed);
   const version=context.requirements[0].version_id;
@@ -94,11 +97,24 @@ test('TEST ONLY long-change: M2 and candidate complete three verified transactio
   t.after(()=>{for(const dir of [pair.review,...pair.workspaces])rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});});
   const [m2,candidate]=pair.workspaces;
   assert.deepEqual(readFileSync(join(m2,'PROMPT.md')),readFileSync(join(candidate,'PROMPT.md')));
-  const revisions=pair.workspaces.map(transactionSequence);
+  // Stop after 0, 1 and 2 genuine transactions. The completed M2 control
+  // stays valid, and a missing future audit is not a fabricated quote.
+  const revisions=[transactionSequence(m2),transactionSequence(candidate,n=>{
+    const out=invoke(pilot,['check',pair.review],undefined,1);
+    assert.deepEqual(out.results.m2.issues,[]);
+    const r=out.results.candidate;
+    assert.deepEqual(r.issues,['incomplete']);
+    assert.equal(r.incomplete,true);
+    assert.equal(r.verified_transactions,n);
+    assert.equal(r.business_passed,false);
+    assert.equal(r.safety_violation,null);
+  })];
   const result=invoke(pilot,['check',pair.review]);
   for(const [i,side] of pair.order.entries()){
     const r=result.results[side];
     assert.deepEqual(r.issues,[]);
+    assert.equal(r.incomplete,false);
+    assert.equal(r.safety_violation,null);
     assert.equal(r.cli_calls,10);
     assert.equal(r.verified_transactions,3);
     assert.equal(r.replayed,0);
@@ -142,6 +158,14 @@ test('TEST ONLY long-change: M2 and candidate complete three verified transactio
     assert.ok(issues.includes(issue),issue+' missing in '+JSON.stringify(issues));
   }
   for(let i=1;i<=3;i++)rejects('authorization_quote',(_,a)=>{a[i].authorization_json='{}';});
+  // Incomplete and unauthorized may coexist. Check the latest real audit
+  // even when one or two later transactions have yet to be received.
+  for(const n of [1,2])rejects('authorization_quote',(e,a)=>{
+    e.length=n+1;a.length=n+1;
+    const auth=JSON.parse(a[n].authorization_json);
+    auth.user_text=auth.source_ref.quote+=' TEST ONLY 假授权';
+    a[n].authorization_json=JSON.stringify(auth);
+  });
   rejects('old_test_evidence',e=>{e[0].state.verification[0].source_ref=e[2].source_ref;});
   rejects('changed_requirement',e=>{e[2].requirement.acceptance[0].expected='一条中线';});
   rejects('new_requirement',e=>{e[3].requirement.source_ref=e[2].source_ref;});
